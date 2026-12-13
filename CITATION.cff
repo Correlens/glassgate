@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use Glassgate in research, security testing, or engineering workflows, please cite it as below."
+title: "Glassgate"
+abstract: "A standalone Rust L7 egress inspector, transparent nftables proxy, AI-era telemetry guard, modular protocol dissector engine, and boundary-isolated MCP server."
+type: software
+version: "0.2.1"
+date-released: "2026-12-13"
+license: Apache-2.0
+repository-code: "https://github.com/Correlens/glassgate"
+url: "https://correlens.com"
+authors:
+  - name: "Correlens"
+    website: "https://correlens.com"
+    email: "contact@correlens.com"
+  - family-names: "Bourouis"
+    given-names: "Abderrahim"
+    alias: "AbderrahimInno"
+    affiliation: "Correlens"
+keywords:
+  - rust
+  - proxy
+  - egress-filtering
+  - nftables
+  - dlp
+  - mcp
+  - cybersecurity
+  - correlens
