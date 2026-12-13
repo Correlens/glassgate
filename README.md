@@ -16,6 +16,7 @@
 
 Glassgate is a single native Rust binary (`glassgate`, short alias `ggate`) for inspecting, gating, rewriting, and recording outbound network traffic on Linux hosts and container sandboxes. It combines an explicit HTTP/SOCKS5 proxy, an isolated `nftables` transparent redirector, `/proc` process attribution, fail-closed domain and URI policies, folder-based AI-era egress templates, modular enable/disable protocol dissectors, in-flight Match & Replace and Find & Block rules, a hot-reloadable DLP scanner, a local Web Inspector, and a boundary-isolated `/mcp` server for coding agents.
 
+- **Interactive Web Demo & Docs**: [correlens.github.io/glassgate](https://correlens.github.io/glassgate/)
 - **Built by Correlens**: [correlens.com](https://correlens.com) (Product cyber security & CSMS platform for software-defined vehicles, ITS, drones, e-mobility, and fleets)
 - **Threat Model & Security**: [`SECURITY.md`](SECURITY.md)
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md)
@@ -26,6 +27,22 @@ Glassgate is a single native Rust binary (`glassgate`, short alias `ggate`) for 
 - **License & Notice**: [`LICENSE`](LICENSE) (Apache-2.0) · [`NOTICE`](NOTICE)
 
 > **Educational & Authorized Use Disclaimer**: Glassgate is provided strictly for educational purposes, defensive engineering, local observability, and authorized security testing on systems and networks you own or have explicit written permission to inspect. **Correlens and Glassgate contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.**
+
+---
+
+## Look & Feel (100% Offline Web Inspector)
+
+<p align="center">
+  <img src="docs/screenshots/01-live-traffic.png" alt="Glassgate Live Traffic & Tier-1 LLM Dissector" width="100%" />
+  <br />
+  <em>Live L7 traffic stream with ALLOWED / SINKHOLED / BLOCKED verdicts, process attribution, and inline Tier-1 LLM API dissection.</em>
+</p>
+
+| Egress Policy & AI-Era Templates | Modular L7 Dissectors (`dissectors/`) |
+| --- | --- |
+| ![Policy & Templates](docs/screenshots/02-policy-templates.png) | ![Modular Dissectors](docs/screenshots/03-dissectors.png) |
+| **PCAP Session Recorder & Wireshark (`sharkd`)** | **Non-Blocking AI Decisions Workbench** |
+| ![PCAP Recorder](docs/screenshots/04-pcap-recorder.png) | ![AI Decisions](docs/screenshots/05-ai-decisions.png) |
 
 ---
 
