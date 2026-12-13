@@ -1,0 +1,9 @@
+{
+  "id": "connect_rpc",
+  "name": "Connect-RPC / gRPC",
+  "priority": 20,
+  "category": "rpc",
+  "enabled": true,
+  "builtin": true,
+  "description": "Unpacks 5-byte framed Connect-RPC and gRPC payloads (gzip + JSON/protobuf wire)."
+}

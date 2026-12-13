@@ -1,0 +1,43 @@
+Glassgate
+Copyright 2026 Correlens (https://correlens.com) and Glassgate contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+-------------------------------------------------------------------------------
+THIRD-PARTY ATTRIBUTIONS
+-------------------------------------------------------------------------------
+
+- Self-hosted web fonts in `docs/site/assets/fonts/`
+  Bricolage Grotesque, Source Sans 3, and JetBrains Mono are licensed under
+  the SIL Open Font License 1.1 (see `docs/site/assets/fonts/OFL.txt`).
+
+- Core Rust crates (`tokio`, `hyper`, `rustls`, `rcgen`, `axum`, `clap`,
+  `regex`, `dashmap`, `rust-embed`, `serde`) remain subject to their
+  respective open-source licenses in `Cargo.lock`.
+
+-------------------------------------------------------------------------------
+EDUCATIONAL, RESEARCH & AUTHORIZED USE DISCLAIMER
+-------------------------------------------------------------------------------
+
+Glassgate is provided strictly for educational purposes, defensive security
+engineering, software diagnostics, and authorized network or application
+inspection on systems and networks you own or have explicit written permission
+to test.
+
+Traffic interception, TLS decryption, request modification, and firewall
+redirection can violate laws, workplace policies, or service agreements if used
+without authorization. Correlens and Glassgate contributors accept no
+responsibility or liability for any misuse, unauthorized interception, service
+disruption, or damage resulting from the use of this software. Users are solely
+responsible for complying with all applicable local, national, and
+international laws.

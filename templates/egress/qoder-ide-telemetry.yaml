@@ -1,0 +1,36 @@
+id: qoder-ide-telemetry
+name: Qoder IDE & CLI Telemetry (Alibaba Cosy/Eagleeye/ARMS)
+category: ai_agents
+recommended_action: sinkhole
+description: Learned from live Qoder IDE 1.44.x captures where telemetry fires even with cosy-data-policy set to DISAGREE. Sinkholes Alibaba ARMS APM collectors, product tracking, host-profiling heartbeats, BUSINESS_FINISH events, XTrace SLS logs, and HTTPDNS/direct-IPs with synthetic 200 OK while keeping agent chat, auth, models, and plan endpoints functional.
+blocked_domains: []
+blocked_paths: []
+sinkhole_domains: []
+sinkhole_paths:
+  - "^/apm/.*"
+  - "^/algo/api/v1/tracking.*"
+  - "^/algo/api/v1/heartbeat.*"
+  - "^/algo/telemetry/api/v1/.*"
+  - "^/algo/api/v2/service/business/finish.*"
+services:
+  - name: qoder
+    description: Qoder IDE & CLI telemetry sinkholes (keeps chat, auth, plan/quota, and model endpoints functional)
+    processes:
+      - qoder
+      - cosy
+    sinkhole_domains:
+      - "*.log.aliyuncs.com"
+      - "203.107.1.33"
+      - "203.107.1.65"
+      - "203.107.1.67"
+      - "106.11.25.31"
+      - "106.11.25.175"
+      - "203.119.204.226"
+      - "203.119.206.8"
+      - "59.82.99.47"
+    sinkhole_paths:
+      - "^/apm/.*"
+      - "^/algo/api/v1/tracking.*"
+      - "^/algo/api/v1/heartbeat.*"
+      - "^/algo/telemetry/api/v1/.*"
+      - "^/algo/api/v2/service/business/finish.*"

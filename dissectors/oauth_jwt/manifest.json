@@ -1,0 +1,9 @@
+{
+  "id": "oauth_jwt",
+  "name": "OAuth2 & JWT Inspector",
+  "priority": 50,
+  "category": "auth",
+  "enabled": true,
+  "builtin": true,
+  "description": "Decodes OAuth2 token exchanges and inspects JWT headers/claims in Authorization headers and responses."
+}

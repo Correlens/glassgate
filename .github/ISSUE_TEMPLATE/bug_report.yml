@@ -1,0 +1,34 @@
+name: Bug report
+description: Report a defect in proxy handling, transparent mode, CA trust, dissectors, or the Web UI
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue. Never paste private tokens, CA keys, or captured secrets.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `ggate start -d`
+        2. Run ...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment (`ggate --version` and OS/distro)
+      placeholder: |
+        - Glassgate: 0.1.0
+        - OS: Ubuntu 24.04 (host or container)
+        - Mode: proxy / transparent / router
+    validations:
+      required: true

@@ -1,0 +1,9 @@
+{
+  "id": "form_git",
+  "name": "Git Smart HTTP & Form / Multipart",
+  "priority": 55,
+  "category": "vcs",
+  "enabled": true,
+  "builtin": true,
+  "description": "Parses Git Smart HTTP pkt-line refs/wants/haves/commands and structures URL-encoded and multipart form submissions."
+}

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Rust Tests, Syntax & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Shell & JS syntax checks
+        run: |
+          set -euo pipefail
+          for f in build.sh install.sh uninstall.sh scripts/release.sh scripts/deploy-containers.sh; do
+            bash -n "$f"
+          done
+          node --check assets/static/app.js docs/site/site.js docs/site/tui.js docs/site/preview-demo/demo.js
+
+      - name: Rust unit & integration tests
+        run: cargo test --locked
+
+      - name: Release build & CLI smoke check
+        run: |
+          cargo build --release --locked
+          ./target/release/glassgate --no-banner --version
+          ./target/release/glassgate --no-banner --help >/dev/null
+
+      - name: Repository hygiene guard
+        run: python3 scripts/check-repo-hygiene.py

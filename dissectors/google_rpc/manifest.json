@@ -1,0 +1,9 @@
+{
+  "id": "google_rpc",
+  "name": "Google BatchExecute / JSON-RPC / GraphQL",
+  "priority": 40,
+  "category": "rpc",
+  "enabled": true,
+  "builtin": true,
+  "description": "Unwraps f.req= batchexecute payloads, length-prefixed responses, JSON-RPC 2.0, and GraphQL operations."
+}

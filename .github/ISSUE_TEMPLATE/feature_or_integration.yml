@@ -1,0 +1,19 @@
+name: Feature or Dissector Request
+description: Propose a new protocol dissector, policy capability, or telemetry fixture
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Use case
+      description: What traffic pattern, protocol, or workflow should Glassgate support?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design or seam
+      description: Mention relevant CLI flags, dissectors, or policy fields if you have an idea.
+    validations:
+      required: false

@@ -1,0 +1,9 @@
+{
+  "id": "llm_api",
+  "name": "LLM API & SSE Reassembler",
+  "priority": 30,
+  "category": "ai_inference",
+  "enabled": true,
+  "builtin": true,
+  "description": "Parses OpenAI, Anthropic, Mistral, Kimi, xAI, TokenHarbor, Multica, ChatGPT/Codex Responses, Gemini, and Cloud Code API calls with full SSE/tool/thinking reassembly."
+}

@@ -1,0 +1,366 @@
+#!/usr/bin/env bash
+# Glassgate installer for Linux and macOS.
+# Works both as a remote one-liner (`curl -fsSL .../install.sh | bash`)
+# and inside a local git checkout (`./install.sh [--build] [--aliases] ...`).
+set -euo pipefail
+
+DEFAULT_REPO="https://github.com/Correlens/glassgate.git"
+RELEASE_API="https://api.github.com/repos/Correlens/glassgate/releases/latest"
+DEFAULT_SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/glassgate"
+DEFAULT_REF="main"
+
+REPO_URL="${GLASSGATE_REPO:-$DEFAULT_REPO}"
+SRC_DIR="${GLASSGATE_DIR:-$DEFAULT_SRC_DIR}"
+REF="${GLASSGATE_REF:-$DEFAULT_REF}"
+UNAME_S="$(uname -s 2>/dev/null || echo Linux)"
+UNAME_M="$(uname -m 2>/dev/null || echo x86_64)"
+
+FORCE_BUILD=0
+FORCE_SOURCE=0
+SKIP_TESTS=0
+APPLY_CAPS="auto"
+INSTALL_DIR="${HOME}/.local/bin"
+DO_UNINSTALL=0
+KEEP_CACHE=0
+PURGE_CONFIG=0
+AUTOSTART=0
+USE_SYSTEMD=0
+USE_SYSTEMD_SYS=0
+USE_LAUNCHD=0
+USE_OPENRC=0
+USE_RUNIT=0
+USE_CRON=0
+ENABLE_SVC=0
+TRUST_CA=0
+PROVISION_TOOLS=0
+INSTALL_ALIASES=0
+NON_INTERACTIVE=0
+SERVICE_FLAG_SET=0
+
+usage() {
+  cat <<'EOF'
+Glassgate installer (Linux & macOS)
+
+Usage:
+  curl -fsSL https://raw.githubusercontent.com/Correlens/glassgate/main/install.sh | bash
+  ./install.sh [OPTIONS]
+
+Options:
+  --source           Clone/update source and compile with Cargo (even if a release exists)
+  --dir PATH         Source checkout directory for remote installs (default: ~/.local/share/glassgate)
+  --ref REF          Git branch or tag for remote installs (default: main)
+  --repo URL         Git repository URL
+  --build            Force a fresh release build via ./build.sh before installing
+  --skip-tests       Pass --skip-tests to ./build.sh if building
+  --caps             Attempt to set cap_net_admin+eip on the installed binary (Linux)
+  --no-caps          Skip checking/restoring cap_net_admin+eip
+  --prefix DIR       Install directory (default: ~/.local/bin)
+  --autostart        Configure native OS autostart (systemd/launchd/openrc/runit/cron)
+  --systemd          Install systemd user service
+  --systemd-system   Install systemd system service (requires sudo)
+  --launchd          Install macOS launchd service
+  --openrc           Install OpenRC service (requires sudo)
+  --runit            Install runit service (requires sudo)
+  --cron             Install @reboot cron entry
+  --enable           Enable & start the installed autostart service immediately
+  --aliases          Add shell helper aliases (~/.bash_aliases)
+  --trust-ca         Trust Root CA across OS, browser NSS stores & tool env profiles
+  --provision-tools  Auto-install certutil if missing when trusting CA
+  --uninstall        Run manifest-driven uninstall (supports --keep-cache, --purge)
+  --keep-cache       Keep ~/.cache/glassgate during --uninstall
+  --purge            Remove ~/.config/glassgate during --uninstall
+  -y, --yes          Non-interactive mode (accept defaults without prompting)
+  -h, --help         Show this help message
+EOF
+}
+
+find_sbin_tool() {
+  local name="$1"
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return 0
+  fi
+  for d in /usr/sbin /sbin /usr/local/sbin; do
+    if [[ -x "$d/$name" ]]; then
+      echo "$d/$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --source) FORCE_SOURCE=1; shift ;;
+    --dir) SRC_DIR="$2"; shift 2 ;;
+    --ref) REF="$2"; shift 2 ;;
+    --repo) REPO_URL="$2"; shift 2 ;;
+    --build) FORCE_BUILD=1; shift ;;
+    --skip-tests) SKIP_TESTS=1; shift ;;
+    --caps) APPLY_CAPS="yes"; shift ;;
+    --no-caps) APPLY_CAPS="no"; shift ;;
+    --prefix) INSTALL_DIR="$2"; shift 2 ;;
+    --autostart) AUTOSTART=1; SERVICE_FLAG_SET=1; shift ;;
+    --systemd) USE_SYSTEMD=1; SERVICE_FLAG_SET=1; shift ;;
+    --systemd-system) USE_SYSTEMD_SYS=1; SERVICE_FLAG_SET=1; shift ;;
+    --launchd) USE_LAUNCHD=1; SERVICE_FLAG_SET=1; shift ;;
+    --openrc) USE_OPENRC=1; SERVICE_FLAG_SET=1; shift ;;
+    --runit) USE_RUNIT=1; SERVICE_FLAG_SET=1; shift ;;
+    --cron) USE_CRON=1; SERVICE_FLAG_SET=1; shift ;;
+    --enable) ENABLE_SVC=1; shift ;;
+    --aliases) INSTALL_ALIASES=1; shift ;;
+    --trust-ca) TRUST_CA=1; shift ;;
+    --provision-tools) PROVISION_TOOLS=1; shift ;;
+    --uninstall) DO_UNINSTALL=1; shift ;;
+    --keep-cache) KEEP_CACHE=1; shift ;;
+    --purge) PURGE_CONFIG=1; shift ;;
+    -y|--yes) NON_INTERACTIVE=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+  esac
+done
+
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+
+TARGET_BIN="$INSTALL_DIR/glassgate"
+TARGET_ALIAS="$INSTALL_DIR/ggate"
+
+# Remote / piped invocation (not inside a local Glassgate checkout)
+if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
+  if [[ "$DO_UNINSTALL" -eq 1 ]]; then
+    if [[ -x "$TARGET_BIN" ]]; then
+      U_ARGS=()
+      [[ "$KEEP_CACHE" -eq 1 ]] && U_ARGS+=(--keep-cache)
+      [[ "$PURGE_CONFIG" -eq 1 ]] && U_ARGS+=(--purge)
+      exec "$TARGET_BIN" uninstall "${U_ARGS[@]}"
+    fi
+    echo "No installed glassgate binary found at $TARGET_BIN." >&2
+    exit 1
+  fi
+
+  # Try prebuilt Linux release tarball first unless --source was requested
+  if [[ "$FORCE_SOURCE" -eq 0 && "$UNAME_S" == "Linux" ]] && command -v curl >/dev/null 2>&1; then
+    REL_ARCH=""
+    case "$UNAME_M" in
+      x86_64|amd64) REL_ARCH="x86_64" ;;
+      aarch64|arm64) REL_ARCH="arm64" ;;
+    esac
+    if [[ -n "$REL_ARCH" ]]; then
+      TAG_NAME="$(curl -fsSL "$RELEASE_API" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+      if [[ -n "$TAG_NAME" ]]; then
+        TMP_REL="$(mktemp -d)"
+        TAR_NAME="glassgate-${TAG_NAME}-linux-${REL_ARCH}.tar.gz"
+        BASE_DL="https://github.com/Correlens/glassgate/releases/download/${TAG_NAME}"
+        if curl -fsSL "${BASE_DL}/${TAR_NAME}" -o "${TMP_REL}/${TAR_NAME}" 2>/dev/null; then
+          if curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
+            (cd "$TMP_REL" && sha256sum -c "${TAR_NAME}.sha256")
+          fi
+          tar -xzf "${TMP_REL}/${TAR_NAME}" -C "$TMP_REL" glassgate
+          chmod +x "${TMP_REL}/glassgate"
+          mkdir -p "$INSTALL_DIR"
+          mv -f "${TMP_REL}/glassgate" "$TARGET_BIN"
+          rm -rf "$TMP_REL"
+          REL_INST_ARGS=(install --no-copy --bin-dir "$INSTALL_DIR")
+          [[ "$AUTOSTART" -eq 1 ]] && REL_INST_ARGS+=(--autostart)
+          [[ "$USE_SYSTEMD" -eq 1 ]] && REL_INST_ARGS+=(--systemd)
+          [[ "$USE_SYSTEMD_SYS" -eq 1 ]] && REL_INST_ARGS+=(--systemd-system)
+          [[ "$USE_LAUNCHD" -eq 1 ]] && REL_INST_ARGS+=(--launchd)
+          [[ "$USE_OPENRC" -eq 1 ]] && REL_INST_ARGS+=(--openrc)
+          [[ "$USE_RUNIT" -eq 1 ]] && REL_INST_ARGS+=(--runit)
+          [[ "$USE_CRON" -eq 1 ]] && REL_INST_ARGS+=(--cron)
+          [[ "$ENABLE_SVC" -eq 1 ]] && REL_INST_ARGS+=(--enable)
+          [[ "$INSTALL_ALIASES" -eq 1 || "$SERVICE_FLAG_SET" -eq 0 ]] && REL_INST_ARGS+=(--aliases)
+          [[ "$TRUST_CA" -eq 1 ]] && REL_INST_ARGS+=(--trust-ca)
+          [[ "$PROVISION_TOOLS" -eq 1 ]] && REL_INST_ARGS+=(--provision-tools)
+          "$TARGET_BIN" "${REL_INST_ARGS[@]}"
+          if [[ "$APPLY_CAPS" == "yes" ]]; then
+            SETCAP_BIN="$(find_sbin_tool setcap || true)"
+            if [[ -n "$SETCAP_BIN" ]]; then
+              if [[ "$(id -u)" -eq 0 ]]; then
+                "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN"
+              elif command -v sudo >/dev/null 2>&1; then
+                sudo "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN" || true
+              fi
+            fi
+          fi
+          echo "==> Installed Glassgate ${TAG_NAME} (${REL_ARCH}) to $TARGET_BIN"
+          echo "    Next: ggate start -d && ggate doctor"
+          if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
+            echo "    Add $INSTALL_DIR to PATH: export PATH=\"$INSTALL_DIR:\$PATH\""
+          fi
+          exit 0
+        fi
+        rm -rf "$TMP_REL"
+      fi
+    fi
+  fi
+
+  # Fallback (or --source / macOS): clone or update repo and run local source install
+  if ! command -v git >/dev/null 2>&1; then
+    echo "Error: git is required to install Glassgate from source." >&2
+    exit 1
+  fi
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "Error: Rust (cargo) is required to build Glassgate from source. Install via https://rustup.rs" >&2
+    exit 1
+  fi
+  if [[ -d "$SRC_DIR/.git" ]]; then
+    echo "==> Updating existing checkout in $SRC_DIR (ref: $REF)..."
+    git -C "$SRC_DIR" fetch --depth 1 origin "$REF"
+    git -C "$SRC_DIR" checkout -q "$REF" 2>/dev/null || git -C "$SRC_DIR" checkout -q -B "$REF" FETCH_HEAD
+    git -C "$SRC_DIR" pull --ff-only origin "$REF" || true
+  else
+    mkdir -p "$(dirname "$SRC_DIR")"
+    echo "==> Cloning Glassgate into $SRC_DIR..."
+    git clone --depth 1 --branch "$REF" "$REPO_URL" "$SRC_DIR"
+  fi
+  SRC_ARGS=(--prefix "$INSTALL_DIR" --aliases --yes)
+  [[ "$FORCE_BUILD" -eq 1 ]] && SRC_ARGS+=(--build)
+  [[ "$SKIP_TESTS" -eq 1 ]] && SRC_ARGS+=(--skip-tests)
+  [[ "$APPLY_CAPS" == "yes" ]] && SRC_ARGS+=(--caps)
+  [[ "$APPLY_CAPS" == "no" ]] && SRC_ARGS+=(--no-caps)
+  [[ "$AUTOSTART" -eq 1 ]] && SRC_ARGS+=(--autostart)
+  [[ "$USE_SYSTEMD" -eq 1 ]] && SRC_ARGS+=(--systemd)
+  [[ "$USE_SYSTEMD_SYS" -eq 1 ]] && SRC_ARGS+=(--systemd-system)
+  [[ "$USE_LAUNCHD" -eq 1 ]] && SRC_ARGS+=(--launchd)
+  [[ "$USE_OPENRC" -eq 1 ]] && SRC_ARGS+=(--openrc)
+  [[ "$USE_RUNIT" -eq 1 ]] && SRC_ARGS+=(--runit)
+  [[ "$USE_CRON" -eq 1 ]] && SRC_ARGS+=(--cron)
+  [[ "$ENABLE_SVC" -eq 1 ]] && SRC_ARGS+=(--enable)
+  [[ "$TRUST_CA" -eq 1 ]] && SRC_ARGS+=(--trust-ca)
+  [[ "$PROVISION_TOOLS" -eq 1 ]] && SRC_ARGS+=(--provision-tools)
+  exec "$SRC_DIR/install.sh" "${SRC_ARGS[@]}"
+fi
+
+cd "$SCRIPT_DIR"
+RELEASE_BIN="$SCRIPT_DIR/target/release/glassgate"
+
+if [[ "$DO_UNINSTALL" -eq 1 ]]; then
+  U_ARGS=()
+  [[ "$KEEP_CACHE" -eq 1 ]] && U_ARGS+=(--keep-cache)
+  [[ "$PURGE_CONFIG" -eq 1 ]] && U_ARGS+=(--purge)
+  if [[ -x "$TARGET_BIN" ]]; then
+    "$TARGET_BIN" uninstall "${U_ARGS[@]}"
+  elif [[ -x "$RELEASE_BIN" ]]; then
+    "$RELEASE_BIN" uninstall "${U_ARGS[@]}"
+  else
+    echo "No installed binary found to run uninstall; remove $TARGET_BIN manually if present." >&2
+  fi
+  exit 0
+fi
+
+NEEDS_BUILD="$FORCE_BUILD"
+if [[ ! -x "$RELEASE_BIN" ]]; then
+  NEEDS_BUILD=1
+elif [[ -n "$(find "$SCRIPT_DIR/src" "$SCRIPT_DIR/assets" "$SCRIPT_DIR/VERSION" "$SCRIPT_DIR/Cargo.toml" -newer "$RELEASE_BIN" 2>/dev/null | head -n 1)" ]]; then
+  NEEDS_BUILD=1
+fi
+
+if [[ "$NEEDS_BUILD" -eq 1 ]]; then
+  BUILD_ARGS=()
+  [[ "$SKIP_TESTS" -eq 1 ]] && BUILD_ARGS+=(--skip-tests)
+  "$SCRIPT_DIR/build.sh" "${BUILD_ARGS[@]}"
+fi
+
+HAD_CAP_NET_ADMIN=0
+GETCAP_BIN="$(find_sbin_tool getcap || true)"
+SETCAP_BIN="$(find_sbin_tool setcap || true)"
+if [[ "$UNAME_S" == "Linux" ]] && [[ -x "$TARGET_BIN" ]] && [[ -n "$GETCAP_BIN" ]]; then
+  if "$GETCAP_BIN" "$TARGET_BIN" 2>/dev/null | grep -q "cap_net_admin"; then
+    HAD_CAP_NET_ADMIN=1
+  fi
+fi
+
+mkdir -p "$INSTALL_DIR"
+WAS_RUNNING=0
+if pgrep -x glassgate >/dev/null 2>&1; then
+  WAS_RUNNING=1
+fi
+
+if [[ "$INSTALL_DIR" == "${HOME}/.local/bin" ]]; then
+  echo "==> Atomically installing/upgrading via ggate update --from-local..."
+  "$RELEASE_BIN" update --from-local "$RELEASE_BIN"
+else
+  echo "==> Atomically installing binary to $TARGET_BIN..."
+  TMP_BIN="${TARGET_BIN}.upgrade.tmp.$$"
+  cp "$RELEASE_BIN" "$TMP_BIN"
+  chmod 0755 "$TMP_BIN"
+  mv -f "$TMP_BIN" "$TARGET_BIN"
+fi
+
+if [[ ! -L "$TARGET_ALIAS" || "$(readlink "$TARGET_ALIAS")" != "$TARGET_BIN" ]]; then
+  ln -sfn "$TARGET_BIN" "$TARGET_ALIAS"
+fi
+
+if [[ -t 0 ]] && [[ "$NON_INTERACTIVE" -eq 0 ]]; then
+  if [[ "$UNAME_S" == "Linux" ]] && [[ "$APPLY_CAPS" == "auto" ]] && [[ "$HAD_CAP_NET_ADMIN" -eq 0 ]]; then
+    read -r -p "==> Grant CAP_NET_ADMIN (setcap cap_net_admin+eip) for Transparent Host mode? [Y/n] " _ans || true
+    case "${_ans:-Y}" in
+      [Yy]*) APPLY_CAPS="yes" ;;
+      *) APPLY_CAPS="no" ;;
+    esac
+  fi
+  if [[ "$SERVICE_FLAG_SET" -eq 0 ]]; then
+    read -r -p "==> Configure background daemon & OS autostart on login/boot? [y/N] " _svc || true
+    case "${_svc:-N}" in
+      [Yy]*)
+        AUTOSTART=1
+        read -r -p "==> Enable and start the autostart service now? [Y/n] " _en || true
+        case "${_en:-Y}" in
+          [Yy]*) ENABLE_SVC=1 ;;
+        esac
+        ;;
+    esac
+  fi
+fi
+
+INST_ARGS=(install --no-copy --bin-dir "$INSTALL_DIR")
+[[ "$AUTOSTART" -eq 1 ]] && INST_ARGS+=(--autostart)
+[[ "$USE_SYSTEMD" -eq 1 ]] && INST_ARGS+=(--systemd)
+[[ "$USE_SYSTEMD_SYS" -eq 1 ]] && INST_ARGS+=(--systemd-system)
+[[ "$USE_LAUNCHD" -eq 1 ]] && INST_ARGS+=(--launchd)
+[[ "$USE_OPENRC" -eq 1 ]] && INST_ARGS+=(--openrc)
+[[ "$USE_RUNIT" -eq 1 ]] && INST_ARGS+=(--runit)
+[[ "$USE_CRON" -eq 1 ]] && INST_ARGS+=(--cron)
+[[ "$ENABLE_SVC" -eq 1 ]] && INST_ARGS+=(--enable)
+[[ "$INSTALL_ALIASES" -eq 1 ]] && INST_ARGS+=(--aliases)
+[[ "$TRUST_CA" -eq 1 ]] && INST_ARGS+=(--trust-ca)
+[[ "$PROVISION_TOOLS" -eq 1 ]] && INST_ARGS+=(--provision-tools)
+"$TARGET_BIN" "${INST_ARGS[@]}"
+
+SHOULD_CAP=0
+if [[ "$UNAME_S" == "Linux" ]] && { [[ "$APPLY_CAPS" == "yes" ]] || { [[ "$APPLY_CAPS" == "auto" ]] && [[ "$HAD_CAP_NET_ADMIN" -eq 1 ]]; }; }; then
+  SHOULD_CAP=1
+fi
+
+if [[ "$SHOULD_CAP" -eq 1 ]]; then
+  if [[ -z "$SETCAP_BIN" ]]; then
+    echo "==> Note: 'setcap' not found (install libcap2-bin / libcap) to apply CAP_NET_ADMIN."
+  elif [[ "$(id -u)" -eq 0 ]]; then
+    "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN"
+    echo "==> Applied cap_net_admin+eip to $TARGET_BIN"
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    sudo "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN"
+    echo "==> Applied cap_net_admin+eip to $TARGET_BIN (via sudo)"
+  elif [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
+    echo "==> Restoring cap_net_admin+eip for Transparent Host mode (requires sudo)..."
+    sudo "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN" || {
+      echo "Note: Run manually if needed: sudo $SETCAP_BIN cap_net_admin+eip $TARGET_BIN"
+    }
+  else
+    echo "==> Note: Transparent Host mode requires CAP_NET_ADMIN on the upgraded binary."
+    echo "    Run: sudo $SETCAP_BIN cap_net_admin+eip $TARGET_BIN"
+  fi
+fi
+
+echo "==> Installed successfully:"
+"$TARGET_BIN" --version
+ls -la "$TARGET_BIN" "$TARGET_ALIAS"
+
+if [[ "$WAS_RUNNING" -eq 1 && "$ENABLE_SVC" -eq 0 ]] && [[ -z "${GLASSGATE_CACHE_DIR:-}" && -z "${XDG_CACHE_HOME:-}" ]] && pgrep -x glassgate >/dev/null 2>&1; then
+  echo "==> Notice: An existing glassgate daemon is running. Restart it to load the new version:"
+  echo "    ggate restart"
+fi

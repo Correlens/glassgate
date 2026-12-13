@@ -1,0 +1,219 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="Glassgate" width="72" height="72" />
+</p>
+
+<h1 align="center">Glassgate</h1>
+
+<p align="center">
+  <strong>A standalone Rust L7 egress inspector, policy guard, and match-replace proxy by <a href="https://correlens.com">Correlens</a>.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0f6b3f.svg" /></a>
+  <a href="https://github.com/Correlens/glassgate/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/badge/CI-Rust%20%2B%20Hygiene-15171c.svg" /></a>
+  <a href="SECURITY.md"><img alt="Exposure: 127.0.0.1 only" src="https://img.shields.io/badge/exposure-127.0.0.1%20only-15171c.svg" /></a>
+</p>
+
+Glassgate is a single native Rust binary (`glassgate`, short alias `ggate`) for inspecting, gating, rewriting, and recording outbound network traffic on Linux hosts and container sandboxes. It combines an explicit HTTP/SOCKS5 proxy, an isolated `nftables` transparent redirector, `/proc` process attribution, fail-closed domain and URI policies, folder-based AI-era egress templates, modular enable/disable protocol dissectors, in-flight Match & Replace and Find & Block rules, a hot-reloadable DLP scanner, a local Web Inspector, and a boundary-isolated `/mcp` server for coding agents.
+
+- **Built by Correlens**: [correlens.com](https://correlens.com) (Product cyber security & CSMS platform for software-defined vehicles, ITS, drones, e-mobility, and fleets)
+- **Threat Model & Security**: [`SECURITY.md`](SECURITY.md)
+- **Changelog**: [`CHANGELOG.md`](CHANGELOG.md)
+- **Agent Runbook**: [`skills/glassgate.md`](skills/glassgate.md)
+- **Egress Templates**: [`templates/egress/README.md`](templates/egress/README.md)
+- **Dissector Folders**: [`dissectors/README.md`](dissectors/README.md)
+- **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- **License & Notice**: [`LICENSE`](LICENSE) (Apache-2.0) · [`NOTICE`](NOTICE)
+
+> **Educational & Authorized Use Disclaimer**: Glassgate is provided strictly for educational purposes, defensive engineering, local observability, and authorized security testing on systems and networks you own or have explicit written permission to inspect. **Correlens and Glassgate contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.**
+
+---
+
+## Why Correlens Built Glassgate
+
+Product security and CSMS teams working under ISO/SAE 21434, UNECE R155/R156, EU CRA, and NIS2 rely on accurate inventories of what software components exist and where data goes. On modern developer workstations and AI-assisted build environments, IDEs, SDKs, and coding agents frequently send undocumented telemetry, host profilers, and proprietary encoded payloads even when privacy toggles are off.
+
+Correlens open-sourced Glassgate to give engineering teams ground-truth L7 visibility on the wire before software ships: inspect actual outbound protocols locally, verify vendor claims, sinkhole noisy agent telemetry without triggering retry storms, and prevent secret exfiltration across URI, headers, and bodies.
+
+---
+
+## Prerequisites
+
+Install these before building or running Glassgate from source:
+
+- **Rust toolchain (`rustc` / `cargo`)**: Rust 2024 edition (`1.85+`, tested with `1.100+`)
+- **C linker (`cc` / `gcc`)**: e.g. `build-essential` on Debian/Ubuntu or Xcode Command Line Tools on macOS
+- **Git & curl**: required by the one-line installer
+- **Optional Linux runtime tools (by feature)**:
+  - `nftables` (`nft`) or `iptables` for transparent interception mode
+  - `libnss3-tools` (`certutil`) for Chromium/Firefox NSS trust store import (`ggate ca install`)
+  - `tshark` (`sharkd`) for deep PCAP protocol trees
+  - `docker` or `podman` for the optional Layer-2 DNS sidecar or cross-arch release script
+- **Windows users**: WSL2 (recommended) for full transparent mode and Linux builds
+
+---
+
+## Install
+
+### Option 1: Copy an Agent Setup Prompt (Claude Code, Codex, Cursor, Pi)
+
+Paste this prompt into your coding agent so it can inspect the installer first, provision Glassgate, install the agent skill, and register the local `/mcp` server cleanly without printing secrets:
+
+```text
+Install and configure Glassgate from https://github.com/Correlens/glassgate on this machine:
+1. Fetch or inspect README.md and install.sh first so every step is transparent.
+2. Run install.sh (pass --source if building locally with Cargo, or --aliases --yes for release install).
+3. Start the background daemon and verify health: `ggate start -d && ggate doctor`.
+4. Install the operational skill from skills/glassgate.md (or http://127.0.0.1:8090/skill.md) into my agent skills directory.
+5. Register the local loopback /mcp server using `ggate token mcp` (never echo or log the bearer token in chat output).
+```
+
+### Option 2: macOS & Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Correlens/glassgate/main/install.sh | bash
+```
+
+Pass `-s -- --source` to compile from source with Cargo, or pass `--systemd --enable` to configure and start a user service.
+
+### Option 3: Windows (PowerShell + WSL2)
+
+```powershell
+irm https://raw.githubusercontent.com/Correlens/glassgate/main/install.ps1 | iex
+```
+
+### Option 4: From Source
+
+```bash
+git clone https://github.com/Correlens/glassgate.git
+cd glassgate
+cargo build --release
+./target/release/glassgate install --aliases
+
+# Optional: allow passwordless CLI transparent mode on Linux (re-run after binary upgrades)
+sudo setcap cap_net_admin+eip ~/.local/bin/glassgate
+
+# Optional: trust local Root CA across OS, Python, Node.js, and browsers
+sudo ggate ca install
+
+# Start the background daemon and verify health
+ggate start -d
+ggate doctor
+ggate status
+```
+
+---
+
+## Capabilities
+
+- **Instant routing modes (`off`, `proxy`, `transparent`, `portal`)**:
+  - `proxy`: explicit HTTP/HTTPS (`:8080`) and SOCKS5 (`:1080`) with `eval "$(ggate env)"` and `ggate run -- <cmd>`.
+  - `transparent`: isolated IPv4 `nftables` table (`glassgate`, `iptables` fallback) on `:8443` (`SO_ORIGINAL_DST`) that rejects outbound `UDP:443` (QUIC/HTTP3), resets IPv6 TCP on intercepted ports so browsers fall back to IPv4, strips `Alt-Svc` response headers, and supports `--containers` for bridged Docker/Podman traffic without touching `ufw` or `firewalld`.
+  - `portal`: drops transparent redirection and restores DHCP DNS for captive-portal Wi-Fi logins.
+- **Native process & container attribution**: Maps peer sockets via `/proc/net/tcp{,6}` and `/proc/<pid>/{comm,cgroup}` (with an active-PID LRU fast-path) to binary name, PID, UID, and container ID.
+- **Agnostic, extensible AI-era egress templates (`templates/egress/`)**: Curated templates for AI coding CLIs, IDE harnesses, and crash/OTLP analytics (`ai-coding-clis`, `qoder-ide-telemetry`, `ide-crash-analytics`, `all-learned-telemetry`) layered with custom user templates in `~/.config/glassgate/templates/egress/`. Multi-service evaluation prevents service-order shadowing and gives explicit `sinkhole_domains` precedence over `block_direct_ip` so direct-IP telemetry receives local `200 OK` responses without retry storms.
+- **In-flight Match & Replace, Find & Block & Sinkhole (`rewrites.yaml`)**: Plain, Regex, Hex, and Base64 rules for `replace`, `block` (HTTP `403`), and `sinkhole` (`200 OK`) across selectable inputs (`uri` with reconstructed `user:pass@host:port/path?query`, `headers`, `body`, `any`, or comma-separated lists like `uri,body`), while keeping SSE/gRPC streaming live via chunk-level inspection when `block`-only rules are active.
+- **Hot-reloadable DLP catalog (`dlp_catalog.yaml`)**: Built-in and custom regex secret detectors with validation (minimum length 4, 2 MB DFA bounds, empty-match and benign HTTP sample rejection), deduplication, and automatic quarantine of malformed entries.
+- **Folder-per-dissector architecture (`dissectors/<id>/`)**: Built-in decoders for Protobuf wire, Connect-RPC/gRPC, LLM APIs + SSE, Qoder Cosy (`Encode=1` base64x bodies, `COSY` token envelopes, SSE reassembly), Google Clearcut, OAuth/JWT, WebSocket (RFC 6455), MQTT v3.1.1/v5.0, and Yamux tunnels, each in its own folder (`dissectors/<id>/manifest.json` + `src/dissectors/<id>/mod.rs`). Enable, disable, add, or remove dissectors via CLI, Web UI, or `/mcp`, plus optional `sharkd` Tier-2 deep inspection and rootless `.pcap` session recordings.
+- **100% offline Web Inspector, non-blocking AI queue & `/mcp` server**: Embedded SPA (`rust-embed`) bound to `127.0.0.1:8090` with a 256-bit bearer token, collapsible icon-rail sidebar (`[`), bounded concurrent background AI Decision worker queue (never blocks live proxy traffic), `/llms.txt` + `/skill.md` discovery, and Streamable HTTP `/mcp` JSON-RPC 2.0 with strict CLI boundary isolation.
+
+---
+
+## Everyday Workflow
+
+Both `glassgate` and the short `ggate` alias work identically.
+
+```bash
+# Lifecycle & service management
+ggate start                    # foreground (auto-selects free ports unless --strict-ports)
+ggate start -d                 # background daemon
+ggate start --service          # start via installed systemd user/system service
+ggate logs -f                  # follow daemon or journalctl logs
+ggate stop                     # stop daemon or active service (fails open)
+
+# Optional systemd setup
+ggate install --aliases --systemd --enable
+sudo ggate install --system --polkit --systemd-system --enable
+
+# Routing & Root CA
+sudo ggate mode transparent              # host TCP 80/443 via isolated nftables table
+sudo ggate mode transparent --containers # also intercept bridged containers
+sudo ggate mode portal                   # captive-portal safe-pass
+sudo ggate mode off                      # revert to direct routing
+sudo ggate ca install                    # OS store + Python/Node env profiles + browser NSS
+
+# AI-era egress templates (aliases: templates / fixtures)
+ggate templates list
+ggate templates apply qoder-ide-telemetry
+ggate templates unapply qoder-ide-telemetry
+ggate templates add --id my-agent --sinkhole-domain otel.example.com --block-path "^/telemetry/.*"
+
+# Modular L7 dissectors
+ggate dissectors list
+ggate dissectors disable oauth_jwt
+ggate dissectors enable oauth_jwt
+
+# Find & Block / Match & Replace
+ggate rewrites add --block --name "Block Token" --part "uri,body" --pattern "SECRET_TOKEN_99"
+ggate rewrites test --block --pattern "SECRET_TOKEN_99" --sample "https://u:SECRET_TOKEN_99@example.com/"
+ggate rewrites hits -n 20
+
+# Optional Layer-2 DNS sinkhole (AdGuard Home default, or --provider pihole)
+ggate dns on --provider adguard
+ggate dns creds
+ggate dns off
+
+# Diagnostics, manifest rollback & clean uninstall
+ggate doctor
+ggate manifest
+sudo ggate rollback
+ggate uninstall                # keeps ~/.config/glassgate
+ggate uninstall --purge        # removes ~/.config/glassgate too
+```
+
+> **Daemon vs. Service Elevation**: `ggate start -d` starts unprivileged in explicit proxy mode. Switching to transparent mode uses `cap_net_admin+eip` if set on the binary, or triggers a desktop Polkit (`pkexec`) / terminal `sudo` prompt. Installing a hardened system service (`sudo ggate install --system --systemd-system --enable`) configures `AmbientCapabilities=CAP_NET_ADMIN CAP_DAC_READ_SEARCH`, so no prompt is needed at startup or mode switch.
+
+---
+
+## Headless Container Router Mode
+
+Run Glassgate as a standalone single-binary transparent router inside an isolated container network namespace (no Web UI, no host firewall mutation, no Python runtime):
+
+```bash
+glassgate router \
+  --listen-transparent 0.0.0.0:8080 \
+  --ca-dir /router/ca \
+  --flows-jsonl /captures/flows.jsonl \
+  --ignore-hosts "challenges.cloudflare.com,.example.com" \
+  --tls-fail-threshold 3 \
+  --dns-listen 0.0.0.0:53 \
+  --raw-tcp
+```
+
+- `--ca-dir`: writes `ca.crt` and `mitmproxy-ca-cert.pem` (`0644`) plus `ca.key` (`0600`).
+- `--flows-jsonl`: appends structured JSONL flow records (`f64` epoch `ts`, `attribution_source: "router"`, 2048-byte UTF-8 body cap, wire byte counts preserved across TCP `RST`).
+- `--ignore-hosts`: exact or `.suffix` SNI passthrough list; `--tls-fail-threshold` auto-bypasses pinned origins after repeated handshake failures.
+- `--dns-listen`: optional in-binary UDP/TCP `:53` synthetic responder for isolated networks.
+
+---
+
+## Model Context Protocol (MCP) Server & Discovery
+
+Glassgate serves a Bearer-authenticated Streamable HTTP MCP endpoint at `POST /mcp` alongside plain-text discovery routes (`/llms.txt`, `/llms-full.txt`, `/skill.md`, `/.well-known/skill.md`):
+
+```bash
+# Print ready-to-paste .mcp.json configuration snippet
+ggate token mcp
+
+# Print only the raw bearer token for scripts
+ggate token show --raw
+```
+
+Agents connected over `/mcp` operate strictly inside the L7 inspection and rule plane (`query_flows`, `get_flow_detail`, `create_find_and_block_rule`, `apply_telemetry_fixture`, `manage_egress_templates`, `list_dissectors`, `toggle_dissector`, `manage_dlp_catalog`, `replay_flow`, `pcap_*`). Host firewall, Root CA trust store, systemd service, and token rotation operations remain restricted to the local CLI.
+
+---
+
+## Storage Layout (XDG-Aligned)
+
+- **Durable config & credentials (`~/.config/glassgate/`, override `GLASSGATE_CONFIG_DIR`)**: `config.yaml`, `egress.yaml`, `rewrites.yaml`, `dlp_catalog.yaml`, `dissector_rules.json`, `fingerprints.json`, `semantic_rules.yaml`, `templates/egress/*.yaml`, `dissectors/<id>/manifest.json`, `manifest.json`, and `creds/` (`0700`, holding `ui.token` and `ca/ca.{crt,key}`).
+- **Ephemeral cache (`~/.cache/glassgate/`, override `GLASSGATE_CACHE_DIR`)**: `captures/`, `logs/`, `archived-flows/`, `backups/`, `scratch/`, `dns/`, `daemon.pid`.

@@ -1,0 +1,1470 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-scale="m">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Glassgate</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <!-- Token Unlock Overlay -->
+  <div id="auth-overlay" class="modal-backdrop auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-app-name">
+    <div class="modal auth-card">
+      <div class="brand">
+        <span class="brand-mark">gg</span>
+        <div class="brand-text">
+          <h1 id="auth-app-name" class="modal-title">Glassgate</h1>
+          <p id="auth-tagline" class="subtle" style="margin:0.1rem 0 0">Enter your local bearer token to unlock the inspector.</p>
+        </div>
+      </div>
+      <form id="auth-form" class="form-grid">
+        <div class="field">
+          <label for="auth-token-input">Local Bearer Token</label>
+          <input id="auth-token-input" type="password" autocomplete="off" placeholder="Paste 64-character hex token..." required />
+        </div>
+        <div id="auth-error" class="notice notice-crit hidden"></div>
+        <button type="submit" class="btn btn-primary" style="width:100%">Unlock Inspector</button>
+      </form>
+      <div class="field" style="margin-top:0.2rem">
+        <span class="subtle">Retrieve your token anytime in terminal:</span>
+        <div class="cmd-box">
+          <code id="auth-cli-hint">ggate token show</code>
+          <button type="button" class="btn btn-sm copy-path-btn" data-copy-target="auth-cli-hint">Copy</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Side-Panel SPA Shell -->
+  <div id="app-shell" class="shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <!-- Left Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Navigation">
+      <div class="sb-head">
+        <div class="brand">
+          <span class="brand-mark">gg</span>
+          <div class="brand-text">
+            <span id="brand-name" class="brand-title">Glassgate</span>
+            <span id="brand-version" class="brand-sub">v0.1.0</span>
+          </div>
+          <button type="button" id="sidebar-collapse-btn" class="btn btn-icon btn-ghost sb-collapse-btn" aria-label="Collapse sidebar to icon rail (Shortcut: [)" data-tip-title="Collapse / Expand Sidebar (Shortcut: [)" data-tip-inline="Toggle between the full sidebar and a compact icon-only rail with hover hints.">
+            <svg class="sb-collapse-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline class="sb-collapse-chev" points="15 15 12 12 15 9"/></svg>
+          </button>
+          <button type="button" id="sidebar-close-btn" class="btn btn-icon btn-ghost mobile-only-btn" aria-label="Close navigation menu">&times;</button>
+        </div>
+        <button type="button" id="sb-status-pill" class="sb-container-pill" data-tip-title="Active Routing &amp; Proxy Status" data-tip-inline="Click to jump to Control Center to switch between Direct, Explicit Proxy, and Transparent Host/Container modes.">
+          <span class="sb-container-left">
+            <span class="dot dot-good" id="sb-proxy-dot"></span>
+            <span class="sb-container-name" id="topbar-mode-pill">Explicit Proxy</span>
+          </span>
+          <span class="mono subtle" id="sb-port-pill">:8080</span>
+        </button>
+      </div>
+
+      <nav class="sb-nav" role="tablist" aria-label="Primary">
+        <div class="sb-section-label">Monitor</div>
+        <button type="button" class="nav-item tab-btn active" data-tab="live" role="tab" aria-selected="true" data-sb-tip-title="Live Traffic (Shortcut: 1)" data-sb-tip-body="Real-time L7 HTTP/HTTPS, gRPC, WebSocket &amp; tunnel flow capture, filtering, and payload inspection.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>Live Traffic</span>
+          </span>
+          <span id="sb-flows-badge" class="nav-badge">0</span>
+        </button>
+        <button type="button" class="nav-item tab-btn" data-tab="endpoints" role="tab" aria-selected="false" data-sb-tip-title="Endpoints (Shortcut: 2)" data-sb-tip-body="Aggregated process-to-domain egress footprint, byte volume, and one-click allow/block/sinkhole policy actions.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>
+            <span>Endpoints</span>
+          </span>
+        </button>
+        <button type="button" class="nav-item tab-btn" data-tab="decisions" role="tab" aria-selected="false" data-sb-tip-title="AI Decisions (Shortcut: 3)" data-sb-tip-body="Async semantic decision rules (convient.decision v1) and calibrated suspicion triage queue.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+            <span>AI Decisions</span>
+          </span>
+          <span id="tab-ai-count-badge" class="nav-badge hidden">0</span>
+        </button>
+        <button type="button" class="nav-item tab-btn" data-tab="pcap" role="tab" aria-selected="false" data-sb-tip-title="PCAP Captures (Shortcut: 4)" data-sb-tip-body="Wireshark-compatible session recorder and sharkd Tier-2 protocol tree inspector.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+            <span>PCAP Captures</span>
+          </span>
+          <span id="tab-pcap-rec-dot" class="rec-dot hidden" title="Recording in progress"></span>
+        </button>
+
+        <div class="sb-section-label">Configure</div>
+        <button type="button" class="nav-item tab-btn" data-tab="policy" role="tab" aria-selected="false" data-sb-tip-title="Policy &amp; Guard (Shortcut: 5)" data-sb-tip-body="Fail-closed egress.yaml allow/block/sinkhole rules, TLS SNI bypass, fingerprints, and DLP catalog.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Policy &amp; Guard</span>
+          </span>
+          <span id="sb-blocked-badge" class="nav-badge warn hidden">0</span>
+        </button>
+        <button type="button" class="nav-item tab-btn" data-tab="rewrites" role="tab" aria-selected="false" data-sb-tip-title="Match &amp; Replace (Shortcut: 6)" data-sb-tip-body="In-flight protocol-aware header, URI, and payload rewriting, blocking, and 200 OK sinkholing.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            <span>Match &amp; Replace</span>
+          </span>
+          <span id="sb-rewritten-badge" class="nav-badge hidden">0</span>
+        </button>
+        <button type="button" class="nav-item tab-btn" data-tab="dissectors" role="tab" aria-selected="false" data-sb-tip-title="Dissectors (Shortcut: 7)" data-sb-tip-body="Built-in Rust Tier-1 dissectors (MCP, gRPC, Protobuf, MQTT, WebSockets), Wireshark Tier-2 playground &amp; custom rules.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Dissectors</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-item tab-btn" data-tab="control" role="tab" aria-selected="false" data-sb-tip-title="Control Center (Shortcut: 8)" data-sb-tip-body="Proxy engine, Root CA trust, routing modes, DNS sinkhole, AI engines, and System Doctor.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span>Control Center</span>
+          </span>
+          <svg class="sb-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div id="sb-control-subnav" class="sb-subnav hidden" role="group" aria-label="Control Center modules">
+          <button type="button" class="sb-subitem active" data-control-subtab="engine">Engine &amp; Routing</button>
+          <button type="button" class="sb-subitem" data-control-subtab="network">Ports, DNS &amp; Privacy</button>
+          <button type="button" class="sb-subitem" data-control-subtab="ai">AI Engines</button>
+          <button type="button" class="sb-subitem" data-control-subtab="doctor">Doctor &amp; Cache</button>
+        </div>
+
+        <div class="sb-section-label">System</div>
+        <button type="button" class="nav-item tab-btn" data-tab="about" role="tab" aria-selected="false" data-sb-tip-title="About &amp; Updates (Shortcut: 9)" data-sb-tip-body="Build metadata, configuration paths, release checks, and changelog.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span>About &amp; Updates</span>
+          </span>
+          <span id="tab-about-update-dot" class="update-dot hidden" title="New version available"></span>
+        </button>
+      </nav>
+
+      <!-- Mobile-only quick controls (hidden on desktop where topbar displays them) -->
+      <div class="sb-mobile-controls">
+        <div class="sb-mobile-row">
+          <span class="subtle">Text Size</span>
+          <div class="scale-group" role="group" aria-label="Text size (mobile)">
+            <button type="button" class="scale-btn" data-scale="s">S</button>
+            <button type="button" class="scale-btn active" data-scale="m">M</button>
+            <button type="button" class="scale-btn" data-scale="l">L</button>
+            <button type="button" class="scale-btn" data-scale="xl">XL</button>
+          </div>
+        </div>
+        <div class="sb-mobile-row">
+          <button type="button" id="btn-mobile-mask" class="btn btn-sm" style="flex:1">Mask: OFF</button>
+          <button type="button" id="btn-mobile-refresh" class="btn btn-sm">Refresh</button>
+        </div>
+      </div>
+
+      <div class="sb-foot">
+        <button type="button" id="btn-ai-drawer-toggle" class="btn btn-sm sb-foot-btn" data-tip-title="Docked AI Analyst (Shortcut: j)" data-tip-inline="Open the context-aware AI Analyst chat drawer. The LLM invokes native Glassgate tools to filter/highlight traffic, fingerprint patterns, replay flows, and draft exact rules.">
+          <span class="sb-foot-left">
+            <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+            <span>AI Analyst</span>
+          </span>
+          <span id="ai-drawer-tool-count" class="nav-badge hidden"></span>
+        </button>
+        <button type="button" id="open-sec-modal" class="sec-chip" data-tip-title="Local Security &amp; CA Posture" data-tip-inline="Inspect loopback bind interface, 256-bit bearer token auth, Root CA trust status, and active routing mode.">
+          <span class="sb-foot-left">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span id="sec-chip-label">Bearer · Offline</span>
+          </span>
+          <span class="mono">127.0.0.1</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="workspace-col">
+      <!-- Sticky Topbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="btn btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="Toggle navigation menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="view-heading">
+            <h1 id="view-title" class="view-title">Live Traffic</h1>
+            <div id="view-sub" class="view-sub">Real-time L7 HTTP/HTTPS, gRPC &amp; WebSocket flow capture and inspection</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <span id="ws-indicator" class="live-indicator" data-tip-title="Live Stream Connection" data-tip-inline="Green indicates an active WebSocket stream delivering real-time flows and stats from the local daemon.">
+            <span class="status-dot" id="ws-dot"></span>
+            <span id="ws-label">Live</span>
+          </span>
+          <button type="button" id="btn-proxy-toggle" class="btn btn-sm topbar-btn" data-tip-title="Quick Proxy Toggle" data-tip-inline="Start or stop local HTTP/HTTPS, SOCKS5, and Transparent proxy listeners without shutting down the Web UI.">
+            <span class="status-dot" id="proxy-dot"></span>
+            <span id="proxy-btn-label">Proxy: Running</span>
+          </button>
+          <button type="button" id="btn-mask-toggle" class="btn btn-sm topbar-btn hide-mobile" data-tip-title="Secret Masking (UI Redaction)" data-tip-inline="When ON, redacts detected API keys, Bearer tokens, and credentials in the Flow Inspector for safe screen-sharing. Does not alter live traffic.">Mask: OFF</button>
+          <select id="select-logging-mode" class="select-sm topbar-select hide-mobile" aria-label="Logging Mode" data-tip-title="Selective Logging Mode" data-tip-inline="Flagged: keeps recent flows in RAM and archives blocked/rewritten/DLP/pinned flows to disk. Memory: zero disk writes. Full: records all flows.">
+            <option value="flagged">Log: Flagged</option>
+            <option value="memory">Log: Memory</option>
+            <option value="full">Log: Full</option>
+          </select>
+          <button type="button" id="btn-global-refresh" class="btn btn-sm topbar-btn hide-mobile" title="Refresh active view (r)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span class="hide-compact">Refresh</span>
+          </button>
+          <div class="scale-group hide-mobile" role="group" aria-label="Text size">
+            <button type="button" class="scale-btn" data-scale="s">S</button>
+            <button type="button" class="scale-btn active" data-scale="m">M</button>
+            <button type="button" class="scale-btn" data-scale="l">L</button>
+            <button type="button" class="scale-btn" data-scale="xl">XL</button>
+          </div>
+          <button type="button" id="theme-btn" class="btn btn-icon" title="Toggle Dark / Light theme" aria-label="Toggle theme"></button>
+        </div>
+      </header>
+
+      <!-- Post-Execution Audit Banner with Deep Links -->
+      <div id="post-action-audit-bar" class="post-audit-bar hidden" role="status"></div>
+
+      <!-- Workspace + Docked AI Analyst Drawer Frame -->
+      <div class="workspace-frame">
+        <main class="workspace">
+
+          <!-- TAB 1: LIVE TRAFFIC -->
+          <section id="tab-live" class="tab-panel tab-workspace active">
+            <!-- At-a-Glance Clickable KPI Row -->
+            <div class="kpi-grid kpi-grid-compact" id="kpi-strip">
+              <button type="button" class="kpi-card kpi-clickable" data-kpi-filter="all" data-tip-title="Total Captured Flows" data-tip-inline="Total outbound HTTP, HTTPS, SOCKS5, and transparent flows observed since startup. Click to show all verdicts.">
+                <div class="kpi-label"><span>Captured Flows</span><span class="mono">ALL</span></div>
+                <div class="kpi-val" id="kpi-total">0</div>
+              </button>
+              <button type="button" class="kpi-card kpi-clickable kpi-crit" data-kpi-filter="BLOCKED" data-tip-title="Blocked Flows" data-tip-inline="Outbound requests rejected by your Egress Policy. Click to filter blocked flows.">
+                <div class="kpi-label"><span>Blocked</span><span class="mono">POLICY</span></div>
+                <div class="kpi-val" id="kpi-blocked">0</div>
+              </button>
+              <button type="button" class="kpi-card kpi-clickable kpi-purple" data-kpi-filter="REWRITTEN" data-tip-title="Rewritten Flows" data-tip-inline="Flows modified in-flight by an active Match &amp; Replace rule. Click to filter rewritten flows.">
+                <div class="kpi-label"><span>Rewritten</span><span class="mono">MUTATED</span></div>
+                <div class="kpi-val" id="kpi-rewritten">0</div>
+              </button>
+              <button type="button" class="kpi-card kpi-clickable kpi-warn" data-kpi-filter="DLP_ALERT" data-tip-title="DLP Alerts" data-tip-inline="Flows whose headers or payloads matched built-in secret patterns (API keys, Bearer tokens, AWS/GitHub keys). Click to filter DLP alerts.">
+                <div class="kpi-label"><span>DLP Alerts</span><span class="mono">SECRETS</span></div>
+                <div class="kpi-val" id="kpi-dlp">0</div>
+              </button>
+            </div>
+
+            <!-- Calm Unified AI + Filter Control Surface -->
+            <div class="card toolbar-card">
+              <div class="ai-query-bar" id="live-ai-query-bar">
+                <span class="ai-query-badge" title="Ask AI Analyst anything — filters, highlights, pattern analysis, replay, or rule creation">
+                  <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+                  <span>AI Query</span>
+                </span>
+                <textarea id="live-ai-query-input" class="input-grow ai-query-textarea" rows="1" placeholder="Ask AI to filter, highlight, analyze patterns, explain selected flow, replay, or draft rules... (Enter to ask, Shift+Enter for newline)"></textarea>
+                <div class="toolbar-actions">
+                  <button type="button" id="btn-live-ai-query" class="btn btn-sm btn-primary">Ask AI</button>
+                  <button type="button" id="btn-global-ai" class="btn btn-sm" data-tip-title="Topic &rarr; Rewrite Rules" data-tip-inline="Describe a high-level privacy or security topic to generate staged Match &amp; Replace rules with confirmation diff.">Topic &rarr; Rules</button>
+                  <button type="button" id="btn-live-open-analyst" class="btn btn-sm btn-ai-accent">Chat Drawer</button>
+                  <button type="button" id="btn-live-ai-query-clear" class="btn btn-sm btn-ghost hidden">Clear Filter</button>
+                </div>
+              </div>
+              <div id="live-ai-query-meta" class="ai-query-meta hidden"></div>
+              <div id="live-active-filters-bar" class="active-filter-strip hidden"></div>
+
+              <div class="toolbar">
+                <input id="flow-search" class="input-grow" type="search" placeholder="Deep search URL, headers, raw bodies, or dissected payloads (supports regex)..." />
+                <input id="flow-filter-host" class="input-sm toolbar-host-input" type="search" placeholder="Host filter..." />
+                <select id="flow-filter-process" class="select-sm">
+                  <option value="">All processes</option>
+                </select>
+                <select id="flow-filter-verdict" class="select-sm">
+                  <option value="">All verdicts</option>
+                  <option value="ALLOWED">Allowed</option>
+                  <option value="BLOCKED">Blocked</option>
+                  <option value="SINKHOLED">Sinkholed (200 OK)</option>
+                  <option value="DLP_ALERT">DLP Alert</option>
+                  <option value="PASSTHROUGH">Passthrough</option>
+                  <option value="ERROR">Error</option>
+                </select>
+                <label class="check-inline check-pill">
+                  <input id="flow-filter-rewritten" type="checkbox" />
+                  <span>Rewritten</span>
+                </label>
+                <button type="button" id="btn-flow-highlighted-only" class="btn btn-sm hidden" title="Toggle showing only AI-highlighted flows">Highlighted <span id="flow-hl-count" class="badge badge-warn">0</span></button>
+                <button type="button" id="btn-flow-clear-highlights" class="btn btn-sm btn-ghost hidden" title="Clear all AI row highlights">Clear HL</button>
+                <button type="button" id="btn-flow-pause" class="btn btn-sm">Pause</button>
+                <button type="button" id="btn-flow-refresh" class="btn btn-sm">Refresh</button>
+                <button type="button" id="btn-flow-clear" class="btn btn-sm btn-danger-ghost">Clear</button>
+              </div>
+            </div>
+
+            <!-- Resizable Live Table + Flow Inspector -->
+            <div id="live-split" class="resizable-split split-h">
+              <div class="split-first table-pane">
+                <table class="data-table" id="flows-table">
+                  <thead>
+                    <tr>
+                      <th data-sort="ts_epoch">Time <span class="sort-ind"></span></th>
+                      <th data-sort="process">Process <span class="sort-ind"></span></th>
+                      <th data-sort="method">Method <span class="sort-ind"></span></th>
+                      <th data-sort="host">Host &amp; Path <span class="sort-ind"></span></th>
+                      <th data-sort="status_code" class="num">Code <span class="sort-ind"></span></th>
+                      <th data-sort="verdict">Verdict <span class="sort-ind"></span></th>
+                      <th data-sort="dissector">Protocol <span class="sort-ind"></span></th>
+                      <th data-sort="total_bytes" class="num" title="Sort by total transfer size (upload + download)">Size <span class="sort-ind"></span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="flows-tbody"></tbody>
+                </table>
+                <div id="flows-empty" class="empty-state">
+                  <p><strong>No flows captured yet.</strong></p>
+                  <p class="subtle">Route traffic via <code class="mono">eval "$(ggate env)"</code>, <code class="mono">ggate run -- curl https://api.github.com/zen</code>, or enable Transparent mode in Control Center.</p>
+                </div>
+              </div>
+
+              <div class="splitter splitter-h" data-splitter="live-split" title="Drag to resize (double-click to reset)"></div>
+
+              <aside class="split-second inspector-pane" id="flow-inspector">
+                <div id="inspector-empty" class="empty-state">
+                  <p class="subtle">Select a flow to inspect headers, L7 dissection, raw payloads, and rewrites.</p>
+                </div>
+                <div id="inspector-content" class="inspector-content hidden">
+                  <div class="inspector-header">
+                    <div class="inspector-title-row">
+                      <span id="insp-method" class="badge badge-primary">GET</span>
+                      <span id="insp-url" class="insp-url"></span>
+                    </div>
+                    <div class="inspector-actions">
+                      <button type="button" id="btn-insp-ai-workbench" class="btn btn-xs btn-ai-accent" data-tip-title="Per-Packet / Flow AI Assistant" data-tip-inline="Ask contextual AI questions about this flow using redacted metadata, Tier 1/Tier 2 dissection, and payload.">
+                        <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+                        <span>AI Assistant</span>
+                      </button>
+                      <button type="button" id="btn-insp-curl" class="btn btn-xs">Copy cURL</button>
+                      <button type="button" id="btn-insp-ai-analyze" class="btn btn-xs btn-primary" data-tip-title="Queue for AI Decision" data-tip-inline="Sends a redacted snapshot of this flow to the non-blocking AI Decision queue.">Queue AI Decision</button>
+                      <button type="button" id="btn-insp-ai-rewrite" class="btn btn-xs" data-tip-title="Suggest Rewrite Rule with AI" data-tip-inline="Opens the Match &amp; Replace studio with this flow's redacted payload pre-loaded.">AI Suggest Rule</button>
+                      <button type="button" id="btn-insp-allow" class="btn btn-xs btn-ok">Allow Domain</button>
+                      <button type="button" id="btn-insp-block" class="btn btn-xs btn-danger-ghost">Block Domain</button>
+                      <button type="button" id="btn-insp-block-path" class="btn btn-xs btn-danger-ghost">Block Path</button>
+                      <button type="button" id="btn-insp-sinkhole" class="btn btn-xs" data-tip-title="Telemetry Sinkhole (Synthetic 200 OK)" data-tip-inline="Adds this domain to sinkhole_domains in egress.yaml so future telemetry requests receive an immediate local 200 OK without touching the network or triggering client retry loops.">Sinkhole (200 OK)</button>
+                      <button type="button" id="btn-insp-ignore-sni" class="btn btn-xs" data-tip-title="Add to TLS SNI Passthrough" data-tip-inline="Adds this host to ignore_hosts in config.yaml so future HTTPS connections bypass TLS decryption immediately.">TLS Passthrough</button>
+                      <button type="button" id="btn-insp-pin" class="btn btn-xs">Pin</button>
+                    </div>
+                  </div>
+                  <div id="insp-ai-workbench-panel" class="insp-ai-workbench hidden"></div>
+                  <div class="subtabs" id="insp-subtabs">
+                    <button type="button" class="subtab-btn active" data-subtab="overview">Overview</button>
+                    <button type="button" class="subtab-btn" data-subtab="dissected">Dissected</button>
+                    <button type="button" class="subtab-btn" data-subtab="request">Request</button>
+                    <button type="button" class="subtab-btn" data-subtab="response">Response</button>
+                    <button type="button" class="subtab-btn" data-subtab="rewrites">Rewrites</button>
+                    <button type="button" class="subtab-btn" data-subtab="replay">Replay</button>
+                  </div>
+                  <div id="insp-body" class="insp-body"></div>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- TAB 2: ENDPOINTS -->
+          <section id="tab-endpoints" class="tab-panel tab-workspace">
+            <div class="card panel-card flex-col fill-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Observed Processes &amp; Domains</h2>
+                  <p class="subtle">Aggregated egress footprint, upload/download volume, and one-click policy controls</p>
+                </div>
+                <div class="row-actions">
+                  <input id="ep-search" class="toolbar-search-input" type="search" placeholder="Filter by process, domain, or policy..." />
+                  <button type="button" id="btn-ep-refresh" class="btn btn-sm">Refresh</button>
+                </div>
+              </div>
+              <div class="table-wrap table-scroll-fill">
+                <table class="data-table" id="endpoints-table">
+                  <thead>
+                    <tr>
+                      <th data-sort="process">Process <span class="sort-ind"></span></th>
+                      <th data-sort="domain">Domain <span class="sort-ind"></span></th>
+                      <th data-sort="policy_status">Policy <span class="sort-ind"></span></th>
+                      <th data-sort="requests" class="num">Reqs <span class="sort-ind"></span></th>
+                      <th data-sort="blocked" class="num">Blocked <span class="sort-ind"></span></th>
+                      <th data-sort="rewritten" class="num">Rewritten <span class="sort-ind"></span></th>
+                      <th data-sort="dlp_alerts" class="num">DLP <span class="sort-ind"></span></th>
+                      <th data-sort="up_bytes" class="num">Upload <span class="sort-ind"></span></th>
+                      <th data-sort="down_bytes" class="num">Download <span class="sort-ind"></span></th>
+                      <th data-sort="up_down_ratio" class="num">Up/Down <span class="sort-ind"></span></th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="endpoints-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 3: AI DECISIONS & SEMANTIC DECISION RULES -->
+          <section id="tab-decisions" class="tab-panel tab-workspace">
+            <div id="decisions-split" class="resizable-split split-v">
+              <div class="split-first card panel-card flex-col">
+                <div class="card-head">
+                  <div class="title-with-tip">
+                    <h2 class="card-title">Semantic Decision Rules <span class="badge mono">convient.decision v1</span></h2>
+                    <button type="button" class="tip-btn" data-tip-title="Semantic Decision Rules" data-tip="Define AI semantic rules that evaluate passed/captured flows asynchronously offline without slowing live traffic. Choose Suggest mode (queue for review) or Auto-Enforce mode (automatically apply block_domain, block_path, tls_passthrough, or highlight above your confidence threshold). Secret masking is ON by default per rule.">?</button>
+                  </div>
+                  <div class="row-actions">
+                    <select id="sem-preset-select" class="select-sm toolbar-select-max"><option value="">+ From Curated Preset...</option></select>
+                    <button type="button" id="btn-sem-preset-add" class="btn btn-sm">Add Preset</button>
+                    <button type="button" id="btn-sem-rule-new" class="btn btn-sm btn-primary">+ New Rule</button>
+                    <button type="button" id="btn-sem-rules-refresh" class="btn btn-sm">Refresh</button>
+                  </div>
+                </div>
+                <div class="table-wrap table-scroll-fill">
+                  <table class="data-table" id="semantic-rules-table">
+                    <thead>
+                      <tr>
+                        <th>Active</th>
+                        <th>Rule &amp; Question</th>
+                        <th>Scope</th>
+                        <th>Mode &amp; Action</th>
+                        <th>Context / Mask</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="semantic-rules-tbody"></tbody>
+                  </table>
+                  <div id="semantic-rules-empty" class="empty-state hidden">
+                    <p class="subtle">No Semantic Decision Rules configured. Pick a curated preset above or create a custom rule.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="splitter splitter-v" data-splitter="decisions-split" title="Drag to resize Semantic Rules / AI Decision Queue"></div>
+
+              <div class="split-second card panel-card flex-col">
+                <div class="card-head">
+                  <div class="title-with-tip">
+                    <h2 class="card-title">AI Decision Queue</h2>
+                    <button type="button" class="tip-btn" data-tip-title="How AI Decisions Work" data-tip="Results from background Semantic Decision Rules and manual 'Queue AI Decision' evaluations appear here asynchronously with calibrated suspicion probability, rule attribution, auto-enforcement status, and one-click Quick Actions.">?</button>
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" id="btn-ai-dec-refresh" class="btn btn-sm">Refresh</button>
+                    <button type="button" id="btn-ai-dec-clear" class="btn btn-sm btn-danger-ghost">Clear Queue</button>
+                  </div>
+                </div>
+                <div class="table-wrap table-scroll-fill">
+                  <table class="data-table" id="ai-decisions-table">
+                    <thead>
+                      <tr>
+                        <th>Time</th>
+                        <th>Status</th>
+                        <th>Rule</th>
+                        <th>Process &amp; Flow</th>
+                        <th>Host &amp; Path</th>
+                        <th>Suspicion</th>
+                        <th>Recommendation</th>
+                        <th>Provider / Latency</th>
+                        <th>Quick Action</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ai-decisions-tbody"></tbody>
+                  </table>
+                  <div id="ai-decisions-empty" class="empty-state">
+                    <p><strong>No AI decisions queued yet.</strong></p>
+                    <p class="subtle">Enable a <strong>Semantic Decision Rule</strong> above for automatic background triage, or select any flow in <strong>Live Traffic</strong> and click <strong>Queue AI Decision</strong>.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 4: PCAP CAPTURES -->
+          <section id="tab-pcap" class="tab-panel tab-workspace">
+            <div class="hero-bar pcap-rec-bar">
+              <div class="hero-meta">
+                <div class="hero-title-row">
+                  <strong>Session Recorder</strong>
+                  <button type="button" class="tip-btn" data-tip-title="PCAP Session Recorder" data-tip="Records intercepted HTTP/HTTPS flows into a standard Wireshark-compatible .pcap file inside the dedicated recordings/ folder (named <hostname>_<date-time>.pcap). No root privileges required.">?</button>
+                  <span id="pcap-rec-badge" class="badge">Idle</span>
+                </div>
+                <div class="subtle mono" id="pcap-rec-dir-hint"></div>
+              </div>
+              <div class="hero-actions">
+                <input id="pcap-rec-label" type="text" class="input-sm toolbar-label-input" placeholder="Optional label (e.g. github-debug)" />
+                <button type="button" id="btn-pcap-rec-start" class="btn btn-sm btn-danger-solid">&#9679; Start Recording</button>
+                <button type="button" id="btn-pcap-rec-stop" class="btn btn-sm btn-warn hidden">&#9632; Stop Recording</button>
+              </div>
+            </div>
+
+            <div class="card toolbar-card">
+              <div class="ai-query-bar" id="pcap-ai-query-bar">
+                <span class="ai-query-badge" title="Ask AI Analyst about this PCAP capture — filter frames, highlight packets, dissect protocols, or draft rules">
+                  <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+                  <span>AI PCAP</span>
+                </span>
+                <textarea id="pcap-ai-query-input" class="input-grow ai-query-textarea" rows="1" placeholder="Ask AI to filter PCAP frames, highlight suspicious packets, or explain selected frame... (Enter to ask, Shift+Enter for newline)"></textarea>
+                <div class="toolbar-actions">
+                  <button type="button" id="btn-pcap-ai-query" class="btn btn-sm btn-primary">Ask AI</button>
+                  <button type="button" id="btn-pcap-open-analyst" class="btn btn-sm btn-ai-accent">Chat Drawer</button>
+                  <button type="button" id="btn-pcap-clear-highlights" class="btn btn-sm btn-ghost hidden">Clear HL</button>
+                  <button type="button" id="btn-pcap-ai-query-clear" class="btn btn-sm btn-ghost hidden">Clear Filter</button>
+                </div>
+              </div>
+              <div id="pcap-ai-query-meta" class="ai-query-meta hidden"></div>
+
+              <div class="toolbar">
+                <select id="pcap-file-select" class="select-sm toolbar-file-select"><option value="">Select capture file...</option></select>
+                <input id="pcap-filter" class="input-grow" type="text" placeholder="Wireshark display filter (e.g. http or tcp or ip.addr == 127.0.0.1)..." />
+                <button type="button" id="btn-pcap-load" class="btn btn-sm btn-primary">Load Frames</button>
+                <button type="button" id="btn-pcap-refresh" class="btn btn-sm">Refresh Files</button>
+              </div>
+            </div>
+            <div id="pcap-status" class="status-banner hidden"></div>
+
+            <div id="pcap-split" class="resizable-split split-h">
+              <div class="split-first table-pane">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th class="num">#</th>
+                      <th>Time</th>
+                      <th>Source</th>
+                      <th>Destination</th>
+                      <th>Proto</th>
+                      <th class="num">Len</th>
+                      <th>Info</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pcap-tbody"></tbody>
+                </table>
+              </div>
+
+              <div class="splitter splitter-h" data-splitter="pcap-split" title="Drag to resize (double-click to reset)"></div>
+
+              <aside class="split-second inspector-pane">
+                <div id="pcap-tree" class="insp-body"><p class="subtle">Select a frame to inspect its Wireshark protocol tree.</p></div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- TAB 5: POLICY & GUARD -->
+          <section id="tab-policy" class="tab-panel tab-workspace">
+            <div class="subbar-row">
+              <div class="seg" id="policy-subtabs" role="tablist">
+                <button type="button" class="seg-btn active" data-policy-subtab="access">Access Policy (egress.yaml)</button>
+                <button type="button" class="seg-btn" data-policy-subtab="tls-bypass">TLS Bypass (ignore_hosts)</button>
+                <button type="button" class="seg-btn" data-policy-subtab="fingerprints">Fingerprints &amp; DLP</button>
+              </div>
+            </div>
+
+            <!-- Subpanel 5A: Access Policy -->
+            <div id="policy-subpanel-access" class="policy-subpanel active">
+              <div id="policy-split" class="resizable-split split-h">
+                <div class="split-first card panel-card flex-col">
+                  <div class="card-head">
+                    <div>
+                      <div class="title-with-tip">
+                        <h2 class="card-title">Egress Policy YAML</h2>
+                        <button type="button" class="tip-btn" data-tip-title="Egress Policy (egress.yaml)" data-tip="Declarative allow/block rules per process and URI path. Matched processes are fail-closed unless a domain is in allowed_domains. Always click Validate before Save &amp; Apply.">?</button>
+                      </div>
+                      <p class="subtle">Fail-closed per matched process with domain and URI path blocking.</p>
+                    </div>
+                    <div class="row-actions">
+                      <select id="policy-fixture-select" class="select-sm toolbar-select-max" title="Load built-in or custom AI-era egress templates">
+                        <option value="">+ Egress Template...</option>
+                      </select>
+                      <button type="button" id="btn-policy-fixture-apply" class="btn btn-sm">Load Template</button>
+                      <button type="button" id="btn-policy-template-new" class="btn btn-sm" title="Create or edit a custom egress template">+ Template</button>
+                      <button type="button" id="btn-policy-quick-rule" class="btn btn-sm">+ Add / Edit Rule</button>
+                      <button type="button" id="btn-policy-validate" class="btn btn-sm">Validate</button>
+                      <button type="button" id="btn-policy-save" class="btn btn-sm btn-primary">Save &amp; Apply</button>
+                    </div>
+                  </div>
+                  <div class="cmd-box file-path-bar">
+                    <span class="file-path-label">File:</span>
+                    <code id="policy-file-path" class="file-path-val">egress.yaml</code>
+                    <button type="button" class="btn btn-xs copy-path-btn" data-copy-target="policy-file-path">Copy Path</button>
+                  </div>
+                  <div id="policy-status" class="status-banner hidden"></div>
+                  <div class="lined-editor-wrap" id="policy-editor-wrap">
+                    <div id="policy-gutter" class="code-gutter" aria-hidden="true">1</div>
+                    <div class="code-editor-inner">
+                      <pre id="policy-highlight" class="code-highlight" aria-hidden="true"></pre>
+                      <textarea id="policy-editor" class="code-textarea" spellcheck="false"></textarea>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="splitter splitter-h" data-splitter="policy-split" title="Drag to resize (double-click to reset)"></div>
+
+                <div class="split-second side-stack">
+                  <div class="card panel-card">
+                    <div class="card-head">
+                      <div class="title-with-tip">
+                        <h2 class="card-title">Live Rule Tester</h2>
+                        <button type="button" class="tip-btn" data-tip-title="Live Rule Tester" data-tip="Dry-run any process, hostname, SNI, and URI path against the currently active policy without generating network traffic.">?</button>
+                      </div>
+                    </div>
+                    <form id="policy-test-form" class="form-grid">
+                      <div class="form-row">
+                        <label><span>Process</span><input id="pt-process" type="text" placeholder="curl or node" /></label>
+                        <label><span>Host</span><input id="pt-host" type="text" placeholder="play.googleapis.com" required /></label>
+                      </div>
+                      <div class="form-row">
+                        <label><span>SNI (optional)</span><input id="pt-sni" type="text" placeholder="matches host if blank" /></label>
+                        <label><span>URI Path (optional)</span><input id="pt-path" type="text" placeholder="/exa.product_analytics_pb/Track" /></label>
+                      </div>
+                      <div class="btn-row">
+                        <button type="submit" class="btn btn-primary btn-sm">Evaluate Policy</button>
+                      </div>
+                    </form>
+                    <div id="policy-test-result" class="test-result hidden"></div>
+                  </div>
+
+                  <div class="card panel-card flex-col" style="flex:1;min-height:170px">
+                    <div class="card-head">
+                      <h2 class="card-title">Recent Violations</h2>
+                      <button type="button" id="btn-violations-refresh" class="btn btn-xs">Refresh</button>
+                    </div>
+                    <pre id="violations-log" class="log-box" style="flex:1;max-height:none">No violations recorded yet.</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subpanel 5B: TLS Inspection Bypass -->
+            <div id="policy-subpanel-tls-bypass" class="policy-subpanel hidden">
+              <div class="card panel-card flex-col fill-card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">TLS Inspection Bypass <span class="badge mono">ignore_hosts</span></h2>
+                    <p class="subtle">Skip TLS MITM decryption for certificate-pinned apps or large registries. Connections splice directly using SNI.</p>
+                  </div>
+                  <div class="row-actions">
+                    <input id="tls-bypass-add-input" class="input-sm toolbar-search-input" type="text" placeholder="e.g. *.docker.io or api.pinned.com" />
+                    <button type="button" id="btn-tls-bypass-add" class="btn btn-sm btn-primary">+ Add Host</button>
+                    <button type="button" id="btn-tls-bypass-refresh" class="btn btn-sm">Refresh</button>
+                  </div>
+                </div>
+                <div class="table-wrap table-scroll-fill">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>Host / Wildcard Pattern</th><th>Effect</th><th>Actions</th></tr>
+                    </thead>
+                    <tbody id="tls-bypass-tbody"></tbody>
+                  </table>
+                </div>
+                <div class="notice mt-12">
+                  <div>
+                    <strong style="font-size:0.82rem">Session Auto-Passthrough Cache</strong>
+                    <div id="tls-session-bypass-list" class="subtle mono">None</div>
+                  </div>
+                  <button type="button" id="btn-tls-clear-session" class="btn btn-xs">Clear Session Cache</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subpanel 5C: Pattern Detection, Fingerprints & Built-in DLP -->
+            <div id="policy-subpanel-fingerprints" class="policy-subpanel hidden">
+              <div id="fingerprints-split" class="resizable-split split-v">
+                <div class="split-first card panel-card flex-col">
+                  <div class="card-head">
+                    <div>
+                      <h2 class="card-title">Custom Fingerprints <span class="badge mono">fingerprints.json</span></h2>
+                      <p class="subtle">Tag and highlight matching flows with color badges without blocking traffic or mutating payloads.</p>
+                    </div>
+                    <div class="row-actions">
+                      <select id="fp-preset-select" class="select-sm toolbar-select-max"><option value="">+ From Preset...</option></select>
+                      <button type="button" id="btn-fp-preset-add" class="btn btn-sm">Add Preset</button>
+                      <button type="button" id="btn-fp-new" class="btn btn-sm btn-primary">+ New Fingerprint</button>
+                      <button type="button" id="btn-fp-refresh" class="btn btn-sm">Refresh</button>
+                    </div>
+                  </div>
+                  <div class="table-wrap table-scroll-fill">
+                    <table class="data-table" id="fp-rules-table">
+                      <thead>
+                        <tr><th>Active</th><th>Name</th><th>Severity / Color</th><th>Part &amp; Pattern</th><th>Scope</th><th>Actions</th></tr>
+                      </thead>
+                      <tbody id="fp-rules-tbody"></tbody>
+                    </table>
+                    <div id="fp-rules-empty" class="empty-state hidden"><p class="subtle">No custom fingerprint rules yet. Add a preset or create one above (or ask AI Analyst to create one).</p></div>
+                  </div>
+                </div>
+                <div class="splitter splitter-v" data-splitter="fingerprints-split" title="Drag to resize"></div>
+                <div class="split-second card panel-card flex-col">
+                  <div class="card-head">
+                    <div>
+                      <h2 class="card-title">Configurable DLP Secret Detection Catalog <span class="badge mono">dlp_catalog.yaml</span></h2>
+                      <p class="subtle">Built-in and custom Rust regex detectors that flag outbound API keys, tokens, and secrets with <code class="mono">DLP_ALERT</code> (deduplicated &amp; validated against overbroad regexes).</p>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button" id="btn-dlp-new" class="btn btn-sm btn-primary">+ New DLP Detector</button>
+                    </div>
+                  </div>
+                  <div class="table-wrap table-scroll-fill">
+                    <table class="data-table">
+                      <thead><tr><th>Active</th><th>Detector ID</th><th>Name</th><th>Category</th><th>Severity</th><th>Pattern / Description</th><th>Actions</th></tr></thead>
+                      <tbody id="dlp-catalog-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 6: MATCH & REPLACE -->
+          <section id="tab-rewrites" class="tab-panel tab-workspace">
+            <div class="card toolbar-card">
+              <div class="toolbar">
+                <div class="file-path-inline">
+                  <span class="file-path-label">File:</span>
+                  <code id="rewrites-file-path" class="file-path-val">rewrites.yaml</code>
+                  <button type="button" class="btn btn-xs btn-ghost copy-path-btn" data-copy-target="rewrites-file-path">Copy</button>
+                </div>
+                <button type="button" class="tip-btn" data-tip-title="Match &amp; Replace / Block" data-tip="Match patterns in URI, headers, or body and either replace them or block the request/response (HTTP 403).">?</button>
+                <div class="spacer"></div>
+                <button type="button" id="btn-rewrite-ai-topic" class="btn btn-sm btn-ai-accent">
+                  <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+                  <span>AI Topic &rarr; Rules</span>
+                </button>
+                <select id="rewrite-template-select" class="select-sm toolbar-select-max"><option value="">+ From Template...</option></select>
+                <button type="button" id="btn-rewrite-template-add" class="btn btn-sm">Use Template</button>
+                <button type="button" id="btn-rewrite-new-block" class="btn btn-sm btn-danger-ghost" title="Create a Find &amp; Block rule">+ Block Rule</button>
+                <button type="button" id="btn-rewrite-new" class="btn btn-sm btn-primary">+ New Rule</button>
+                <button type="button" id="btn-rewrite-refresh" class="btn btn-sm">Refresh</button>
+              </div>
+            </div>
+            <div id="rewrites-ai-batch-banner" class="ai-batch-banner hidden"></div>
+
+            <div id="rewrites-split" class="resizable-split split-v">
+              <div class="split-first table-pane">
+                <table class="data-table" id="rewrites-table">
+                  <thead>
+                    <tr>
+                      <th data-sort="enabled">Active <span class="sort-ind"></span></th>
+                      <th data-sort="name">Name <span class="sort-ind"></span></th>
+                      <th data-sort="direction">Direction <span class="sort-ind"></span></th>
+                      <th data-sort="part">Part <span class="sort-ind"></span></th>
+                      <th data-sort="match_type">Type <span class="sort-ind"></span></th>
+                      <th>Scope (Process / Host / Path)</th>
+                      <th>Pattern &rarr; Replacement</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rewrites-tbody"></tbody>
+                </table>
+              </div>
+
+              <div class="splitter splitter-v" data-splitter="rewrites-split" title="Drag up or down to resize Live Rewrite Hits (double-click to reset)"></div>
+
+              <div class="split-second card panel-card flex-col">
+                <div class="card-head">
+                  <h2 class="card-title">Live Rewrite Hits</h2>
+                  <button type="button" id="btn-hits-clear" class="btn btn-xs btn-danger-ghost">Clear Hits</button>
+                </div>
+                <div class="table-wrap table-scroll-fill">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Time</th>
+                        <th>Rule</th>
+                        <th>Process</th>
+                        <th>Host / Path</th>
+                        <th>Target</th>
+                        <th class="num">Matches</th>
+                        <th>Before &rarr; After</th>
+                        <th>Flow</th>
+                      </tr>
+                    </thead>
+                    <tbody id="hits-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 7: DISSECTORS -->
+          <section id="tab-dissectors" class="tab-panel tab-workspace">
+            <div id="dissectors-split" class="resizable-split split-h">
+              <div class="split-first side-stack">
+                <div class="card panel-card">
+                  <div class="card-head">
+                    <div>
+                      <h2 class="card-title">Modular L7 Dissectors <span class="badge mono">dissectors/</span></h2>
+                      <p class="subtle" id="dissector-tier2-hint">Checking Wireshark sharkd &amp; custom .proto directory...</p>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button" id="btn-dissector-new" class="btn btn-xs btn-primary">+ Custom Dissector</button>
+                      <span id="dissector-sharkd-badge" class="badge">Checking...</span>
+                    </div>
+                  </div>
+                  <div class="cmd-box file-path-bar">
+                    <span class="file-path-label">.proto Dir:</span>
+                    <code id="dissector-protos-dir" class="file-path-val">~/.config/glassgate/protos</code>
+                    <button type="button" class="btn btn-xs copy-path-btn" data-copy-target="dissector-protos-dir">Copy Path</button>
+                  </div>
+                  <div id="dissector-cards" class="card-list"></div>
+                </div>
+
+                <div class="card panel-card">
+                  <div class="card-head"><h2 class="card-title">Dissector Playground</h2></div>
+                  <form id="dissector-test-form" class="form-grid">
+                    <div class="form-row">
+                      <label><span>Host</span><input id="dt-host" type="text" placeholder="api.openai.com" /></label>
+                      <label><span>Path</span><input id="dt-path" type="text" placeholder="/v1/chat/completions" /></label>
+                    </div>
+                    <div class="form-row">
+                      <label><span>Content-Type</span><input id="dt-ct" type="text" placeholder="application/json" /></label>
+                      <label><span>Format</span>
+                        <select id="dt-format">
+                          <option value="text">UTF-8 Text</option>
+                          <option value="hex">Hex Bytes</option>
+                          <option value="base64">Base64</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label><span>Payload</span><textarea id="dt-payload" rows="4" placeholder='{"model":"gpt-4","messages":[{"role":"user","content":"hello"}]}'></textarea></label>
+                    <label class="check-inline" id="dt-deep-wireshark-wrap">
+                      <input id="dt-deep-wireshark" type="checkbox" />
+                      <span>Also run Tier 2 Deep Dissect with Wireshark (<code class="mono">sharkd</code> · 3,000+ protocols + custom <code class="mono">.proto</code>)</span>
+                    </label>
+                    <div class="btn-row">
+                      <button type="submit" class="btn btn-primary btn-sm">Run Dissector</button>
+                    </div>
+                  </form>
+                  <div id="dissector-test-out" class="hidden mt-12"></div>
+                </div>
+              </div>
+
+              <div class="splitter splitter-h" data-splitter="dissectors-split" title="Drag to resize (double-click to reset)"></div>
+
+              <div class="split-second card panel-card flex-col">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Custom Host/Path Rules <span class="badge mono">JSON</span></h2>
+                    <p class="subtle">Force specific dissectors on custom endpoints.</p>
+                  </div>
+                  <button type="button" id="btn-custom-rules-save" class="btn btn-sm btn-primary">Save JSON</button>
+                </div>
+                <div class="cmd-box file-path-bar">
+                  <span class="file-path-label">File:</span>
+                  <code id="custom-rules-file-path" class="file-path-val">dissector_rules.json</code>
+                  <button type="button" class="btn btn-xs copy-path-btn" data-copy-target="custom-rules-file-path">Copy Path</button>
+                </div>
+                <div id="custom-rules-status" class="status-banner hidden"></div>
+                <div class="lined-editor-wrap" id="custom-rules-editor-wrap">
+                  <div id="custom-rules-gutter" class="code-gutter" aria-hidden="true">1</div>
+                  <div class="code-editor-inner">
+                    <pre id="custom-rules-highlight" class="code-highlight" aria-hidden="true"></pre>
+                    <textarea id="custom-rules-editor" class="code-textarea" spellcheck="false"></textarea>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 8: CONTROL CENTER (Modular Sub-Views, Full-Width Responsive) -->
+          <section id="tab-control" class="tab-panel tab-doc">
+            <div class="doc-container">
+              <!-- Control Center Submodule Switcher + Config Path -->
+              <div class="subbar-row control-subbar">
+                <div class="seg" id="control-subtabs" role="tablist" aria-label="Control Center modules">
+                  <button type="button" class="seg-btn active" data-control-subtab="engine">Engine &amp; Routing</button>
+                  <button type="button" class="seg-btn" data-control-subtab="network">Ports, DNS &amp; Privacy</button>
+                  <button type="button" class="seg-btn" data-control-subtab="ai">AI Engines</button>
+                  <button type="button" class="seg-btn" data-control-subtab="doctor">Doctor &amp; Cache</button>
+                </div>
+                <div class="cmd-box control-config-pill">
+                  <span class="file-path-label">Config:</span>
+                  <code id="control-config-file-path">config.yaml</code>
+                  <button type="button" class="btn btn-xs copy-path-btn" data-copy-target="control-config-file-path">Copy</button>
+                </div>
+              </div>
+
+              <!-- SUBMODULE 1: ENGINE & ROUTING -->
+              <div id="control-subpanel-engine" class="control-subpanel active">
+                <!-- At-a-Glance Active State KPI Grid -->
+                <div class="kpi-grid state-strip" id="cc-state-strip">
+                  <div class="kpi-card state-tile" id="tile-proxy">
+                    <div class="kpi-label"><span>Proxy Engine</span></div>
+                    <div class="state-tile-val"><span class="status-dot" id="tile-proxy-dot"></span><span id="tile-proxy-text">Checking...</span></div>
+                  </div>
+                  <div class="kpi-card state-tile" id="tile-routing">
+                    <div class="kpi-label"><span>Active Routing Mode</span></div>
+                    <div class="state-tile-val"><span class="status-dot" id="tile-routing-dot"></span><span id="tile-routing-text">Checking...</span></div>
+                  </div>
+                  <button type="button" class="kpi-card kpi-clickable state-tile" id="tile-dns" data-jump-control="network" title="Manage DNS Sinkhole">
+                    <div class="kpi-label"><span>DNS Sinkhole</span><span class="mono">L2</span></div>
+                    <div class="state-tile-val"><span class="status-dot" id="tile-dns-dot"></span><span id="tile-dns-text">Stopped</span></div>
+                  </button>
+                  <button type="button" class="kpi-card kpi-clickable state-tile" id="tile-pcap" data-jump-tab="pcap" title="Open PCAP Captures">
+                    <div class="kpi-label"><span>PCAP Recorder</span><span class="mono">CAPTURE</span></div>
+                    <div class="state-tile-val"><span class="status-dot" id="tile-pcap-dot"></span><span id="tile-pcap-text">Idle</span></div>
+                  </button>
+                </div>
+
+                <div class="split-2">
+                  <!-- Card 1: Proxy Engine & Root CA -->
+                  <section class="card panel-card">
+                    <div class="card-head">
+                      <div class="title-with-tip">
+                        <h2 class="card-title">Proxy Engine &amp; Root CA</h2>
+                        <button type="button" class="tip-btn" data-tip-title="Proxy Engine &amp; Root CA" data-tip="Runs the local HTTP/HTTPS, SOCKS5, and Transparent proxy listeners. 'Trust System &amp; Browsers CA' installs the Root CA into BOTH your OS trust store and every detected browser NSS store via certutil. Completely reversible via Untrust CA.">?</button>
+                      </div>
+                      <span id="cc-proxy-badge" class="badge">Checking...</span>
+                    </div>
+
+                    <div id="cc-proxy-listeners" class="listener-bar mono"></div>
+
+                    <div class="action-group">
+                      <div class="action-group-label">Proxy Listeners</div>
+                      <div class="btn-row wrap">
+                        <span class="tip-wrap" data-tip-title="Start Proxy Listeners" data-tip-inline="Starts local HTTP/HTTPS, SOCKS5, and Transparent proxy listeners."><button type="button" id="cc-proxy-start" class="btn btn-sm btn-good">Start Proxy</button></span>
+                        <span class="tip-wrap" data-tip-title="Stop Proxy Listeners" data-tip-inline="Stops proxy listeners while keeping the Web UI open."><button type="button" id="cc-proxy-stop" class="btn btn-sm btn-danger-ghost">Stop Proxy</button></span>
+                        <button type="button" id="cc-proxy-restart" class="btn btn-sm" data-tip-title="Restart Proxy Listeners" data-tip-inline="Gracefully restarts proxy listeners without shutting down the Web UI.">Restart</button>
+                      </div>
+                    </div>
+
+                    <div class="action-group">
+                      <div class="action-group-label">Local Root CA Certificate</div>
+                      <div class="btn-row wrap">
+                        <button type="button" id="cc-ca-install" class="btn btn-sm btn-primary" data-tip-title="Trust CA in OS &amp; Browsers" data-tip-inline="Installs the local Root CA into your OS trust store and detected browser NSS stores via certutil.">Trust System &amp; Browsers CA</button>
+                        <button type="button" id="cc-download-ca" class="btn btn-sm" data-tip-title="Download Local Root CA" data-tip-inline="Downloads the local Root CA certificate (.crt) for manual import.">Download CA</button>
+                        <button type="button" id="cc-ca-uninstall" class="btn btn-sm btn-danger-ghost" data-tip-title="Untrust CA" data-tip-inline="Cleanly removes Glassgate's Root CA from OS and browser trust stores.">Untrust CA</button>
+                      </div>
+                    </div>
+
+                    <div id="cc-ca-trust-box" class="ca-trust-box">
+                      <div class="ca-trust-row">
+                        <span id="cc-ca-os-badge" class="badge">OS Store: Checking...</span>
+                        <span id="cc-ca-browser-badge" class="badge">Browsers: Checking...</span>
+                        <span id="cc-ca-tool-badge" class="badge">certutil: Checking...</span>
+                      </div>
+                      <div id="cc-ca-trust-detail" class="ca-trust-detail">Inspecting OS &amp; browser certificate stores...</div>
+                      <label id="cc-ca-provision-wrap" class="check-inline hidden">
+                        <input id="cc-ca-provision" type="checkbox" />
+                        <span>Auto-install missing <code class="mono">certutil</code> tool when trusting CA (runs package manager via Polkit)</span>
+                      </label>
+                    </div>
+                    <div id="cc-ca-msg" class="status-banner hidden mt-12"></div>
+                  </section>
+
+                  <!-- Card 2: Host Routing Mode + Quick CLI Integration -->
+                  <div class="side-stack">
+                    <section class="card panel-card">
+                      <div class="card-head">
+                        <div>
+                          <div class="title-with-tip">
+                            <h2 class="card-title">Host Routing Mode</h2>
+                            <button type="button" class="tip-btn" data-tip-title="Which Mode Routes All System Traffic?" data-tip="Use Transparent Host (or Transparent + Containers) to enforce routing all outbound system traffic through Glassgate via an isolated nftables/iptables table (never modifies UFW or firewalld).">?</button>
+                          </div>
+                          <span id="cc-runtime-badge" class="badge">Probing runtime...</span>
+                        </div>
+                        <span id="cc-fw-badge" class="badge">Checking...</span>
+                      </div>
+                      <p class="subtle" id="cc-fw-detail" style="margin:0 0 0.35rem">Isolated nftables table (never touches UFW/firewalld; fail-open on exit).</p>
+                      <p class="subtle" id="cc-runtime-summary" style="margin:0"></p>
+                      <div class="mode-grid mt-12">
+                        <button type="button" class="btn btn-sm mode-btn" data-route-mode="direct" data-tip-title="Direct (Firewall Off)" data-tip-inline="Turns off kernel firewall interception.">Direct (Firewall Off)</button>
+                        <button type="button" class="btn btn-sm mode-btn" data-route-mode="proxy" data-tip-title="Explicit Proxy (Selected Apps)" data-tip-inline="Only apps using HTTP_PROXY or ggate run route through Glassgate.">Explicit Proxy</button>
+                        <button type="button" class="btn btn-sm mode-btn" data-route-mode="transparent" data-tip-title="Transparent Host (All System Traffic)" data-tip-inline="Enforces kernel redirection for ALL host traffic on configured TCP ports.">Transparent Host</button>
+                        <button type="button" class="btn btn-sm mode-btn" data-route-mode="transparent-containers" data-tip-title="Transparent + Containers" data-tip-inline="Intercepts BOTH host and bridged Docker/Podman container TCP traffic.">Transparent + Containers</button>
+                      </div>
+                      <div class="btn-row wrap mt-12">
+                        <button type="button" class="btn btn-sm btn-warn" data-route-mode="portal">Captive Portal Safe-Pass</button>
+                        <button type="button" class="tip-btn" data-tip-title="Captive Portal Safe-Pass" data-tip="Emergency Wi-Fi button for hotels, airports, and cafes. Immediately disables transparent firewall interception AND resets host DNS back to DHCP.">?</button>
+                      </div>
+                      <div id="cc-route-msg" class="status-banner hidden mt-12"></div>
+                    </section>
+
+                    <section class="card panel-card">
+                      <div class="card-head">
+                        <h2 class="card-title">Quick Shell &amp; Container Snippets</h2>
+                        <span class="subtle">Copy &amp; run</span>
+                      </div>
+                      <div class="step-list">
+                        <div class="step-item">
+                          <div class="step-label">Shell proxy export (explicit proxy mode)</div>
+                          <div class="cmd-box"><code id="cc-cmd-env">eval "$(ggate env)"</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-env">Copy</button></div>
+                        </div>
+                        <div class="step-item">
+                          <div class="step-label">Single-command wrapper (auto-uses live proxy port &amp; CA)</div>
+                          <div class="cmd-box"><code id="cc-cmd-run">ggate run -- curl https://api.github.com/zen</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-run">Copy</button></div>
+                        </div>
+                        <div class="step-item">
+                          <div class="step-label title-with-tip">
+                            <span>Container HTTPS trust (for bridged Docker / Podman containers)</span>
+                            <button type="button" class="tip-btn" data-tip-title="Why Containers Need CA Trust" data-tip="Containers have isolated filesystem trust stores and cannot read host CA databases. Copy ca.crt into any running container so HTTPS decrypts cleanly instead of falling back to TLS-PASSTHROUGH.">?</button>
+                          </div>
+                          <div class="cmd-box"><code id="cc-cmd-docker-ca">docker cp ~/.config/glassgate/creds/ca/ca.crt &lt;container&gt;:/usr/local/share/ca-certificates/glassgate-ca.crt &amp;&amp; docker exec -u 0 &lt;container&gt; update-ca-certificates</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-docker-ca">Copy</button></div>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                </div>
+              </div>
+
+              <!-- SUBMODULE 2: PORTS, DNS & PRIVACY -->
+              <div id="control-subpanel-network" class="control-subpanel hidden">
+                <div class="split-2">
+                  <!-- Card: Proxy Ports & Transparent Interception -->
+                  <section class="card panel-card">
+                    <div class="card-head">
+                      <div>
+                        <div class="title-with-tip">
+                          <h2 class="card-title">Proxy Ports &amp; Transparent Interception</h2>
+                          <button type="button" class="tip-btn" data-tip-title="Custom Ports &amp; Transparent Passthrough" data-tip="Customize local HTTP/SOCKS5/Transparent listener ports and destination TCP ports intercepted in Transparent mode. Occupied local ports automatically reassign to the next free port.">?</button>
+                        </div>
+                        <p class="subtle">Inspect HTTP/1.1, HTTP/2 (gRPC), and WebSocket on any configured port; non-HTTP traffic passes through untouched.</p>
+                      </div>
+                      <button type="button" id="cc-save-ports" class="btn btn-sm btn-primary">Save &amp; Apply Ports</button>
+                    </div>
+                    <div class="form-grid">
+                      <div class="form-row-3">
+                        <label>
+                          <span class="label-head">HTTP/HTTPS Port <button type="button" class="tip-btn" data-tip-title="HTTP/HTTPS Proxy Port" data-tip="Local listener for explicit proxy mode (HTTP_PROXY / ggate run).">?</button></span>
+                          <input id="cc-http-port" type="number" min="1" max="65535" value="8080" />
+                          <span class="field-hint">For <code class="mono">HTTP_PROXY</code> / <code class="mono">ggate run</code>.</span>
+                        </label>
+                        <label>
+                          <span class="label-head">SOCKS5 Port (0 = off) <button type="button" class="tip-btn" data-tip-title="SOCKS5 Listener Port" data-tip="Local SOCKS5 proxy for socks5h:// clients. Set to 0 to disable.">?</button></span>
+                          <input id="cc-socks-port" type="number" min="0" max="65535" value="1080" />
+                          <span class="field-hint">For <code class="mono">socks5h://</code> clients.</span>
+                        </label>
+                        <label>
+                          <span class="label-head">Transparent Port <button type="button" class="tip-btn" data-tip-title="Transparent Listener Port" data-tip="Internal local port where nftables redirects intercepted outbound TCP connections. Set to 0 to disable.">?</button></span>
+                          <input id="cc-transparent-port" type="number" min="0" max="65535" value="8443" />
+                          <span class="field-hint">Kernel <code class="mono">nftables</code> target.</span>
+                        </label>
+                      </div>
+                      <label>
+                        <span class="label-head">Transparent Intercepted Target Ports <button type="button" class="tip-btn" data-tip-title="Transparent Target Ports" data-tip="Remote destination TCP ports captured by Transparent mode (e.g. 80, 443, 8443, 9443, 50051).">?</button></span>
+                        <input id="cc-transparent-ports" type="text" spellcheck="false" placeholder="80, 443, 8443, 9443, 50051" />
+                        <span class="field-hint">Comma-separated destination ports redirected in Transparent mode. Disabled when Catch-All is checked.</span>
+                      </label>
+                      <div class="check-stack">
+                        <label class="check-inline check-tile">
+                          <input id="cc-transparent-all-ports" type="checkbox" />
+                          <span>Intercept ALL outbound TCP ports (Catch-All mode — auto-passthrough non-HTTP/SSH/DB traffic)</span>
+                        </label>
+                        <label class="check-inline check-tile">
+                          <input id="cc-auto-passthrough" type="checkbox" checked />
+                          <span>Auto-passthrough cert-pinned / mTLS hosts on TLS handshake error</span>
+                          <button type="button" class="tip-btn" data-tip-title="Session Auto-Bypass on TLS Error" data-tip="Fail-open safety guard: when a client rejects Glassgate's Root CA, Glassgate caches the hostname in RAM so retries splice as raw encrypted TLS tunnels.">?</button>
+                        </label>
+                      </div>
+                      <div id="cc-session-bypass-row" class="notice hidden">
+                        <span class="subtle title-with-tip">Session auto-passthrough hosts: <code id="cc-session-bypass-list" class="mono"></code></span>
+                        <button type="button" id="cc-clear-session-bypass" class="btn btn-xs">Clear Auto-Bypass</button>
+                      </div>
+                    </div>
+                    <div id="cc-ports-msg" class="status-banner hidden mt-12"></div>
+                  </section>
+
+                  <!-- Card: Logging, Privacy & TLS Bypass -->
+                  <section class="card panel-card">
+                    <div class="card-head">
+                      <div class="title-with-tip">
+                        <h2 class="card-title">Logging, Privacy &amp; TLS Bypass</h2>
+                        <button type="button" class="tip-btn" data-tip-title="Logging &amp; TLS Bypass" data-tip="Flagged Only keeps recent flows in RAM and archives blocked/rewritten/DLP/pinned flows. Memory Only writes zero flow files. TLS SNI Passthrough skips HTTPS decryption for pinned apps.">?</button>
+                      </div>
+                      <button type="button" id="cc-save-settings" class="btn btn-sm btn-primary">Save Settings</button>
+                    </div>
+                    <div class="form-grid">
+                      <div class="form-row">
+                        <label><span>Logging Mode</span>
+                          <select id="cc-logging-mode">
+                            <option value="flagged">Flagged Only (Ring + Flagged)</option>
+                            <option value="memory">Memory Only (Zero Disk Writes)</option>
+                            <option value="full">Full Capture</option>
+                          </select>
+                        </label>
+                        <label><span>Ring Buffer Size</span>
+                          <input id="cc-ring-size" type="number" min="50" max="10000" value="500" />
+                        </label>
+                      </div>
+                      <label>
+                        <span class="label-head">TLS SNI Passthrough (<code class="mono">ignore_hosts</code>, one per line) <button type="button" class="tip-btn" data-tip-title="TLS SNI Passthrough" data-tip="Domains or wildcard patterns saved in config.yaml that permanently skip TLS MITM decryption.">?</button></span>
+                        <textarea id="cc-ignore-hosts" rows="6" spellcheck="false"></textarea>
+                      </label>
+                    </div>
+                    <div id="cc-settings-msg" class="status-banner hidden mt-12"></div>
+                  </section>
+                </div>
+
+                <!-- Card: Layer-2 DNS Sinkhole -->
+                <section class="card panel-card">
+                  <div class="card-head">
+                    <div>
+                      <div class="title-with-tip">
+                        <h2 class="card-title">Layer-2 DNS Sinkhole</h2>
+                        <button type="button" class="tip-btn" data-tip-title="Layer-2 DNS Sinkhole" data-tip="Runs AdGuard Home or Pi-hole in a rootless Podman/Docker container on 127.0.0.55:5353 to block trackers/ads at DNS level before connections open.">?</button>
+                      </div>
+                      <p class="subtle" id="cc-dns-detail">Optional rootless Podman/Docker DNS blocker on 127.0.0.55:5353 (no root port 53 required).</p>
+                    </div>
+                    <span id="cc-dns-badge" class="badge">Stopped</span>
+                  </div>
+                  <div class="form-grid">
+                    <div class="form-row">
+                      <label><span>Provider</span>
+                        <select id="cc-dns-provider">
+                          <option value="adguard">AdGuard Home (DoH/DoT/DoQ)</option>
+                          <option value="pihole">Pi-hole v6</option>
+                        </select>
+                      </label>
+                      <div class="field-check-slot">
+                        <label class="check-inline check-tile">
+                          <input id="cc-dns-route" type="checkbox" checked />
+                          <span>Route host via resolvectl</span>
+                          <button type="button" class="tip-btn" data-tip-title="Route Host via resolvectl" data-tip="Updates your active network interface via systemd-resolved so host DNS queries go to the local sinkhole.">?</button>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="btn-row wrap">
+                      <span class="tip-wrap" data-tip-title="Start / Switch DNS Sidecar" data-tip-inline="Launches the selected rootless DNS blocker on 127.0.0.55:5353."><button type="button" id="cc-dns-start" class="btn btn-sm btn-primary">Start DNS</button></span>
+                      <span class="tip-wrap" data-tip-title="Stop DNS Sidecar" data-tip-inline="Stops and removes the DNS sidecar container and reverts host DNS to DHCP defaults."><button type="button" id="cc-dns-stop" class="btn btn-sm btn-danger-ghost" disabled>Stop DNS</button></span>
+                      <button type="button" id="cc-dns-revert" class="btn btn-sm" data-tip-title="Revert Host DNS" data-tip-inline="Runs resolvectl revert to restore normal DHCP DNS immediately.">Revert Host DNS</button>
+                      <a id="cc-dns-ui-link" class="btn btn-sm hidden" target="_blank" rel="noopener noreferrer" data-tip-title="Open DNS Admin UI" data-tip-inline="Opens the local DNS sidecar dashboard in a new tab.">Open DNS UI</a>
+                    </div>
+                  </div>
+                  <div id="cc-dns-creds-box" class="dns-creds-box hidden mt-12">
+                    <div class="dns-creds-head">
+                      <span class="helper-label">Pi-hole Admin Password <span class="subtle">(random per start · 0600)</span></span>
+                      <div class="btn-row">
+                        <button type="button" id="cc-dns-pass-toggle" class="btn btn-xs">Show</button>
+                        <button type="button" id="cc-dns-pass-copy" class="btn btn-xs btn-primary">Copy</button>
+                      </div>
+                    </div>
+                    <code id="cc-dns-pass-value" class="dns-pass-val">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</code>
+                    <div class="dns-creds-hint subtle">CLI: <code id="cc-dns-creds-cli">ggate dns creds</code></div>
+                  </div>
+                  <div id="cc-dns-msg" class="status-banner hidden mt-12"></div>
+                </section>
+              </div>
+
+              <!-- SUBMODULE 3: AI ENGINES -->
+              <div id="control-subpanel-ai" class="control-subpanel hidden">
+                <div class="split-2">
+                  <!-- AI LLM Engine -->
+                  <section class="card panel-card">
+                    <div class="card-head">
+                      <div>
+                        <div class="title-with-tip">
+                          <h2 class="card-title">AI LLM Engine</h2>
+                          <button type="button" class="tip-btn" data-tip-title="Unified LLM Backbone" data-tip="Configure an OpenAI-compatible or Anthropic-compatible LLM endpoint using either an API key ($ENV_VAR or explicit secret) or Google credentials.json (Vertex AI OAuth2).">?</button>
+                        </div>
+                        <div class="btn-row wrap mt-4">
+                          <span id="ai-llm-auth-badge" class="badge">Checking...</span>
+                        </div>
+                      </div>
+                      <label class="toggle-switch" title="Enable or disable the AI LLM Engine (saves immediately)">
+                        <span class="toggle-label">Enable</span>
+                        <input id="ai-llm-enabled" type="checkbox" />
+                        <span class="toggle-track" aria-hidden="true"></span>
+                        <span id="ai-llm-status-badge" class="badge">OFF</span>
+                      </label>
+                    </div>
+                    <div class="form-grid">
+                      <div class="form-row">
+                        <label><span>Quick Preset</span>
+                          <select id="ai-llm-preset"><option value="">-- Apply Preset --</option></select>
+                        </label>
+                        <label><span>API Protocol</span>
+                          <select id="ai-llm-api">
+                            <option value="openai-completions">OpenAI Compatible</option>
+                            <option value="anthropic-messages">Anthropic Compatible</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div class="form-row">
+                        <label><span>Provider Label</span>
+                          <input id="ai-llm-name" type="text" placeholder="OpenAI Compatible" />
+                        </label>
+                        <label><span>Auth Method</span>
+                          <select id="ai-llm-auth-mode">
+                            <option value="api_key">API Key ($ENV_VAR or explicit)</option>
+                            <option value="google_credentials">Google credentials.json (Vertex AI)</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label><span>Endpoint Base URL</span>
+                        <input id="ai-llm-base-url" type="text" spellcheck="false" placeholder="https://api.openai.com/v1" />
+                      </label>
+                      <div id="ai-llm-apikey-wrap" class="form-row">
+                        <label><span class="label-head">API Key or <code class="mono">$ENV_VAR</code></span>
+                          <input id="ai-llm-api-key" type="text" spellcheck="false" autocomplete="off" placeholder="$OPENAI_API_KEY or sk-..." />
+                        </label>
+                        <div class="field-check-slot">
+                          <label class="check-inline check-tile">
+                            <input id="ai-llm-auth-header" type="checkbox" checked />
+                            <span>Use Bearer Auth Header</span>
+                          </label>
+                        </div>
+                      </div>
+                      <div id="ai-llm-google-wrap" class="form-grid hidden">
+                        <label><span class="label-head">Google Credentials JSON Path or <code class="mono">$ENV_VAR</code></span>
+                          <input id="ai-llm-creds-file" type="text" spellcheck="false" placeholder="$GOOGLE_APPLICATION_CREDENTIALS" />
+                        </label>
+                        <div class="form-row">
+                          <label><span class="label-head">GCP Project (<code class="mono">$ENV</code> or ID)</span>
+                            <input id="ai-llm-gcp-project" type="text" spellcheck="false" placeholder="$GOOGLE_CLOUD_PROJECT" />
+                          </label>
+                          <label><span class="label-head">GCP Location (<code class="mono">$ENV</code> or region)</span>
+                            <input id="ai-llm-gcp-location" type="text" spellcheck="false" placeholder="$GOOGLE_CLOUD_LOCATION" />
+                          </label>
+                        </div>
+                        <div id="ai-llm-creds-detail" class="ai-meta-line"></div>
+                      </div>
+                      <label>
+                        <span class="label-head">
+                          <span>Default Model</span>
+                          <span id="ai-llm-models-count" class="subtle mono"></span>
+                        </span>
+                        <div class="es-combo" data-combo="ai-llm-model">
+                          <input id="ai-llm-model" class="es-combo-input mono" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="ai-llm-model-listbox" spellcheck="false" autocomplete="off" placeholder="Select or type model ID (e.g. gpt-4.1-mini or claude-sonnet-4-5)..." />
+                          <button type="button" class="es-combo-toggle" tabindex="-1" aria-label="Toggle model list"></button>
+                          <div id="ai-llm-model-listbox" class="es-combo-list hidden" role="listbox" aria-label="Discovered LLM models"></div>
+                        </div>
+                      </label>
+                      <div id="ai-llm-model-meta" class="ai-meta-line"></div>
+                      <div class="form-row-5">
+                        <label><span>Max Tokens</span>
+                          <input id="ai-llm-max-tokens" type="number" min="32" max="262144" value="1024" />
+                        </label>
+                        <label><span>Timeout (secs)</span>
+                          <input id="ai-llm-timeout" type="number" min="5" max="600" value="90" title="Per-request HTTP timeout in seconds (5–600s)" />
+                        </label>
+                        <label><span class="label-head">Max Tool Steps <span class="subtle mono">(0=&#8734;)</span></span>
+                          <input id="ai-llm-max-steps" type="number" min="0" max="512" value="0" title="Maximum agentic tool-calling steps per turn (0 = unlimited)" />
+                        </label>
+                        <div class="field-check-slot">
+                          <label class="check-inline check-tile">
+                            <input id="ai-llm-thinking-enabled" type="checkbox" />
+                            <span>Thinking</span>
+                          </label>
+                        </div>
+                        <label><span>Effort</span>
+                          <select id="ai-llm-thinking-effort">
+                            <option value="none">none</option>
+                            <option value="minimal">minimal</option>
+                            <option value="low">low</option>
+                            <option value="medium">medium</option>
+                            <option value="high">high</option>
+                            <option value="max">max</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div class="btn-row wrap">
+                        <button type="button" id="ai-llm-save" class="btn btn-sm btn-primary">Save LLM Config</button>
+                        <button type="button" id="ai-llm-refresh-models" class="btn btn-sm">Refresh Models</button>
+                        <button type="button" id="ai-llm-test-conn" class="btn btn-sm">Test Connection</button>
+                        <button type="button" id="ai-llm-test-ping" class="btn btn-sm">Ping Model</button>
+                      </div>
+                    </div>
+                    <div id="ai-llm-msg" class="status-banner hidden mt-12"></div>
+                    <details id="ai-llm-verbose" class="ai-verbose hidden">
+                      <summary id="ai-llm-verbose-summary">Verbose Response</summary>
+                      <pre id="ai-llm-verbose-body"></pre>
+                    </details>
+                  </section>
+
+                  <!-- AI Decision Engine -->
+                  <section class="card panel-card">
+                    <div class="card-head">
+                      <div>
+                        <div class="title-with-tip">
+                          <h2 class="card-title">AI Decision Engine <span class="badge mono">v1</span></h2>
+                          <button type="button" class="tip-btn" data-tip-title="Versioned AI Decision Seam" data-tip="Unified versioned decision interface (convient.decision v1) supporting calibrated System One (Jev), Google Gemini, OpenAI, and Cloudflare Workers AI.">?</button>
+                        </div>
+                        <div class="btn-row wrap mt-4">
+                          <span id="ai-dec-cal-badge" class="badge">Uncalibrated</span>
+                          <span id="ai-dec-key-badge" class="badge">Checking...</span>
+                        </div>
+                      </div>
+                      <label class="toggle-switch" title="Enable or disable the AI Decision Engine (saves immediately)">
+                        <span class="toggle-label">Enable</span>
+                        <input id="ai-dec-enabled" type="checkbox" />
+                        <span class="toggle-track" aria-hidden="true"></span>
+                        <span id="ai-dec-status-badge" class="badge">OFF</span>
+                      </label>
+                    </div>
+                    <div class="form-grid">
+                      <div class="form-row">
+                        <label><span>Decision Provider</span>
+                          <select id="ai-dec-provider">
+                            <option value="onesystem">OneSystem (System One / Jev · Calibrated)</option>
+                            <option value="google">Google Gemini (Native Decisions / Chat)</option>
+                            <option value="openai">OpenAI / Compatible (Native Decisions / Chat)</option>
+                            <option value="cloudflare">Cloudflare Workers AI</option>
+                          </select>
+                        </label>
+                        <label><span>Timeout (secs)</span>
+                          <input id="ai-dec-timeout" type="number" min="3" max="120" value="15" />
+                        </label>
+                      </div>
+                      <label><span>Provider Endpoint</span>
+                        <input id="ai-dec-endpoint" type="text" spellcheck="false" placeholder="https://generativelanguage.googleapis.com" />
+                      </label>
+                      <label><span class="label-head">API Key or <code class="mono">$ENV_VAR</code></span>
+                        <input id="ai-dec-api-key" type="text" spellcheck="false" autocomplete="off" placeholder="$GEMINI_API_KEY" />
+                      </label>
+                      <label id="ai-dec-account-wrap" class="hidden"><span>Cloudflare Account ID (32-char hex)</span>
+                        <input id="ai-dec-account-id" type="text" spellcheck="false" placeholder="0123456789abcdef0123456789abcdef" />
+                      </label>
+                      <label>
+                        <span class="label-head">
+                          <span>Decision Model</span>
+                          <span id="ai-dec-models-count" class="subtle mono"></span>
+                        </span>
+                        <div class="es-combo" data-combo="ai-dec-model">
+                          <input id="ai-dec-model" class="es-combo-input mono" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="ai-dec-model-listbox" spellcheck="false" autocomplete="off" placeholder="Select or type model ID (e.g. jev-latest or gemini-decision-1)..." />
+                          <button type="button" class="es-combo-toggle" tabindex="-1" aria-label="Toggle model list"></button>
+                          <div id="ai-dec-model-listbox" class="es-combo-list hidden" role="listbox" aria-label="Available decision models"></div>
+                        </div>
+                      </label>
+                      <div class="btn-row wrap">
+                        <button type="button" id="ai-dec-save" class="btn btn-sm btn-primary">Save Decision Config</button>
+                        <button type="button" id="ai-dec-refresh-models" class="btn btn-sm">Refresh Models</button>
+                        <button type="button" id="ai-dec-test-conn" class="btn btn-sm">Test Connection</button>
+                        <button type="button" id="ai-dec-test-eval" class="btn btn-sm">Test Decision Probe</button>
+                      </div>
+                    </div>
+                    <div id="ai-dec-msg" class="status-banner hidden mt-12"></div>
+                    <details id="ai-dec-verbose" class="ai-verbose hidden">
+                      <summary id="ai-dec-verbose-summary">Verbose Response</summary>
+                      <pre id="ai-dec-verbose-body"></pre>
+                    </details>
+                  </section>
+                </div>
+              </div>
+
+              <!-- SUBMODULE 4: DOCTOR & CACHE -->
+              <div id="control-subpanel-doctor" class="control-subpanel hidden">
+                <section class="card panel-card">
+                  <div class="card-head">
+                    <div>
+                      <div class="title-with-tip">
+                        <h2 class="card-title">Host Cache, Install Manifest &amp; System Doctor</h2>
+                        <button type="button" class="tip-btn" data-tip-title="Manifest &amp; System Doctor" data-tip="manifest.json records every file or system setting Glassgate touched so Rollback Runtime and ggate uninstall leave zero leftovers.">?</button>
+                      </div>
+                      <p class="subtle" id="cc-cache-summary">Ephemeral packets, logs, and scratch live in ~/.cache; config, creds, and manifest.json live in ~/.config.</p>
+                    </div>
+                    <div class="btn-row wrap">
+                      <button type="button" id="cc-run-doctor" class="btn btn-sm btn-primary" data-tip-title="Run System Doctor" data-tip-inline="Checks binary install, directory permissions, Root CA trust, firewall backend, DNS sidecar, sharkd, AI config, and active listeners.">Run Doctor</button>
+                      <button type="button" id="cc-run-doctor-probe" class="btn btn-sm" data-tip-title="Doctor + Live AI Probe" data-tip-inline="Runs full System Doctor plus live network probes against enabled AI providers.">Doctor + AI Probe</button>
+                      <button type="button" id="cc-rollback" class="btn btn-sm" data-tip-title="Rollback Runtime Alterations" data-tip-inline="Reverts active runtime host changes tracked in manifest.json without removing your binary or Root CA.">Rollback Runtime</button>
+                      <button type="button" id="cc-clean-cache" class="btn btn-sm btn-danger-ghost" data-tip-title="Clean Ephemeral Cache" data-tip-inline="Deletes temporary logs, PCAP captures, backups, and archived flows in ~/.cache.">Clean Cache</button>
+                    </div>
+                  </div>
+                  <div id="cc-doctor-msg" class="status-banner hidden mt-12"></div>
+                  <div id="cc-doctor-list" class="table-wrap-auto mt-12"></div>
+                  <div id="cc-manifest-list" class="table-wrap-auto subtle mt-12">No tracked host alterations recorded yet.</div>
+                </section>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 9: ABOUT & CHANGELOG -->
+          <section id="tab-about" class="tab-panel tab-doc">
+            <div class="doc-container">
+              <div class="about-layout">
+                <div class="side-stack">
+                  <section class="card panel-card">
+                    <div class="card-head">
+                      <div>
+                        <h2 id="about-title" class="card-title">Glassgate</h2>
+                        <p id="about-tagline" class="subtle"></p>
+                      </div>
+                      <span id="about-version-pill" class="badge badge-accent mono">v0.1.0</span>
+                    </div>
+                    <dl class="kv-grid" id="about-meta-grid"></dl>
+                  </section>
+
+                  <section class="card panel-card">
+                    <div class="card-head">
+                      <div class="title-with-tip">
+                        <h2 class="card-title">Updates &amp; Upgrade</h2>
+                        <button type="button" class="tip-btn" data-tip-title="Version Check &amp; Upgrade" data-tip="Optional read-only check against GitHub Releases. Glassgate never auto-downloads or executes remote code; upgrades are explicit via CLI.">?</button>
+                      </div>
+                      <button type="button" id="btn-check-update" class="btn btn-sm">Check Now</button>
+                    </div>
+                    <div id="about-update-status" class="status-banner">Click &ldquo;Check Now&rdquo; to check for a newer release.</div>
+                    <div class="step-list mt-12">
+                      <div class="step-item">
+                        <div class="step-label"><span class="step-num">1</span><span>Check via CLI</span></div>
+                        <div class="cmd-box"><code id="about-cmd-check">ggate update --check</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-check">Copy</button></div>
+                      </div>
+                      <div class="step-item">
+                        <div class="step-label"><span class="step-num">2</span><span>Upgrade in-place from a local build</span></div>
+                        <div class="cmd-box"><code id="about-cmd-local">ggate update --from-local ./target/release/glassgate</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-local">Copy</button></div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                <section class="card panel-card">
+                  <div class="card-head"><h2 class="card-title">Changelog</h2></div>
+                  <div id="about-changelog" class="changelog-view"></div>
+                </section>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- Docked Context-Aware AI Analyst Drawer (with draggable resizer) -->
+        <div id="ai-drawer-resizer" class="ai-drawer-resizer hidden" role="separator" aria-orientation="vertical" title="Drag left/right to resize AI Analyst (double-click to reset width)"></div>
+        <aside id="ai-analyst-drawer" class="ai-drawer hidden" aria-label="AI Analyst">
+          <div class="ai-drawer-head">
+            <div class="btn-row">
+              <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
+              <strong>AI Analyst</strong>
+              <span id="ai-drawer-tools-badge" class="badge badge-accent">Tools</span>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-ai-drawer-clear" class="btn btn-xs btn-ghost" title="Reset conversation">New Chat</button>
+              <button type="button" id="btn-ai-drawer-close" class="btn btn-xs btn-ghost" title="Close AI Analyst">&times;</button>
+            </div>
+          </div>
+          <div id="ai-drawer-context-bar" class="ai-drawer-context"></div>
+          <div class="ai-drawer-opts">
+            <label class="check-inline" title="Redact API keys, Bearer tokens, cookies &amp; credentials before sending data to the LLM">
+              <input id="ai-drawer-mask-secrets" type="checkbox" checked />
+              <span>Mask secrets</span>
+            </label>
+            <label class="check-inline" title="When OFF, policy &amp; TLS bypass changes open a preview confirmation modal first">
+              <input id="ai-drawer-auto-apply" type="checkbox" />
+              <span>Auto-apply policy</span>
+            </label>
+          </div>
+          <div id="ai-drawer-chips" class="ai-drawer-chips"></div>
+          <div id="ai-drawer-messages" class="ai-drawer-messages"></div>
+          <div class="ai-drawer-composer">
+            <textarea id="ai-drawer-input" class="ai-drawer-textarea" rows="2" placeholder="Ask AI to filter traffic, highlight packets, detect patterns, replay, or create rules... (Enter to send, Shift+Enter for newline)"></textarea>
+            <div class="btn-row" style="justify-content:space-between">
+              <span class="subtle" style="font-size:0.75rem">Model invokes native harness tools directly</span>
+              <button type="button" id="btn-ai-drawer-send" class="btn btn-sm btn-primary">Send</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Universal Policy Preview / Rule Editor / Security Posture Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h3 id="modal-title" class="modal-title">Preview Change</h3>
+        <button type="button" id="modal-close" class="btn btn-xs btn-ghost">Close</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-foot" class="modal-foot modal-actions"></div>
+    </div>
+  </div>
+
+  <!-- Reusable Floating Info Tooltip Popover -->
+  <div id="tip-popover" class="tip-popover hidden" role="tooltip">
+    <div class="tip-popover-head">
+      <strong id="tip-popover-title"></strong>
+      <button type="button" id="tip-popover-close" class="tip-close" aria-label="Close">&times;</button>
+    </div>
+    <div id="tip-popover-body" class="tip-popover-body"></div>
+  </div>
+
+  <!-- Stacked Calm Toasts -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+  <div id="toast" class="toast hidden" aria-hidden="true"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

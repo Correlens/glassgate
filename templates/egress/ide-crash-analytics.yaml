@@ -1,0 +1,21 @@
+id: ide-crash-analytics
+name: IDE & Agent Runtime Crash / Product Analytics
+category: analytics
+recommended_action: block
+description: Blocks Sentry envelopes, PostHog/Segment batches, VS Code / Microsoft telemetry, Intercom beacons, and 1Password client telemetry across AI-enabled IDEs and runtimes.
+blocked_domains:
+  - "*.ingest.sentry.io"
+  - "*.ingest.us.sentry.io"
+  - ingest.us.sentry.io
+  - mobile.events.data.microsoft.com
+  - default.exp-tas.com
+  - ctel.1password.com
+  - api-iam.intercom.io
+  - js.intercomcdn.com
+  - api.segment.io
+  - "*.posthog.com"
+blocked_paths:
+  - "^/api/[0-9]+/envelope/?$"
+sinkhole_domains: []
+sinkhole_paths: []
+services: []

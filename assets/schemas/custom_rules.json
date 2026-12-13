@@ -1,0 +1,24 @@
+{
+  "version": "1.0",
+  "description": "Custom host/path rules that map additional traffic endpoints to registered dissectors.",
+  "rules": [
+    {
+      "name": "google-clearcut-mirror",
+      "plugin": "clearcut",
+      "hosts": ["firebaselogging-pa.googleapis.com", "play.googleapis.com", "play.google.com"],
+      "paths": ["/log", "/batchlog"]
+    },
+    {
+      "name": "antigravity-cloudcode",
+      "plugin": "llm_api",
+      "hosts": ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "aicode.googleapis.com"],
+      "paths": ["/v1internal", "/v1alpha"]
+    },
+    {
+      "name": "devin-connect-rpc",
+      "plugin": "connect_rpc",
+      "hosts": ["server.codeium.com"],
+      "paths": ["/exa."]
+    }
+  ]
+}

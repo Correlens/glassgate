@@ -1,0 +1,9 @@
+{
+  "id": "generic",
+  "name": "Generic HTTP / Protobuf Wire",
+  "priority": 100,
+  "category": "http",
+  "enabled": true,
+  "builtin": true,
+  "description": "Fallback JSON, gzip, heuristic protobuf wire, text, and binary hex inspector."
+}

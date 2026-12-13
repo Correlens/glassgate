@@ -1,0 +1,11 @@
+# Single source of truth for application identity.
+# Edit this file and rebuild (or override via config.yaml / env vars) to rename the binary/paths cleanly.
+
+app_name = "Glassgate"
+slug = "glassgate"
+cli_alias = "ggate"
+env_prefix = "GLASSGATE"
+nft_table = "glassgate"
+ca_org = "Glassgate Local CA"
+tagline = "High-throughput L7 egress inspector, policy guard, and match-replace proxy"
+repository = "https://github.com/Correlens/glassgate"

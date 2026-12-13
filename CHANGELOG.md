@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
+
+## [0.2.1] - 2026-12-13
+
+### Added
+
+- **Folder-Based AI-Era Egress Templates (`templates/egress/*.yaml`)**
+  - Embedded curated AI-era templates (`ai-coding-clis`, `qoder-ide-telemetry`, `ide-crash-analytics`, `all-learned-telemetry`) layered with custom user templates in `~/.config/glassgate/templates/egress/`.
+  - Full add, edit, apply, unapply, and remove support via CLI (`ggate templates` / `ggate fixtures`), Web Inspector, and `/mcp` tools (`list_telemetry_fixtures`, `apply_telemetry_fixture`, `manage_egress_templates`).
+  - Evaluates sinkhole and block rules across all matching services without shadowing, and gives explicit `sinkhole_domains` precedence over `block_direct_ip` so direct-IP telemetry endpoints receive synthetic `200 OK` responses without retry storms.
+- **Modular Folder-Per-Dissector Architecture (`dissectors/<id>/manifest.json`)**
+  - Organized each built-in dissector into its own folder (`dissectors/<id>/manifest.json` + `src/dissectors/<id>/mod.rs`), with runtime enable/disable toggles and custom user dissector folders (`~/.config/glassgate/dissectors/<id>/`) exposed across CLI (`ggate dissectors`), Web UI, and `/mcp`.
+- **Qoder Cosy Dissector & Telemetry Template (`qoder_cosy`, `qoder-ide-telemetry`)**
+  - Decodes `Encode=1` request bodies (custom base64 permutation + thirds rotation + transparent zstd), `COSY` token envelopes, `cosy-*` transport headers, and SSE agent-chat streams.
+  - Sinkholes Alibaba ARMS APM collectors (`^/apm/.*`), product tracking, host-profiling heartbeats, `business/finish` events, SLS XTrace log shipping (`*.log.aliyuncs.com`), and observed Alibaba HTTPDNS/direct-IP endpoints while keeping chat, auth, model list, and quota endpoints functional.
+- **Hot-Path Performance & Non-Blocking Concurrency Improvements**
+  - Preserved real-time SSE/gRPC streaming when global `block`-only Find & Block rules are active (in-flight chunk inspection instead of full buffering).
+  - Eliminated per-request deep clones of policy/config/dissector rules, added zero-copy `Cow` handling for uncompressed bodies, `O(1)` lookup tables for `qoder_cosy`, `SO_ORIGINAL_DST` address reuse in transparent mode, and bounded concurrent background AI decision workers.
+
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- **Qoder Cosy (`Encode=1`) Dissector (`src/dissectors/qoder_cosy/`)**
+  - Tier-1 dissector for Qoder IDE and CLI traffic on `*.qoder.sh/algo/api/*`, ordered ahead of generic LLM/SSE dissectors.
+- **Container Deployment Helper (`scripts/deploy-containers.sh`)**
+  - Automated rollout and health verification helper (`--dry-run`, `--verify-only`) for containerized sandbox deployments.
+
+## [0.1.0] - 2026-12-11
+
+### Added
+
+- **Single-Binary Rust L7 Inspection Engine (`glassgate` / `ggate`)**
+  - Explicit HTTP/HTTPS (`:8080`), SOCKS5 (`:1080`), and Linux transparent (`:8443`, `SO_ORIGINAL_DST`) interception with HTTP/1.1 keep-alive and HTTP/2 (`256 KiB` header limit) connection pooling.
+  - Self-proxy loop guard (`508 Loop Detected`), automatic `RLIMIT_NOFILE` scaling, `EMFILE`/`ENFILE` accept backoff, and headless `glassgate router` mode with JSONL flow export and synthetic `:53` DNS.
+- **Transparent Bypass Prevention & Dual-CA Compatibility**
+  - Isolated `nftables` (`glassgate`) and `iptables` rules rejecting outbound `UDP:443` (QUIC/HTTP3) and resetting IPv6 TCP on intercepted ports so browsers fall back to IPv4 interception, paired with `Alt-Svc` header stripping and `AuthorityKeyIdentifier` leaf certificates.
+- **Global & Per-Process Policy, Find & Block, DLP Catalog & PCAP Recorder**
+  - Fail-closed `egress.yaml` rules with `/proc/net/tcp{,6}` attribution, `rewrites.yaml` engine (`replace`, `block`, `sinkhole`), hot-reloadable `dlp_catalog.yaml`, rootless `.pcap` session recordings, and optional `sharkd` Tier-2 deep dissection.
+- **Offline Web Inspector, Non-Blocking AI Analyst & Boundary-Isolated `/mcp` Server**
+  - Embedded 100% offline SPA (`rust-embed`), dark/light themes, manifest-tracked `doctor` / `rollback` / `uninstall`, and Streamable HTTP `/mcp` JSON-RPC 2.0 isolating host firewall, Root CA, systemd, and token rotation to the local CLI.

@@ -1,0 +1,16 @@
+/target/
+/dist/
+/*.log
+/.data/
+/data/
+/creds/
+/captures/
+/logs/
+/archived-flows/
+*.local.*
+*.pem
+*.key
+*.token
+*.pcap
+*.pcapng
+.DS_Store

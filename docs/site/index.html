@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; frame-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Glassgate by Correlens: Rust L7 egress inspector, policy guard, and match-replace proxy</title>
+  <meta name="description" content="Single-binary Rust L7 proxy by Correlens with transparent nftables interception, QUIC/IPv6 bypass prevention, process attribution, AI-era egress templates, modular dissectors, Find & Block, and boundary-isolated MCP. Apache-2.0.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="shell masthead-row">
+      <a class="wordmark" href="#top">
+        <img class="wordmark-logo" src="assets/logo.svg" alt="" width="26" height="26">
+        <span>Glassgate</span>
+      </a>
+      <nav class="masthead-nav" aria-label="Page">
+        <a href="#playground">Playground</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#correlens">Correlens</a>
+        <a href="#install">Install</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/Correlens/glassgate" rel="noopener">GitHub</a>
+      </nav>
+      <button type="button" class="theme-switch" id="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme">
+        <span class="theme-switch-track" aria-hidden="true"><span class="theme-switch-knob"></span></span>
+        <span class="theme-switch-label">Dark</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="shell hero-grid">
+        <div>
+          <p class="eyebrow">Open-sourced by <a href="https://correlens.com" rel="noopener">Correlens</a> · Rust · Apache-2.0 · 127.0.0.1 only</p>
+          <h1 class="hero-title">Every outbound packet, through one glass gate.<br><span class="hero-accent">Decrypted, attributed, and ruled locally.</span></h1>
+          <p class="hero-lead">Glassgate is a standalone L7 proxy and egress policy engine written in Rust. Route host apps or container traffic explicitly or transparently through one binary, see which binary owns each socket, rewrite or block sensitive patterns in flight, and layer AI-era egress templates and modular protocol dissectors locally.</p>
+          <div class="hero-actions">
+            <a class="btn btn-solid" href="#install">Install Glassgate</a>
+            <button type="button" class="btn btn-accent" data-open-panel>Open Web Inspector demo</button>
+            <a class="btn btn-line" href="#playground">Try CLI + UI</a>
+          </div>
+          <p class="hero-meta">Use <code>glassgate</code> or <code>ggate</code>. Built by <a href="https://correlens.com" rel="noopener">Correlens</a> for developers, security engineers, and AI-assisted build environments.</p>
+        </div>
+
+        <aside class="pipe-card" aria-label="Glassgate L7 wire pipeline">
+          <div class="pipe-head">
+            <span>L7 WIRE PIPELINE</span>
+            <span class="pipe-pill">FAIL-CLOSED / 127.0.0.1</span>
+          </div>
+          <div class="pipe-step">
+            <span class="pipe-tag is-accent" aria-hidden="true">01</span>
+            <div class="pipe-body">
+              <strong>Intercept &amp; Stop Bypasses</strong>
+              <span>Explicit HTTP/SOCKS5 or isolated nftables IPv4 redirect with UDP:443 QUIC drop, IPv6 reset, and Alt-Svc strip.</span>
+            </div>
+            <span class="pipe-meta">:8080 / :8443</span>
+          </div>
+          <div class="pipe-step">
+            <span class="pipe-tag is-blue" aria-hidden="true">02</span>
+            <div class="pipe-body">
+              <strong>Attribute Socket &amp; Container</strong>
+              <span>Fast /proc socket lookup maps each connection to process name, PID, UID, and container ID.</span>
+            </div>
+            <span class="pipe-meta">/proc + LRU</span>
+          </div>
+          <div class="pipe-step">
+            <span class="pipe-tag is-warn" aria-hidden="true">03</span>
+            <div class="pipe-body">
+              <strong>Enforce Templates, Rewrites &amp; DLP</strong>
+              <span>Layered AI-era egress templates, Find &amp; Block (403), telemetry sinkholes (200 OK), and regex DLP scanning.</span>
+            </div>
+            <span class="pipe-meta">YAML + live</span>
+          </div>
+          <div class="pipe-step">
+            <span class="pipe-tag" aria-hidden="true">04</span>
+            <div class="pipe-body">
+              <strong>Modular Dissectors &amp; /mcp</strong>
+              <span>Folder-based dissectors (Protobuf, gRPC, SSE, Qoder Cosy, MQTT, Yamux), rootless PCAPs, and isolated /mcp.</span>
+            </div>
+            <span class="pipe-meta">:8090 /mcp</span>
+          </div>
+          <div class="pipe-foot">
+            <span>Zero Python runtime. Zero external assets.</span>
+            <button type="button" data-open-panel>Inspect live demo</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="playground" class="sec sec-alt" aria-labelledby="play-title">
+      <div class="shell">
+        <div class="play-bar">
+          <div class="sec-head">
+            <p class="sec-kicker">Interactive dual-surface preview</p>
+            <h2 id="play-title" class="sec-title">Run commands in the terminal or click through the Web Inspector.</h2>
+            <p class="sec-lead">Everything runs locally inside your browser. Mode switches, Find &amp; Block rules, AI-era egress templates, and dissector toggles stay synced with the Web Inspector modal.</p>
+          </div>
+          <button type="button" class="btn btn-accent" data-open-panel>Launch Web Inspector</button>
+        </div>
+
+        <div class="win" id="term-window">
+          <div class="win-bar">
+            <div class="win-id">
+              <span class="win-dot" id="term-dot" aria-hidden="true"></span>
+              <span class="win-title">ggate</span>
+              <span class="win-sub">simulated CLI</span>
+            </div>
+            <div class="win-tools">
+              <span class="term-status" id="term-status">running · TRANSPARENT</span>
+              <button type="button" class="win-btn win-btn-accent" data-open-panel>Open Web Inspector</button>
+              <button type="button" class="win-btn" id="term-clear">Clear</button>
+            </div>
+          </div>
+          <div class="win-body">
+            <div class="term-log" id="term-log" role="log" aria-live="polite" tabindex="0"></div>
+            <div class="term-prompt">
+              <div class="term-prompt-bar">
+                <label class="sr-only" for="term-cmd">Command</label>
+                <span class="term-ps1" aria-hidden="true">$</span>
+                <input id="term-cmd" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type ggate mode transparent, ggate templates apply qoder-ide-telemetry, ggate dissectors list, or help">
+                <button type="button" class="term-send" id="term-run" aria-label="Run">↵</button>
+              </div>
+            </div>
+          </div>
+          <div class="term-tray" role="toolbar" aria-label="Sample commands">
+            <button type="button" class="scenario-chip is-panel" data-cmd="ggate panel">ggate panel</button>
+            <button type="button" class="scenario-chip" data-cmd="ggate mode transparent">ggate mode transparent</button>
+            <button type="button" class="scenario-chip" data-cmd="ggate templates apply qoder-ide-telemetry">ggate templates apply</button>
+            <button type="button" class="scenario-chip" data-cmd="ggate dissectors list">ggate dissectors list</button>
+            <button type="button" class="scenario-chip" data-cmd="ggate rewrites add --block">ggate rewrites add --block</button>
+            <button type="button" class="scenario-chip" data-cmd="ggate token mcp">ggate token mcp</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="capabilities" class="sec" aria-labelledby="cap-title">
+      <div class="shell">
+        <div class="sec-head">
+          <p class="sec-kicker">Core capabilities</p>
+          <h2 id="cap-title" class="sec-title">Built for real browsers, AI-era SDKs, and strict boundaries.</h2>
+          <p class="sec-lead">Modern applications and coding agents try HTTP/3 over UDP, IPv6 Happy Eyeballs, custom base64/zstd encodings, and multi-CA bundles. Glassgate handles those edge cases out of the box.</p>
+        </div>
+
+        <div class="cap-grid">
+          <article class="cap-card is-wide">
+            <span class="cap-label">Bypass-resistant transparent mode</span>
+            <h3>Isolated nftables redirection that browsers cannot quietly skip</h3>
+            <p>Transparent mode creates its own <code>glassgate</code> netfilter table without modifying UFW or firewalld, uses <code>SO_MARK</code> to prevent self-redirect loops under the same user UID, rejects outbound <code>UDP:443</code> (QUIC/HTTP3), resets IPv6 TCP on intercepted ports so clients fall back cleanly to IPv4, and strips <code>Alt-Svc</code> headers. Leaf certificates include <code>AuthorityKeyIdentifier</code> extensions so multi-CA trust bundles verify cleanly.</p>
+            <p class="cap-detail">ggate mode transparent --containers · fail-open cleanup on exit</p>
+          </article>
+
+          <article class="cap-card">
+            <span class="cap-label">AI-era egress templates</span>
+            <h3>Layer community or custom templates onto egress.yaml</h3>
+            <p>Drop YAML templates into <code>templates/egress/</code> or <code>~/.config/glassgate/templates/egress/</code> and add, edit, apply, or unapply them from CLI, Web UI, or MCP. Explicit sinkholes return local synthetic <code>200 OK</code> responses so agent CLIs and IDEs stop tight retry loops.</p>
+            <p class="cap-detail">ggate templates list · ggate templates apply qoder-ide-telemetry</p>
+          </article>
+
+          <article class="cap-card">
+            <span class="cap-label">Match &amp; Replace / Find &amp; Block</span>
+            <h3>Scan or rewrite across URI, headers, and decompressed bodies</h3>
+            <p>Run plain, regex, hex, or base64 rules in <code>rewrites.yaml</code> for <code>replace</code>, <code>block</code> (HTTP 403), or <code>sinkhole</code>. SSE and gRPC streams stay live with chunk-level block inspection, while URI matching reconstructs <code>scheme://user:pass@host:port/path?query</code>.</p>
+            <p class="cap-detail">ggate rewrites add --block --part uri,body</p>
+          </article>
+
+          <article class="cap-card is-wide">
+            <span class="cap-label">Folder-based dissectors &amp; non-blocking AI queue</span>
+            <h3>Toggleable protocol decoders and async semantic triage</h3>
+            <p>Each L7 dissector lives in its own folder under <code>dissectors/&lt;id&gt;/</code> (Protobuf, gRPC, LLM SSE streams, Qoder Cosy, OTLP, OAuth/JWT, WebSockets, MQTT, Yamux) and can be enabled, disabled, or extended at runtime from CLI, Web UI, or MCP. Optional AI Decision rules run in a separate non-blocking concurrent queue so proxy forwarding never stalls.</p>
+            <p class="cap-detail">ggate dissectors list · dissectors/&lt;id&gt;/manifest.json · rootless .pcap recorder</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="modes" class="sec sec-alt" aria-labelledby="modes-title">
+      <div class="shell">
+        <div class="sec-head">
+          <p class="sec-kicker">Three ways to run</p>
+          <h2 id="modes-title" class="sec-title">Same single binary on your host, inside containers, or behind an agent.</h2>
+        </div>
+        <div class="modes-grid">
+          <article class="mode-card">
+            <span class="cap-label">01 · Host workstation</span>
+            <h3>Local proxy, transparent mode, and Web Inspector</h3>
+            <p>Start unprivileged in explicit proxy mode or enable <code>nftables</code> redirection and manifest-tracked Root CA trust across OS stores and browsers.</p>
+            <pre class="mode-cmd">ggate start -d &amp;&amp; ggate mode transparent</pre>
+          </article>
+          <article class="mode-card">
+            <span class="cap-label">02 · Headless router</span>
+            <h3>Isolated container network gateway</h3>
+            <p>Run headless in a dedicated router namespace with JSONL flow logging, in-binary synthetic <code>:53</code> DNS, and automatic pinned-TLS bypass.</p>
+            <pre class="mode-cmd">glassgate router --listen-transparent 0.0.0.0:8080</pre>
+          </article>
+          <article class="mode-card">
+            <span class="cap-label">03 · Agent MCP plane</span>
+            <h3>Boundary-isolated Streamable HTTP /mcp</h3>
+            <p>Let coding agents inspect flows, apply egress templates, toggle dissectors, and manage DLP detectors over Bearer-auth <code>/mcp</code> while keeping firewall/CA CLI-only.</p>
+            <pre class="mode-cmd">ggate token mcp</pre>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="correlens" class="sec" aria-labelledby="correlens-title">
+      <div class="shell correlens-grid">
+        <div>
+          <p class="sec-kicker">Built by Correlens</p>
+          <h2 id="correlens-title" class="sec-title">Wire-level ground truth from the team building continuous product cyber security.</h2>
+          <p class="correlens-lead">Software-defined vehicles, ITS, drones, e-mobility infrastructure, and connected fleets depend on living SBOMs, vulnerability triage, threat intelligence, and supply-chain governance across ISO/SAE 21434, UNECE R155/R156, EU CRA, and NIS2. That is what <a href="https://correlens.com" rel="noopener">Correlens</a> runs in production.</p>
+          <p class="correlens-lead">We built and open-sourced Glassgate because engineering teams also need wire-level verification inside their own workstations and sandboxes: seeing what SDKs, build tools, and coding agents actually transmit before artifacts ever reach a product release.</p>
+          <div class="hero-actions">
+            <a class="btn btn-solid" href="https://correlens.com" rel="noopener">Explore Correlens</a>
+            <a class="btn btn-line" href="https://github.com/Correlens/glassgate" rel="noopener">Star on GitHub</a>
+          </div>
+        </div>
+
+        <aside class="correlens-panel" aria-label="From dev workstation to product CSMS">
+          <div class="correlens-row">
+            <span class="cap-label">Build &amp; Agent Layer (Glassgate · OSS)</span>
+            <strong>Local L7 egress inspection &amp; policy guard</strong>
+            <p>Verifies outbound protocols, catches undocumented telemetry and credential leaks, and enforces fail-closed rules on developer hosts and CI sandboxes.</p>
+          </div>
+          <div class="correlens-row">
+            <span class="cap-label">Product Security &amp; CSMS Layer (Correlens)</span>
+            <strong>One source of truth for product cyber security</strong>
+            <p>Connects SBOMs, exploit-aware vulnerability management, curated threat intelligence, and supplier risk across automotive, ITS, UAS, e-mobility, and fleets.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="install" class="sec sec-alt" aria-labelledby="install-title">
+      <div class="shell install-grid">
+        <div>
+          <p class="sec-kicker">Get started</p>
+          <h2 id="install-title" class="sec-title">Copy an agent setup prompt, run one line, or build from Rust source.</h2>
+          <ol class="install-steps">
+            <li><strong>Pick your install method</strong> (ask your coding agent with an auditable prompt, run the OS installer, or compile from source).</li>
+            <li><strong>Trust the local Root CA</strong> with <code>sudo ggate ca install</code> when inspecting HTTPS.</li>
+            <li><strong>Start and verify</strong> with <code>ggate start -d</code> and <code>ggate doctor</code>.</li>
+          </ol>
+        </div>
+
+        <div class="install-box">
+          <div class="seg" role="tablist" aria-label="Install method">
+            <button type="button" role="tab" id="tab-agent" aria-selected="true" aria-controls="pane-agent">Agent prompt</button>
+            <button type="button" role="tab" id="tab-nix" aria-selected="false" aria-controls="pane-nix" tabindex="-1">macOS, Linux</button>
+            <button type="button" role="tab" id="tab-win" aria-selected="false" aria-controls="pane-win" tabindex="-1">Windows (WSL2)</button>
+            <button type="button" role="tab" id="tab-src" aria-selected="false" aria-controls="pane-src" tabindex="-1">From source</button>
+          </div>
+
+          <div class="pane" role="tabpanel" id="pane-agent" aria-labelledby="tab-agent">
+            <div class="cmd"><pre><code id="cmd-agent">Install and configure Glassgate from https://github.com/Correlens/glassgate on this machine:
+1. Inspect README.md and install.sh first so every step is transparent.
+2. Run install.sh (pass --source if building locally with Cargo, or --aliases --yes for release install).
+3. Start the background daemon and verify health: `ggate start -d && ggate doctor`.
+4. Install the operational skill from skills/glassgate.md (or http://127.0.0.1:8090/skill.md) into my agent skills directory.
+5. Register the local loopback /mcp server using `ggate token mcp` (never echo or log the bearer token in chat output).</code></pre><button type="button" class="copy" data-copy="cmd-agent">Copy</button></div>
+            <p class="install-fine">Transparent, auditable instructions for Claude Code, Codex, Cursor, or Pi: no obfuscated scripts and no leaked tokens.</p>
+          </div>
+
+          <div class="pane" role="tabpanel" id="pane-nix" aria-labelledby="tab-nix" hidden>
+            <div class="cmd"><pre><code id="cmd-nix">curl -fsSL https://raw.githubusercontent.com/Correlens/glassgate/main/install.sh | bash</code></pre><button type="button" class="copy" data-copy="cmd-nix">Copy</button></div>
+            <p class="install-fine">Installs <code>glassgate</code> + <code>ggate</code> into <code>~/.local/bin</code> with shell completions. Add <code>-s -- --source</code> to compile from source or <code>-s -- --systemd --enable</code> for autostart.</p>
+          </div>
+
+          <div class="pane" role="tabpanel" id="pane-win" aria-labelledby="tab-win" hidden>
+            <div class="cmd"><pre><code id="cmd-win">irm https://raw.githubusercontent.com/Correlens/glassgate/main/install.ps1 | iex</code></pre><button type="button" class="copy" data-copy="cmd-win">Copy</button></div>
+            <p class="install-fine">Requires WSL2 + Git for Windows. Clones the repo and registers <code>glassgate.cmd</code> and <code>ggate.cmd</code> shims in <code>%LOCALAPPDATA%\glassgate\bin</code>.</p>
+          </div>
+
+          <div class="pane" role="tabpanel" id="pane-src" aria-labelledby="tab-src" hidden>
+            <ul class="prereq-list">
+              <li><strong>Rust toolchain</strong>: <code>rustc</code> / <code>cargo</code> (Rust 2024 edition, 1.85+)</li>
+              <li><strong>C compiler / linker</strong>: <code>build-essential</code> (Linux) or Xcode CLT (macOS)</li>
+              <li><strong>Optional Linux tools</strong>: <code>nftables</code>, <code>libnss3-tools</code> (<code>certutil</code>), <code>tshark</code> (<code>sharkd</code>)</li>
+            </ul>
+            <div class="cmd"><pre><code id="cmd-src">git clone https://github.com/Correlens/glassgate.git
+cd glassgate
+cargo build --release
+./target/release/glassgate install --aliases
+ggate start -d &amp;&amp; ggate doctor</code></pre><button type="button" class="copy" data-copy="cmd-src">Copy</button></div>
+            <p class="install-fine">See the <a href="https://github.com/Correlens/glassgate#readme" rel="noopener">README</a> for systemd service units, <code>setcap</code>, and Root CA provisioning.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="sec" aria-labelledby="faq-title">
+      <div class="shell shell-narrow">
+        <div class="disclaimer-box">
+          <strong>Educational &amp; Authorized Use Disclaimer:</strong> Glassgate is intended strictly for educational use, defensive network engineering, and authorized inspection on systems and networks you own or have explicit permission to test. <strong>Correlens and Glassgate contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.</strong>
+        </div>
+
+        <div class="sec-head">
+          <p class="sec-kicker">Questions</p>
+          <h2 id="faq-title" class="sec-title">Quick answers</h2>
+        </div>
+
+        <div class="faq">
+          <details>
+            <summary>Does explicit proxy mode require root or sudo?</summary>
+            <p>No. Running <code>ggate start -d</code> starts unprivileged in explicit HTTP/SOCKS5 mode on <code>127.0.0.1</code>. Elevated privileges (<code>CAP_NET_ADMIN</code> via <code>setcap</code>, desktop Polkit, or a hardened systemd system unit) are only needed for kernel transparent redirection and system-wide CA installation.</p>
+          </details>
+          <details>
+            <summary>How do AI-era egress templates and modular dissectors stay extensible?</summary>
+            <p>Built-in templates live in <code>templates/egress/*.yaml</code> and built-in dissectors live in <code>dissectors/&lt;id&gt;/manifest.json</code>. Users can add, edit, apply, unapply, or toggle them at runtime from <code>ggate</code> CLI, the Web Inspector, or <code>/mcp</code>, storing local overrides under <code>~/.config/glassgate/</code>.</p>
+          </details>
+          <details>
+            <summary>Why do browsers sometimes skip transparent proxies, and how does Glassgate stop it?</summary>
+            <p>Browsers attempt HTTP/3 over UDP port 443 and IPv6 Happy Eyeballs in parallel with IPv4 TCP. In transparent mode, Glassgate rejects outbound <code>UDP:443</code>, resets IPv6 TCP on intercepted ports so browsers fall back to IPv4 <code>SO_ORIGINAL_DST</code>, and strips <code>Alt-Svc</code> headers from HTTPS responses.</p>
+          </details>
+          <details>
+            <summary>What can external coding agents access on /mcp?</summary>
+            <p>The Bearer-authenticated <code>/mcp</code> endpoint exposes L7 flow inspection, Find &amp; Block rules, egress templates, dissector toggles, DLP catalog updates, PCAP queries, and replay. Host firewall changes, Root CA installation, systemd service control, and token rotation are blocked over MCP and restricted to the local CLI.</p>
+          </details>
+          <details>
+            <summary>How is everything removed cleanly if I stop using it?</summary>
+            <p>Glassgate tracks installed files, shell blocks, CA entries, and runtime firewall rules in <code>manifest.json</code>. Run <code>sudo ggate rollback</code> to revert active firewall/DNS changes, or <code>ggate uninstall --purge</code> for a complete manifest-driven removal.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="shell foot-row">
+      <p>Glassgate · Apache-2.0 · Open-sourced by <a href="https://correlens.com" rel="noopener">Correlens</a> for authorized defensive inspection.</p>
+      <nav aria-label="Project links">
+        <a href="https://correlens.com" rel="noopener">Correlens</a>
+        <a href="https://github.com/Correlens/glassgate#readme" rel="noopener">README</a>
+        <a href="https://github.com/Correlens/glassgate/blob/main/SECURITY.md" rel="noopener">Security</a>
+        <a href="https://github.com/Correlens/glassgate/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a>
+        <a href="https://github.com/Correlens/glassgate" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+  <script src="tui.js" defer></script>
+</body>
+</html>

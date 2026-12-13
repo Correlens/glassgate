@@ -1,0 +1,9 @@
+{
+  "id": "clearcut",
+  "name": "Google Clearcut (Protobuf)",
+  "priority": 10,
+  "category": "telemetry",
+  "enabled": true,
+  "builtin": true,
+  "description": "Decodes Google Clearcut LogRequest/LogEvent protobuf batches and IDE telemetry extensions."
+}

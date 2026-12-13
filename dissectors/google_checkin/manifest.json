@@ -1,0 +1,9 @@
+{
+  "id": "google_checkin",
+  "name": "Google Checkin / GCM / Autofill Protobuf",
+  "priority": 35,
+  "category": "telemetry",
+  "enabled": true,
+  "builtin": true,
+  "description": "Decodes base64url protobuf embedded in URL paths (Chrome Autofill), android.clients.google.com/checkin & c2dm/register3, and application/x-protobuffer bodies."
+}

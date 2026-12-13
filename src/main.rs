@@ -1,0 +1,3415 @@
+mod ai;
+mod brand;
+mod collector;
+mod config;
+mod dissectors;
+mod dns;
+mod fingerprints;
+mod host;
+mod policy;
+mod proc_map;
+mod proxy;
+mod rewrite;
+mod router;
+mod sharkd;
+mod web;
+
+#[cfg(test)]
+mod tests;
+
+use crate::ai::semantic::{
+    SemanticEvalContext, load_or_seed_semantic_rules, spawn_semantic_decision_worker,
+};
+use crate::brand::{BuildInfo, CHANGELOG_MD, render_banner};
+use crate::collector::FlowCollector;
+use crate::config::{
+    AppConfig, AppPaths, DnsProvider, LoggingMode, load_config_best_effort, load_or_init_config,
+    parse_port_list, save_config,
+};
+use crate::dissectors::load_or_seed_custom_rules;
+use crate::fingerprints::load_or_seed_fingerprints;
+use crate::dns::{
+    disable_sidecar, dns_creds_path, enable_sidecar, read_dns_password, sidecar_status,
+};
+use crate::host::dns::detect_default_interface;
+use crate::host::doctor::{CheckStatus, append_ai_live_probes, run_doctor};
+use crate::host::firewall::{current_uid, disable_transparent, status as fw_status};
+use crate::host::installer::{
+    InstallOptions, install_binary, rollback_runtime_alterations, uninstall_from_manifest,
+};
+use crate::host::instance::{
+    InstanceInfo, TeeLogWriter, bind_listener_with_fallback, check_start_conflict,
+    effective_runtime_config, probe_service_status, remove_instance_lock, service_control,
+    show_logs, spawn_background_daemon, stop_running_instance, write_instance_lock,
+};
+use crate::host::manifest::{
+    RuntimePortsSnapshot, SystemManifest, clear_runtime_ports, record_runtime_ports,
+};
+use crate::host::privilege::{PrivilegedOp, RuntimeContext, execute_direct, execute_privileged};
+use crate::host::updater::{check_for_update, update_from_local_binary};
+use crate::policy::load_or_seed_policy;
+use crate::proc_map::ProcessMapper;
+use crate::proxy::ca::CaAuthority;
+use crate::proxy::{ProxyContext, ProxySupervisor};
+use crate::rewrite::{
+    RewriteRule, atomic_save_rules, dry_run_test as rewrite_dry_run_test, load_or_seed_rules,
+    normalize_rule,
+};
+use crate::sharkd::SharkdBridge;
+use crate::web::{AppState, build_router, load_or_create_token, rotate_token};
+use anyhow::{Context, Result};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{Shell, generate};
+use std::collections::HashSet;
+use std::io::IsTerminal;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
+use tracing::{info, warn};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = env!("BRAND_SLUG"),
+    version = env!("APP_VERSION"),
+    about = env!("BRAND_TAGLINE"),
+    long_about = None
+)]
+struct Cli {
+    /// Optional path to config.yaml
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+
+    /// Override durable config directory (~/.config/<slug>)
+    #[arg(long, global = true)]
+    config_dir: Option<PathBuf>,
+
+    /// Override ephemeral cache directory (~/.cache/<slug>)
+    #[arg(long, global = true)]
+    cache_dir: Option<PathBuf>,
+
+    /// Suppress ASCII startup banner
+    #[arg(long, global = true)]
+    no_banner: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Start Web UI & L7 Proxy (inline/foreground by default; use --daemon/-d for background or --service for systemd)
+    Start {
+        /// Run detached in the background (logs written to ~/.cache/<slug>/logs/daemon.log)
+        #[arg(short = 'd', long)]
+        daemon: bool,
+        /// Start via the installed systemd service instead of running inline
+        #[arg(long)]
+        service: bool,
+        /// Start Web UI without activating proxy listeners immediately
+        #[arg(long)]
+        no_proxy: bool,
+        /// Enable kernel transparent redirection while running (cleaned up on Ctrl-C)
+        #[arg(long)]
+        transparent: bool,
+        /// Include bridged Docker/Podman containers when --transparent is set
+        #[arg(long)]
+        containers: bool,
+        /// Override Web UI bind address (e.g. 127.0.0.1 or 0.0.0.0 inside containers)
+        #[arg(long)]
+        ui_bind: Option<String>,
+        /// Override Web UI listen port
+        #[arg(long)]
+        ui_port: Option<u16>,
+        /// Override HTTP/HTTPS proxy port
+        #[arg(long)]
+        http_port: Option<u16>,
+        /// Override SOCKS5 proxy port (0 disables)
+        #[arg(long)]
+        socks_port: Option<u16>,
+        /// Override transparent proxy port (0 disables)
+        #[arg(long)]
+        transparent_port: Option<u16>,
+        /// Comma-separated TCP destination ports to intercept in transparent mode (e.g. 80,443,8443,9443)
+        #[arg(long)]
+        intercept_ports: Option<String>,
+        /// Catch-all mode: intercept ALL outbound TCP ports and auto-passthrough non-HTTP traffic
+        #[arg(long)]
+        all_ports: bool,
+        /// Override logging mode (flagged | memory | full)
+        #[arg(long)]
+        logging: Option<String>,
+        /// Fail immediately if any requested port is occupied instead of auto-selecting an available port
+        #[arg(long)]
+        strict_ports: bool,
+    },
+    /// Stop the running daemon or active systemd service
+    Stop,
+    /// Restart the running daemon or systemd service
+    Restart {
+        /// Start detached in background if no systemd service is installed
+        #[arg(short = 'd', long, default_value_t = true)]
+        daemon: bool,
+    },
+    /// Show running instance, systemd service state, routing, firewall, DNS, and CA status
+    Status,
+    /// Show or follow daemon / systemd service / violation / rewrite logs
+    #[command(alias = "log")]
+    Logs {
+        /// Follow log output continuously (like tail -f / journalctl -f)
+        #[arg(short = 'f', long)]
+        follow: bool,
+        /// Number of recent lines to display
+        #[arg(short = 'n', long, default_value_t = 80)]
+        lines: usize,
+        /// Log source: auto (service if active else daemon) | daemon | service | violations | rewrites
+        #[arg(long, default_value = "auto")]
+        source: String,
+    },
+    /// Manage installed systemd user or system service lifecycle
+    Service {
+        #[arg(value_enum)]
+        action: ServiceAction,
+        /// Target system-wide unit (/etc/systemd/system) instead of user unit
+        #[arg(long)]
+        system: bool,
+    },
+    /// Switch host routing mode instantaneously
+    Mode {
+        #[arg(value_enum)]
+        target: RoutingTarget,
+        /// Also intercept bridged Docker/Podman containers (transparent mode)
+        #[arg(long)]
+        containers: bool,
+        /// Comma-separated TCP destination ports to intercept (e.g. 80,443,8443,9443)
+        #[arg(long)]
+        intercept_ports: Option<String>,
+        /// Catch-all mode: intercept ALL outbound TCP ports with automatic non-HTTP passthrough
+        #[arg(long)]
+        all_ports: bool,
+    },
+    /// Manage optional Layer-2 DNS sinkhole sidecar (AdGuard Home or Pi-hole v6)
+    Dns {
+        #[command(subcommand)]
+        action: DnsCmd,
+    },
+    /// Manage Root CA certificate & host trust store
+    Ca {
+        #[command(subcommand)]
+        action: CaCmd,
+    },
+    /// Print shell export/unset statements for explicit proxy mode
+    Env {
+        /// Unset proxy environment variables instead of exporting them
+        #[arg(long)]
+        unset: bool,
+    },
+    /// Run a single command routed through the local proxy with CA trust injected
+    Run {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
+    /// Show or rotate the persistent 0600 Web UI bearer token
+    Token {
+        #[command(subcommand)]
+        action: TokenCmd,
+    },
+    /// Install binary, CLI alias symlink, shell completions, and optional helpers
+    Install {
+        /// Install into /usr/local/bin instead of ~/.local/bin
+        #[arg(long)]
+        system: bool,
+        /// Install into a custom binary directory (e.g. ~/.local/bin or /opt/bin)
+        #[arg(long)]
+        bin_dir: Option<PathBuf>,
+        /// Register integrations & manifest without re-copying the binary if already present
+        #[arg(long)]
+        no_copy: bool,
+        /// Add guarded shell helper aliases to ~/.bash_aliases
+        #[arg(long)]
+        aliases: bool,
+        /// Install a systemd user service (~/.config/systemd/user)
+        #[arg(long)]
+        systemd: bool,
+        /// Install a hardened systemd system service with CAP_NET_ADMIN (/etc/systemd/system, requires sudo)
+        #[arg(long)]
+        systemd_system: bool,
+        /// Install a macOS launchd LaunchAgent (or LaunchDaemon with --system)
+        #[arg(long)]
+        launchd: bool,
+        /// Install an OpenRC init service (/etc/init.d/<slug>)
+        #[arg(long)]
+        openrc: bool,
+        /// Install a runit service (/etc/sv/<slug>)
+        #[arg(long)]
+        runit: bool,
+        /// Install an @reboot cron autostart entry
+        #[arg(long)]
+        cron: bool,
+        /// Auto-detect and configure the host's native autostart backend (systemd/launchd/openrc/runit/cron)
+        #[arg(long)]
+        autostart: bool,
+        /// Immediately enable & start the configured autostart service
+        #[arg(long)]
+        enable: bool,
+        /// Install a Polkit desktop policy for seamless GUI prompts (requires sudo)
+        #[arg(long)]
+        polkit: bool,
+        /// Also install and trust Root CA across OS + browser NSS stores + tool env profiles
+        #[arg(long)]
+        trust_ca: bool,
+        /// Auto-install missing browser CA dependency ('certutil' / libnss3-tools) if needed
+        #[arg(long)]
+        provision_tools: bool,
+    },
+    /// Uninstall using ~/.config/<slug>/manifest.json to cleanly roll back every alteration
+    Uninstall {
+        /// Keep ephemeral cache directory (~/.cache/<slug>)
+        #[arg(long)]
+        keep_cache: bool,
+        /// Also purge durable config, creds, and manifest (~/.config/<slug>)
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Roll back active runtime system alterations (firewall, DNS route/sidecar) from manifest
+    Rollback {
+        /// Also remove the installed system Root CA trust store entry
+        #[arg(long)]
+        include_ca: bool,
+    },
+    /// Inspect tracked host installations and system alterations in manifest.json
+    Manifest {
+        /// Emit raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect or clean host cache (packets, logs, archived flows, scratch)
+    Cache {
+        #[command(subcommand)]
+        action: CacheCmd,
+    },
+    /// Emit shell completion script to stdout
+    Completions {
+        #[arg(value_enum)]
+        shell: ShellArg,
+    },
+    /// Run comprehensive diagnostics on environment, permissions, rules, ports, manifest, and AI engines
+    Doctor {
+        /// Emit structured JSON report
+        #[arg(long)]
+        json: bool,
+        /// Run live network probes against enabled AI Decision and/or AI LLM providers
+        #[arg(long, alias = "ai-probe")]
+        probe: bool,
+    },
+    /// Manage Match & Replace and Find & Block rules in rewrites.yaml
+    #[command(
+        visible_alias = "rewrite",
+        visible_alias = "rules",
+        visible_alias = "rule"
+    )]
+    Rewrites {
+        #[command(subcommand)]
+        action: RewritesCmd,
+    },
+    /// List, apply, unapply, add, or remove egress telemetry templates in egress.yaml
+    #[command(visible_alias = "fixture", visible_alias = "templates", visible_alias = "template")]
+    Fixtures {
+        #[command(subcommand)]
+        action: FixturesCmd,
+    },
+    /// List, enable, disable, or add/remove modular L7 protocol dissectors
+    #[command(visible_alias = "dissector")]
+    Dissectors {
+        #[command(subcommand)]
+        action: DissectorsCmd,
+    },
+    /// Manage and live-probe the AI Decision and Unified LLM backbone
+    Ai {
+        #[command(subcommand)]
+        action: AiCmd,
+    },
+    /// Print version, build hash, runtime context, and target metadata
+    Version {
+        /// Emit structured JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check for updates or atomically upgrade from a local compiled binary
+    Update {
+        /// Check GitHub Releases API (supports GITHUB_TOKEN for private repos)
+        #[arg(long)]
+        check: bool,
+        /// Atomically replace installed binary from a local ELF binary path
+        #[arg(long)]
+        from_local: Option<PathBuf>,
+    },
+    /// Display brand identity, version, build metadata, and changelog
+    About,
+    /// Run headless container router mode (transparent proxy + optional DNS forwarder + flows.jsonl)
+    #[command(visible_alias = "router-mode")]
+    Router(crate::router::RouterArgs),
+    /// Internal strictly-typed helper invoked via Polkit (pkexec) — never accepts shell strings
+    #[command(hide = true, name = "_privileged")]
+    InternalPrivileged {
+        #[command(subcommand)]
+        op: PrivilegedCliOp,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum PrivilegedCliOp {
+    FirewallEnable {
+        #[arg(long)]
+        proxy_uid: u32,
+        #[arg(long)]
+        containers: bool,
+        #[arg(long)]
+        transparent_port: u16,
+        #[arg(long)]
+        intercept_ports: Option<String>,
+        #[arg(long)]
+        all_ports: bool,
+    },
+    FirewallDisable,
+    CaInstall {
+        #[arg(long)]
+        provision_tools: bool,
+    },
+    CaUninstall,
+    DnsRoute {
+        #[arg(long)]
+        dns_ip: IpAddr,
+        #[arg(long, default_value_t = 53)]
+        dns_port: u16,
+        #[arg(long)]
+        interface: String,
+    },
+    DnsRevert {
+        #[arg(long)]
+        interface: String,
+    },
+    Rollback {
+        #[arg(long)]
+        include_ca: bool,
+    },
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum RoutingTarget {
+    Off,
+    Proxy,
+    Transparent,
+    Portal,
+}
+
+#[derive(Subcommand, Debug)]
+enum DnsCmd {
+    /// Start DNS sidecar and optionally route host DNS via systemd-resolved
+    On {
+        /// Provider: adguard (default) or pihole
+        #[arg(long, default_value = "adguard")]
+        provider: String,
+        /// Start container without altering host systemd-resolved
+        #[arg(long)]
+        no_route: bool,
+    },
+    /// Stop DNS sidecar and revert host DNS to DHCP defaults
+    Off,
+    /// Show DNS sidecar and host resolver status
+    Status,
+    /// Show DNS sidecar Admin UI URL and provisioned password (Pi-hole)
+    #[command(visible_alias = "password")]
+    Creds,
+}
+
+#[derive(Subcommand, Debug)]
+enum CaCmd {
+    /// Print path to Root CA certificate (generating it if missing)
+    Path,
+    /// Show OS & browser Root CA trust status and certutil availability
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install Root CA into OS system store and all detected browser NSS stores
+    Install {
+        /// Auto-install 'certutil' (libnss3-tools / nss-tools) if missing on this system
+        #[arg(long)]
+        provision_tools: bool,
+    },
+    /// Remove Root CA from OS system store and all browser NSS stores
+    Uninstall,
+}
+
+#[derive(Subcommand, Debug)]
+enum RewritesCmd {
+    /// List all Match & Replace / Block rules in rewrites.yaml
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a Match & Replace or Find & Block rule (live-reloads running daemon)
+    Add {
+        /// Rule name (auto-generated from pattern if omitted)
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional description
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Rule action: 'replace' (modify bytes) or 'block' (drop request or response with HTTP 403)
+        #[arg(long, default_value = "replace")]
+        action: String,
+        /// Shorthand for --action block
+        #[arg(long)]
+        block: bool,
+        /// Pattern to match (substring, regex, hex bytes, or base64)
+        #[arg(long)]
+        pattern: String,
+        /// Replacement string/hex/base64 (used when action=replace)
+        #[arg(long, default_value = "")]
+        replacement: String,
+        /// Direction: request | response | both (defaults to 'both' for --block, 'request' for replace)
+        #[arg(long)]
+        direction: Option<String>,
+        /// Selectable input(s) to scan: any | uri | url_path | headers | body | comma-separated e.g. 'uri,body' (defaults to 'any' for --block, 'body' for replace)
+        #[arg(long)]
+        part: Option<String>,
+        /// Match type: plain | regex | hex | base64
+        #[arg(long, default_value = "plain")]
+        match_type: String,
+        /// Case-insensitive matching
+        #[arg(long)]
+        ignore_case: bool,
+        /// Max replacements per payload (0 = all)
+        #[arg(long, default_value_t = 0)]
+        max_replacements: usize,
+        /// Optional process scope filter (e.g. 'qa' or 'node')
+        #[arg(long, default_value = "")]
+        process: String,
+        /// Optional host/domain scope filter (e.g. '*.example.com')
+        #[arg(long, default_value = "")]
+        host: String,
+        /// Optional URI path scope filter
+        #[arg(long, default_value = "")]
+        path: String,
+        /// Save rule in staged (disabled) state instead of active
+        #[arg(long)]
+        staged: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a rule by its ID (e.g. rw-1234abcd) or exact name
+    #[command(visible_alias = "delete", visible_alias = "rm")]
+    Remove {
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable a staged/disabled rule by ID or exact name
+    Enable {
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable (stage) an active rule by ID or exact name
+    Disable {
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dry-run test a pattern against sample text without saving
+    Test {
+        #[arg(long)]
+        pattern: String,
+        #[arg(long, default_value = "replace")]
+        action: String,
+        #[arg(long)]
+        block: bool,
+        #[arg(long, default_value = "")]
+        replacement: String,
+        #[arg(long, default_value = "plain")]
+        match_type: String,
+        #[arg(long)]
+        ignore_case: bool,
+        #[arg(long)]
+        sample: String,
+        #[arg(long, default_value = "text")]
+        input_format: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show recent Match & Replace / Block hits
+    Hits {
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum AiCmd {
+    /// Show AI Decision & LLM configuration and credential resolution status
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Toggle or probe the Unified LLM provider
+    Llm {
+        #[command(subcommand)]
+        action: AiModuleCmd,
+    },
+    /// Toggle or probe the Versioned AI Decision engine
+    Decision {
+        #[command(subcommand)]
+        action: AiModuleCmd,
+    },
+    /// Run live probes against enabled AI engines (or target one explicitly)
+    Probe {
+        /// Probe the configured LLM provider
+        #[arg(long)]
+        llm: bool,
+        /// Probe the configured Decision provider
+        #[arg(long)]
+        decision: bool,
+        /// Print full verbose wire response from provider
+        #[arg(short = 'v', long)]
+        verbose: bool,
+        /// Output structured JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum AiModuleCmd {
+    /// Enable this AI module in config.yaml
+    On,
+    /// Disable this AI module in config.yaml
+    Off,
+    /// Show current settings & credential status
+    Status,
+    /// Fetch available models from the configured provider
+    Models {
+        /// Save discovered models into config.yaml
+        #[arg(long)]
+        save: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a live connectivity / model call probe
+    Probe {
+        /// Test connection/models only instead of sending a completion/decision call
+        #[arg(long)]
+        connection_only: bool,
+        /// Print full verbose response body from provider
+        #[arg(short = 'v', long)]
+        verbose: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum FixturesCmd {
+    /// List built-in and custom egress telemetry templates
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Merge an egress telemetry template into egress.yaml (with deduplication & live reload)
+    Apply {
+        /// Template ID (e.g. ai-coding-clis | qoder-ide-telemetry | ide-crash-analytics | all-learned-telemetry | custom)
+        fixture_id: String,
+        /// Override mode: default (recommended block/sinkhole split) | sinkhole (200 OK) | block (403)
+        #[arg(long, default_value = "default")]
+        mode: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove domains/paths contributed by a telemetry template from egress.yaml
+    Unapply {
+        fixture_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add or update a custom egress template under ~/.config/glassgate/templates/egress/
+    Add {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "ai_agents")]
+        category: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long = "block-domain")]
+        blocked_domains: Vec<String>,
+        #[arg(long = "block-path")]
+        blocked_paths: Vec<String>,
+        #[arg(long = "sinkhole-domain")]
+        sinkhole_domains: Vec<String>,
+        #[arg(long = "sinkhole-path")]
+        sinkhole_paths: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a custom user template from ~/.config/glassgate/templates/egress/
+    #[command(visible_alias = "delete", visible_alias = "rm")]
+    Remove {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DissectorsCmd {
+    /// List all modular L7 dissectors (built-in and user folders)
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable a dissector at runtime (and sync to running daemon if active)
+    Enable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable a dissector at runtime (and sync to running daemon if active)
+    Disable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add or update a custom declarative dissector folder (~/.config/glassgate/dissectors/<id>/)
+    Add {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "custom")]
+        category: String,
+        #[arg(long, default_value_t = 25)]
+        priority: u32,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        #[arg(long = "path")]
+        paths: Vec<String>,
+        #[arg(long, default_value = "generic")]
+        plugin: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a custom dissector folder or user override
+    #[command(visible_alias = "delete", visible_alias = "rm")]
+    Remove {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum TokenCmd {
+    /// Print the current Web UI bearer token, authenticated URL, or MCP client snippet
+    Show {
+        /// Print only the raw bearer token (for subshells like `$(ggate token show --raw)`)
+        #[arg(long)]
+        raw: bool,
+        /// Print a ready-to-paste `.mcp.json` snippet for the local `/mcp` Streamable HTTP server
+        #[arg(long)]        mcp: bool,
+        /// Emit structured JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print a ready-to-paste `.mcp.json` configuration snippet for external coding agents
+    Mcp,
+    /// Generate a fresh random bearer token (0600)
+    Rotate,
+}
+
+#[derive(Subcommand, Debug)]
+enum CacheCmd {
+    /// Show disk usage breakdown of ~/.cache/<slug>
+    Status,
+    /// Purge ephemeral packets, logs, archived flows, backups, and scratch
+    Clean {
+        /// Also wipe DNS sidecar cache volumes
+        #[arg(long)]
+        include_dns: bool,
+    },
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum ServiceAction {
+    Status,
+    Start,
+    Stop,
+    Restart,
+    Enable,
+    Disable,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum ShellArg {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+#[cfg(unix)]
+fn raise_nofile_limit() {
+    // Raise soft RLIMIT_NOFILE toward min(hard, 65536) without touching rlim_max.
+    // Works unprivileged on hosts and inside containers; silently no-ops if restricted.
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) != 0 {
+            return;
+        }
+        let target = rl.rlim_max.min(65_536);
+        if rl.rlim_cur < target {
+            rl.rlim_cur = target;
+            let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &rl);
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    // Raise CAP_NET_ADMIN into Inheritable + Ambient BEFORE Tokio spawns worker threads
+    // so every worker and blocking child (`nft`, `iptables`) inherits CAP_NET_ADMIN cleanly.
+    crate::host::privilege::ensure_ambient_capabilities();
+    #[cfg(unix)]
+    raise_nofile_limit();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async_main())
+}
+
+fn normalize_router_mode_args<I, T>(args: I) -> Vec<std::ffi::OsString>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString>,
+{
+    let mut out: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let mut has_router_subcmd = false;
+    for a in out.iter().skip(1) {
+        if a == "--" {
+            break;
+        }
+        if a == "router" || a == "router-mode" {
+            has_router_subcmd = true;
+            break;
+        }
+    }
+    if !has_router_subcmd {
+        for a in out.iter_mut().skip(1) {
+            if a == "--" {
+                break;
+            }
+            if a == "--router-mode" {
+                *a = std::ffi::OsString::from("router");
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn parse_cli_from<I, T>(args: I) -> std::result::Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString>,
+{
+    Cli::try_parse_from(normalize_router_mode_args(args))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_router_cli_from<I, T>(args: I) -> Result<crate::router::RouterArgs>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString>,
+{
+    let cli = parse_cli_from(args).map_err(|e| anyhow::anyhow!("{e}"))?;
+    match cli.command {
+        Commands::Router(r) => Ok(r),
+        _ => anyhow::bail!("expected router subcommand"),
+    }
+}
+
+async fn async_main() -> Result<()> {
+    let cli = parse_cli_from(std::env::args_os()).unwrap_or_else(|e| e.exit());
+    if let Commands::Router(router_args) = cli.command {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,hyper=warn")),
+            )
+            .with_target(false)
+            .init();
+        return crate::router::run_router(router_args).await;
+    }
+    // Emergency recovery commands (`rollback`, `stop`, `mode off/portal`, `_privileged`) MUST work
+    // even if config.yaml is corrupted or missing so the user can never be locked out.
+    let is_recovery_cmd = matches!(
+        cli.command,
+        Commands::Rollback { .. }
+            | Commands::Stop
+            | Commands::Mode {
+                target: RoutingTarget::Off | RoutingTarget::Portal,
+                ..
+            }
+            | Commands::InternalPrivileged { .. }
+    );
+    let (mut cfg, paths) = if is_recovery_cmd {
+        let (c, p, warn_msg) = load_config_best_effort(
+            cli.config.as_deref(),
+            cli.config_dir.as_deref(),
+            cli.cache_dir.as_deref(),
+        );
+        if let Some(err) = warn_msg {
+            eprintln!(
+                "[warn] config.yaml unreadable ({err}); proceeding with safe defaults for recovery."
+            );
+        }
+        (c, p)
+    } else {
+        load_or_init_config(
+            cli.config.as_deref(),
+            cli.config_dir.as_deref(),
+            cli.cache_dir.as_deref(),
+        )?
+    };
+    let is_tty = std::io::stdout().is_terminal();
+    let runtime = RuntimeContext::probe(&cfg.brand.slug);
+
+    let is_start_cmd = matches!(
+        cli.command,
+        Commands::Start {
+            daemon: false,
+            service: false,
+            ..
+        }
+    );
+    let spawned_as_daemon = std::env::var(format!("{}_DAEMON_MODE", cfg.brand.env_prefix))
+        .ok()
+        .as_deref()
+        == Some("daemon");
+    if is_start_cmd {
+        let writer = TeeLogWriter::new(&paths.daemon_log, !spawned_as_daemon);
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,hyper=warn")),
+            )
+            .with_ansi(!spawned_as_daemon && is_tty)
+            .with_target(false)
+            .with_writer(writer)
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,hyper=warn")),
+            )
+            .with_target(false)
+            .init();
+    }
+
+    match cli.command {
+        Commands::Router(_) => unreachable!("handled prior to host initialization"),
+        Commands::Start {
+            daemon,
+            service,
+            no_proxy,
+            transparent,
+            containers,
+            ui_bind,
+            ui_port,
+            http_port,
+            socks_port,
+            transparent_port,
+            intercept_ports,
+            all_ports,
+            logging,
+            strict_ports,
+        } => {
+            if service {
+                let msg = service_control(&cfg, "start", false)?;
+                println!("{msg}");
+                return Ok(());
+            }
+
+            // Probe and ensure CAP_NET_ADMIN before launching proxy listeners
+            let _ = crate::host::privilege::probe_and_ensure_cap_net_admin(&cfg);
+
+            if let Some(ref b) = ui_bind {
+                cfg.ui_bind = b.clone();
+            }
+            if let Some(p) = ui_port {
+                cfg.ui_port = p;
+            }
+            if let Some(p) = http_port {
+                cfg.http_proxy_port = p;
+            }
+            if let Some(p) = socks_port {
+                cfg.socks5_port = p;
+            }
+            if let Some(p) = transparent_port {
+                cfg.transparent_port = p;
+            }
+            if let Some(ref ip_csv) = intercept_ports {
+                let parsed = parse_port_list(ip_csv)?;
+                if !parsed.is_empty() {
+                    cfg.transparent_ports = parsed;
+                }
+            }
+            if all_ports {
+                cfg.transparent_all_ports = true;
+            }
+            if let Some(ref lm) = logging {
+                cfg.logging_mode = lm.parse::<LoggingMode>().map_err(|e| anyhow::anyhow!(e))?;
+            }
+
+            if daemon {
+                let mut extra = Vec::new();
+                if no_proxy {
+                    extra.push("--no-proxy".into());
+                }
+                if transparent {
+                    extra.push("--transparent".into());
+                }
+                if containers {
+                    extra.push("--containers".into());
+                }
+                if all_ports {
+                    extra.push("--all-ports".into());
+                }
+                if strict_ports {
+                    extra.push("--strict-ports".into());
+                }
+                if let Some(ref b) = ui_bind {
+                    extra.extend(["--ui-bind".into(), b.clone()]);
+                }
+                if let Some(p) = ui_port {
+                    extra.extend(["--ui-port".into(), p.to_string()]);
+                }
+                if let Some(p) = http_port {
+                    extra.extend(["--http-port".into(), p.to_string()]);
+                }
+                if let Some(p) = socks_port {
+                    extra.extend(["--socks-port".into(), p.to_string()]);
+                }
+                if let Some(p) = transparent_port {
+                    extra.extend(["--transparent-port".into(), p.to_string()]);
+                }
+                if let Some(ref ip_csv) = intercept_ports {
+                    extra.extend(["--intercept-ports".into(), ip_csv.clone()]);
+                }
+                if let Some(lm) = logging {
+                    extra.extend(["--logging".into(), lm]);
+                }
+                let inst = spawn_background_daemon(&cfg, &paths, &extra, strict_ports)?;
+                if !cli.no_banner {
+                    print!(
+                        "{}",
+                        render_banner(&cfg.brand, Some(&runtime.mode_label), is_tty)
+                    );
+                }
+                println!(
+                    "{} started in background (daemon mode).",
+                    cfg.brand.app_name
+                );
+                println!("  PID    : {}", inst.pid);
+                println!("  Binary : {}", inst.exe);
+                println!("  Web UI : {}", inst.ui_url);
+                println!("  HTTP   : http://{}:{}", cfg.proxy_bind, inst.http_port);
+                if let Some(sp) = inst.socks5_port.filter(|&p| p > 0) {
+                    println!("  SOCKS5 : socks5://{}:{}", cfg.proxy_bind, sp);
+                }
+                if let Some(tp) = inst.transparent_port.filter(|&p| p > 0) {
+                    println!("  Transp : 0.0.0.0:{}", tp);
+                }
+                for ra in &inst.port_reassignments {
+                    println!(
+                        "  Auto   : {} port {}:{} was busy -> bound {}:{}",
+                        ra.service, ra.bind, ra.requested, ra.bind, ra.assigned
+                    );
+                }
+                println!(
+                    "  Logs   : {} (follow via `{} logs -f`)",
+                    inst.log_file, cfg.brand.cli_alias
+                );
+                println!("  Stop   : `{} stop`", cfg.brand.cli_alias);
+                return Ok(());
+            }
+
+            check_start_conflict(&cfg, &paths, strict_ports)?;
+
+            // Bind Web UI listener first with automatic port fallback (unless --strict-ports)
+            let (listener, actual_ui_port, ui_reassigned) = bind_listener_with_fallback(
+                "web_ui",
+                &cfg.ui_bind,
+                cfg.ui_port,
+                strict_ports,
+                &HashSet::new(),
+            )
+            .await?;
+            cfg.ui_port = actual_ui_port;
+            let mut all_reassignments = Vec::new();
+            if let Some(ra) = ui_reassigned {
+                warn!(
+                    "Web UI port {}:{} in use — auto-selected {}:{}",
+                    ra.bind, ra.requested, ra.bind, ra.assigned
+                );
+                all_reassignments.push(ra);
+            }
+
+            let ca = CaAuthority::load_or_generate(&paths, &cfg.brand)?;
+            let _ = crate::proxy::ca::ensure_user_ca_env_profile(
+                &ca.cert_path,
+                &cfg.brand.slug,
+                Some(&paths.manifest_file),
+            );
+            let (pol, pol_raw) = load_or_seed_policy(&paths.policy_file)?;
+            let rewrites = load_or_seed_rules(&paths.rewrites_file)?;
+            let (custom_file, custom_raw) = load_or_seed_custom_rules(&paths.custom_rules_file)?;
+            crate::proxy::reload_dissector_catalog(crate::dissectors::load_dissector_catalog(
+                &paths.dissectors_dir,
+            ));
+            let fingerprints = load_or_seed_fingerprints(&paths.fingerprints_file)?;
+            let dlp_catalog =
+                crate::fingerprints::load_or_seed_dlp_catalog(&paths.dlp_catalog_file);
+            crate::collector::reload_dlp_engine(Some(&dlp_catalog));
+            let semantic_rules = load_or_seed_semantic_rules(&paths.semantic_rules_file)?;
+            let token = load_or_create_token(&paths.token_file)?;
+
+            let collector = FlowCollector::new(
+                paths.clone(),
+                cfg.ring_buffer_size,
+                cfg.max_archived_flows,
+                cfg.logging_mode,
+            );
+            collector.set_fingerprint_rules(fingerprints.clone());
+            let config_lock = Arc::new(RwLock::new(cfg.clone()));
+            let policy_lock = Arc::new(RwLock::new(pol));
+            let policy_raw_lock = Arc::new(RwLock::new(pol_raw));
+            let rewrites_lock = Arc::new(RwLock::new(rewrites));
+            let custom_lock = Arc::new(RwLock::new(custom_file.rules));
+            let fingerprints_lock = Arc::new(RwLock::new(fingerprints));
+            let semantic_rules_lock = Arc::new(RwLock::new(semantic_rules));
+
+            let bg_eval_tx = spawn_semantic_decision_worker(SemanticEvalContext {
+                config: config_lock.clone(),
+                paths: paths.clone(),
+                policy: policy_lock.clone(),
+                policy_raw: policy_raw_lock.clone(),
+                rewrites: rewrites_lock.clone(),
+                fingerprints: fingerprints_lock.clone(),
+                semantic_rules: semantic_rules_lock.clone(),
+                collector: collector.clone(),
+            });
+            collector.set_background_eval_sender(bg_eval_tx);
+
+            let proxy_ctx = Arc::new(ProxyContext {
+                config: config_lock.clone(),
+                policy: policy_lock.clone(),
+                rewrites: rewrites_lock.clone(),
+                custom_rules: custom_lock.clone(),
+                collector: collector.clone(),
+                ca: ca.clone(),
+                proc_map: Arc::new(ProcessMapper::new(5)),
+                tls_client_h1: ProxyContext::build_tls_connector_h1(),
+                tls_client_h2: ProxyContext::build_tls_connector_h2(),
+                tls_client_raw: ProxyContext::build_tls_connector_raw(),
+                session_passthrough: Arc::new(dashmap::DashSet::new()),
+                tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+                tls_fail_threshold: 3,
+                capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+                skip_proc_lookup: false,
+                strict_ports,
+            });
+            let supervisor = ProxySupervisor::new(proxy_ctx.clone());
+
+            if !no_proxy && cfg.proxy_enabled_on_start {
+                let st = supervisor.start().await?;
+                all_reassignments.extend(st.port_reassignments);
+                cfg = config_lock
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+            }
+
+            let my_pid = std::process::id();
+            // RAII fail-open safety guard: guarantees firewall redirection & PID lock are cleaned up
+            // on normal exit, error return, OR unexpected main-thread unwind so traffic is never blackholed.
+            let fail_open_guard = EmergencyFailOpenGuard::new(cfg.clone(), paths.clone(), my_pid);
+            if transparent {
+                if cfg.socket_mark > 0
+                    && !crate::host::privilege::can_set_socket_mark(cfg.socket_mark)
+                {
+                    let exe_disp = std::env::current_exe()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| cfg.brand.slug.clone());
+                    anyhow::bail!(
+                        "Cannot enable Transparent Mode without CAP_NET_ADMIN (needed for SO_MARK=0x{:x} loop prevention).\nRun: sudo setcap cap_net_admin+eip {exe_disp}",
+                        cfg.socket_mark
+                    );
+                }
+                let op = PrivilegedOp::FirewallEnable {
+                    proxy_uid: current_uid(),
+                    include_containers: containers,
+                    transparent_port: cfg.transparent_port,
+                    intercept_ports: cfg.effective_transparent_ports(),
+                    all_ports: cfg.transparent_all_ports,
+                };
+                execute_privileged(&op, &cfg, &paths)?;
+            }
+
+            let app_state = Arc::new(AppState {
+                config: config_lock,
+                paths: paths.clone(),
+                policy: policy_lock,
+                policy_raw: policy_raw_lock,
+                rewrites: rewrites_lock,
+                custom_rules: custom_lock,
+                custom_rules_raw: Arc::new(RwLock::new(custom_raw)),
+                fingerprints: fingerprints_lock,
+                semantic_rules: semantic_rules_lock,
+                collector,
+                ca,
+                supervisor: supervisor.clone(),
+                proxy_ctx: proxy_ctx.clone(),
+                sharkd: Arc::new(SharkdBridge::new_with_protos(
+                    paths.captures_dir.clone(),
+                    Some(paths.protos_dir.clone()),
+                )),
+                token: Arc::new(RwLock::new(token.clone())),
+                mask_secrets: AtomicBool::new(cfg.redact_secrets_default),
+            });
+
+            let ui_addr = format!("{}:{}", cfg.ui_bind, cfg.ui_port);
+            let env_mode = std::env::var(format!("{}_DAEMON_MODE", cfg.brand.env_prefix))
+                .unwrap_or_default();
+            let run_mode = if env_mode == "systemd-system" {
+                "systemd-system"
+            } else if env_mode == "systemd-user" {
+                "systemd-user"
+            } else if spawned_as_daemon {
+                "daemon"
+            } else if runtime.is_systemd_service && !is_tty {
+                if runtime.is_root {
+                    "systemd-system"
+                } else {
+                    "systemd-user"
+                }
+            } else {
+                "foreground"
+            };
+            let exe_str = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| cfg.brand.slug.clone());
+            let now_rfc3339 = chrono::Utc::now().to_rfc3339();
+            let _ = write_instance_lock(
+                &paths,
+                &InstanceInfo {
+                    pid: my_pid,
+                    exe: exe_str,
+                    mode: run_mode.to_string(),
+                    ui_url: format!("http://{ui_addr}"),
+                    ui_port: cfg.ui_port,
+                    http_port: cfg.http_proxy_port,
+                    socks5_port: Some(cfg.socks5_port),
+                    transparent_port: Some(cfg.transparent_port),
+                    port_reassignments: all_reassignments.clone(),
+                    log_file: paths.daemon_log.display().to_string(),
+                    started_at: now_rfc3339.clone(),
+                },
+            );
+            record_runtime_ports(
+                &paths.manifest_file,
+                &cfg.brand.slug,
+                RuntimePortsSnapshot {
+                    pid: my_pid,
+                    ui_bind: cfg.ui_bind.clone(),
+                    ui_port: cfg.ui_port,
+                    proxy_bind: cfg.proxy_bind.clone(),
+                    http_proxy_port: cfg.http_proxy_port,
+                    socks5_port: cfg.socks5_port,
+                    transparent_port: cfg.transparent_port,
+                    reassignments: all_reassignments.clone(),
+                    updated_at: now_rfc3339,
+                },
+            );
+            if !cli.no_banner {
+                print!(
+                    "{}",
+                    render_banner(&cfg.brand, Some(&runtime.mode_label), is_tty)
+                );
+            }
+
+            info!(
+                "{} v{} ready ({})",
+                cfg.brand.app_name,
+                crate::brand::APP_VERSION,
+                runtime.mode_label
+            );
+            if !all_reassignments.is_empty() {
+                for ra in &all_reassignments {
+                    warn!(
+                        "  Auto-Port  : {} {}:{} was busy -> bound {}:{}",
+                        ra.service, ra.bind, ra.requested, ra.bind, ra.assigned
+                    );
+                }
+            }
+            info!(
+                "  Web UI     : http://{ui_addr} (retrieve token via `{} token`)",
+                cfg.brand.cli_alias
+            );
+            if is_tty && !spawned_as_daemon {
+                println!("  Auth URL   : http://{ui_addr}/?token={token}");
+            }
+            info!(
+                "  HTTP Proxy : http://{}:{}",
+                cfg.proxy_bind, cfg.http_proxy_port
+            );
+            if cfg.socks5_port > 0 {
+                info!(
+                    "  SOCKS5     : socks5://{}:{}",
+                    cfg.proxy_bind, cfg.socks5_port
+                );
+            }
+            if cfg.transparent_port > 0 {
+                info!("  Transparent: 0.0.0.0:{}", cfg.transparent_port);
+            }
+            info!("  Root CA    : {}", paths.ca_cert.display());
+            info!("  Token File : {} (0600)", paths.token_file.display());
+
+            let router = build_router(app_state);
+            let cfg_shutdown = cfg.clone();
+            let sup_shutdown = supervisor.clone();
+            let paths_shutdown = paths.clone();
+            let manifest_shutdown = paths.manifest_file.clone();
+            let guard_armed = fail_open_guard.armed_handle();
+
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    shutdown_signal().await;
+                    info!("Shutting down cleanly...");
+                    // Remove transparent firewall redirection BEFORE stopping proxy listeners
+                    // so outbound traffic is NEVER directed to a closed listener port!
+                    if fw_status(&cfg_shutdown).active {
+                        let cfg_fw = cfg_shutdown.clone();
+                        let paths_fw = paths_shutdown.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            execute_privileged(&PrivilegedOp::FirewallDisable, &cfg_fw, &paths_fw)
+                        })
+                        .await
+                        {
+                            Ok(Ok(out)) => {
+                                info!(
+                                    "Firewall redirection removed ({} via {}).",
+                                    out.message, out.elevated_via
+                                );
+                            }
+                            Ok(Err(e)) => {
+                                warn!(
+                                    "Firewall cleanup notice: {e} — run `{} rollback` if needed",
+                                    cfg_shutdown.brand.cli_alias
+                                );
+                            }
+                            Err(e) => warn!("Firewall cleanup task error: {e}"),
+                        }
+                    }
+                    sup_shutdown.stop().await;
+                    clear_runtime_ports(&manifest_shutdown, &cfg_shutdown.brand.slug, my_pid);
+                    remove_instance_lock(&paths_shutdown, my_pid);
+                    guard_armed.store(false, std::sync::atomic::Ordering::SeqCst);
+                })
+                .await?;
+            drop(fail_open_guard);
+        }
+
+        Commands::Stop => {
+            let msg = stop_running_instance(&cfg, &paths)?;
+            println!("{msg}");
+            // Fail-open guarantee: even if the daemon was killed via SIGKILL or crashed earlier,
+            // `ggate stop` always checks and clears active transparent firewall redirection.
+            if fw_status(&cfg).active {
+                match execute_privileged(&PrivilegedOp::FirewallDisable, &cfg, &paths) {
+                    Ok(out) => println!("  Firewall : {} (via {})", out.message, out.elevated_via),
+                    Err(e) => eprintln!(
+                        "  [warn] Transparent firewall still active ({e}); run `sudo {} rollback`",
+                        cfg.brand.cli_alias
+                    ),
+                }
+            }
+        }
+
+        Commands::Restart { daemon } => {
+            let svc = probe_service_status(&cfg);
+            if svc.installed && svc.active {
+                let msg = service_control(&cfg, "restart", svc.scope.as_deref() == Some("system"))?;
+                println!("{msg}");
+            } else {
+                let stop_msg = stop_running_instance(&cfg, &paths)?;
+                println!("{stop_msg}");
+                if daemon {
+                    let inst = spawn_background_daemon(&cfg, &paths, &[], false)?;
+                    println!(
+                        "Restarted {} in background (PID {}, Web UI: {}, HTTP Proxy: http://{}:{}, logs: {}).",
+                        cfg.brand.app_name,
+                        inst.pid,
+                        inst.ui_url,
+                        cfg.proxy_bind,
+                        inst.http_port,
+                        inst.log_file
+                    );
+                    for ra in &inst.port_reassignments {
+                        println!(
+                            "  Auto-Port : {} {}:{} was busy -> bound {}:{}",
+                            ra.service, ra.bind, ra.requested, ra.bind, ra.assigned
+                        );
+                    }
+                }
+            }
+        }
+
+        Commands::Status => {
+            let (eff, inst) = effective_runtime_config(&cfg, &paths);
+            let fw = fw_status(&eff);
+            let dns = sidecar_status(&eff, Some(&paths));
+            let svc = probe_service_status(&eff);
+            let manifest = SystemManifest::load(&paths.manifest_file, &eff.brand.slug);
+            let cache = paths.cache_stats();
+            if !cli.no_banner {
+                print!(
+                    "{}",
+                    render_banner(&eff.brand, Some(&runtime.mode_label), is_tty)
+                );
+            } else {
+                println!(
+                    "{} v{} ({})",
+                    eff.brand.app_name,
+                    crate::brand::APP_VERSION,
+                    runtime.mode_label
+                );
+            }
+            match &inst {
+                Some(i) => println!(
+                    "  Instance    : RUNNING (PID {}, mode: {}, binary: {})",
+                    i.pid, i.mode, i.exe
+                ),
+                None if svc.active => println!(
+                    "  Instance    : RUNNING via systemd (PID {})",
+                    svc.main_pid.unwrap_or(0)
+                ),
+                None => println!(
+                    "  Instance    : STOPPED (start inline with `{} start` or background with `{} start -d`)",
+                    eff.brand.cli_alias, eff.brand.cli_alias
+                ),
+            }
+            if let Some(ref i) = inst {
+                if !i.port_reassignments.is_empty() {
+                    let summary = i
+                        .port_reassignments
+                        .iter()
+                        .map(|r| format!("{}: {}->{}", r.service, r.requested, r.assigned))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    println!("  Auto-Ports  : {summary}");
+                }
+            }
+            if !runtime.is_container {
+                println!("  Systemd Svc : {}", svc.summary);
+                if let Some(ref up) = svc.unit_path {
+                    println!("  Unit File   : {up}");
+                }
+            }
+            println!(
+                "  Daemon Log  : {} (view via `{} logs -f`)",
+                paths.daemon_log.display(),
+                eff.brand.cli_alias
+            );
+            println!("  Config Dir  : {}", paths.config_dir.display());
+            println!("  Creds Dir   : {} (0700)", paths.creds_dir.display());
+            println!(
+                "  Manifest    : {} ({} tracked)",
+                paths.manifest_file.display(),
+                manifest.entries.len()
+            );
+            println!(
+                "  Cache Dir   : {} ({} files, {} B)",
+                paths.cache_dir.display(),
+                cache.total_files,
+                cache.total_bytes
+            );
+            println!(
+                "  Root CA     : {} (exists: {})",
+                paths.ca_cert.display(),
+                paths.ca_cert.exists()
+            );
+            println!("  Web UI      : http://{}:{}", eff.ui_bind, eff.ui_port);
+            println!(
+                "  HTTP Proxy  : http://{}:{}",
+                eff.proxy_bind, eff.http_proxy_port
+            );
+            println!(
+                "  SOCKS5      : socks5://{}:{}",
+                eff.proxy_bind, eff.socks5_port
+            );
+            println!(
+                "  Transparent : 0.0.0.0:{} (firewall active: {}, backend: {})",
+                eff.transparent_port, fw.active, fw.backend
+            );
+            println!(
+                "  Logging     : {} (ring: {})",
+                eff.logging_mode, eff.ring_buffer_size
+            );
+            println!(
+                "  DNS Sidecar : {} (provider: {}, endpoint: {}, host routed: {})",
+                if dns.running { "running" } else { "stopped" },
+                dns.provider,
+                dns.dns_endpoint,
+                dns.host_dns.sinkhole_routed
+            );
+            if dns.running {
+                println!("  DNS Admin UI: {}", dns.ui_url);
+                if dns.has_password {
+                    println!(
+                        "  DNS Creds   : provisioned (view via `{} dns creds`)",
+                        eff.brand.cli_alias
+                    );
+                }
+            }
+        }
+
+        Commands::Logs {
+            follow,
+            lines,
+            source,
+        } => {
+            show_logs(&cfg, &paths, &source, lines, follow)?;
+        }
+
+        Commands::Service { action, system } => {
+            let act = match action {
+                ServiceAction::Status => "status",
+                ServiceAction::Start => "start",
+                ServiceAction::Stop => "stop",
+                ServiceAction::Restart => "restart",
+                ServiceAction::Enable => "enable",
+                ServiceAction::Disable => "disable",
+            };
+            let out = service_control(&cfg, act, system)?;
+            println!("{out}");
+        }
+
+        Commands::Mode {
+            target,
+            containers,
+            intercept_ports,
+            all_ports,
+        } => match target {
+            RoutingTarget::Off => {
+                let res = execute_privileged(&PrivilegedOp::FirewallDisable, &cfg, &paths)?;
+                println!(
+                    "Routing mode: OFF ({} via {}).",
+                    res.message, res.elevated_via
+                );
+            }
+            RoutingTarget::Proxy => {
+                let _ = execute_privileged(&PrivilegedOp::FirewallDisable, &cfg, &paths);
+                println!("Routing mode: EXPLICIT PROXY");
+                println!(
+                    "Run `eval \"$({} env)\"` in any shell or `{} run -- <cmd>`.",
+                    cfg.brand.cli_alias, cfg.brand.cli_alias
+                );
+            }
+            RoutingTarget::Transparent => {
+                let (mut eff, _) = effective_runtime_config(&cfg, &paths);
+                if let Some(ref csv) = intercept_ports {
+                    let parsed = parse_port_list(csv)?;
+                    if !parsed.is_empty() {
+                        eff.transparent_ports = parsed;
+                    }
+                }
+                if all_ports {
+                    eff.transparent_all_ports = true;
+                }
+                let op = PrivilegedOp::FirewallEnable {
+                    proxy_uid: current_uid(),
+                    include_containers: containers,
+                    transparent_port: eff.transparent_port,
+                    intercept_ports: eff.effective_transparent_ports(),
+                    all_ports: eff.transparent_all_ports,
+                };
+                let res = execute_privileged(&op, &eff, &paths)?;
+                println!(
+                    "Routing mode: TRANSPARENT ({} via {}).",
+                    res.message, res.elevated_via
+                );
+            }
+            RoutingTarget::Portal => {
+                let _ = execute_privileged(&PrivilegedOp::FirewallDisable, &cfg, &paths);
+                let msg = if let Some(iface) = detect_default_interface() {
+                    match execute_privileged(
+                        &PrivilegedOp::DnsRevert { interface: iface },
+                        &cfg,
+                        &paths,
+                    ) {
+                        Ok(r) => r.message,
+                        Err(e) => format!("DNS revert skipped: {e}"),
+                    }
+                } else {
+                    "No default host interface detected.".to_string()
+                };
+                println!("Captive portal safe-pass active.");
+                println!("  Firewall : transparent redirect removed (direct host traffic)");
+                println!("  DNS      : {msg}");
+            }
+        },
+
+        Commands::Dns { action } => match action {
+            DnsCmd::On { provider, no_route } => {
+                let prov = provider
+                    .parse::<DnsProvider>()
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                cfg.dns_provider = prov;
+                let _ = save_config(&cfg, &paths.config_file);
+                let st = enable_sidecar(&cfg, &paths, prov, false)?;
+                let mut route_note = None;
+                if !no_route && !runtime.is_container {
+                    if let (Ok(ip), Some(iface)) =
+                        (cfg.dns_listen_ip.parse(), detect_default_interface())
+                    {
+                        match execute_privileged(
+                            &PrivilegedOp::DnsRoute {
+                                dns_ip: ip,
+                                dns_port: st.dns_port,
+                                interface: iface,
+                            },
+                            &cfg,
+                            &paths,
+                        ) {
+                            Ok(out) => {
+                                route_note =
+                                    Some(format!("{} (via {})", out.message, out.elevated_via))
+                            }
+                            Err(e) => route_note = Some(format!("Host DNS route skipped: {e}")),
+                        }
+                    }
+                }
+                let st = sidecar_status(&cfg, Some(&paths));
+                println!("DNS sidecar started: {} ({})", st.container_name, st.detail);
+                println!("  DNS Endpoint   : {}", st.dns_endpoint);
+                println!("  Admin UI       : {}", st.ui_url);
+                if let Some(pw) = read_dns_password(&paths).filter(|_| st.has_password) {
+                    println!("  Admin Password : {pw}");
+                    println!(
+                        "  Creds File     : {} (mode 0600, rotated on every start)",
+                        dns_creds_path(&paths).display()
+                    );
+                } else {
+                    println!("  Admin Auth     : none required ({})", st.provider);
+                }
+                println!("  Host Routed    : {}", st.host_dns.sinkhole_routed);
+                if let Some(note) = route_note {
+                    println!("  Host DNS       : {note}");
+                }
+            }
+            DnsCmd::Off => {
+                let cur = sidecar_status(&cfg, Some(&paths)).host_dns;
+                let needs_revert =
+                    cur.sinkhole_routed || cur.current_servers.is_empty() || !cur.default_route;
+                let mut revert_note = None;
+                if needs_revert && !runtime.is_container {
+                    if let Some(iface) = detect_default_interface() {
+                        match execute_privileged(
+                            &PrivilegedOp::DnsRevert { interface: iface },
+                            &cfg,
+                            &paths,
+                        ) {
+                            Ok(out) => {
+                                revert_note =
+                                    Some(format!("{} (via {})", out.message, out.elevated_via))
+                            }
+                            Err(e) if cur.sinkhole_routed => {
+                                anyhow::bail!(
+                                    "Could not revert host DNS before stopping sidecar (keeping container running so internet stays up): {e}"
+                                );
+                            }
+                            Err(e) => revert_note = Some(format!("Host DNS revert skipped: {e}")),
+                        }
+                    }
+                }
+                let st = disable_sidecar(&cfg, Some(&paths))?;
+                println!("DNS sidecar stopped ({}).", st.detail);
+                if let Some(note) = revert_note {
+                    println!("  Host DNS       : {note}");
+                }
+            }
+            DnsCmd::Status => {
+                let st = sidecar_status(&cfg, Some(&paths));
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            }
+            DnsCmd::Creds => {
+                let st = sidecar_status(&cfg, Some(&paths));
+                if !st.running {
+                    println!("DNS sidecar is currently stopped.");
+                } else {
+                    println!("  Provider       : {}", st.provider);
+                    println!("  Admin UI       : {}", st.ui_url);
+                    if let Some(pw) = read_dns_password(&paths).filter(|_| st.has_password) {
+                        println!("  Admin Password : {pw}");
+                        println!(
+                            "  Creds File     : {} (mode 0600)",
+                            dns_creds_path(&paths).display()
+                        );
+                    } else {
+                        println!("  Admin Password : not required for {}", st.provider);
+                    }
+                }
+            }
+        },
+
+        Commands::Ca { action } => match action {
+            CaCmd::Path => {
+                let ca = CaAuthority::load_or_generate(&paths, &cfg.brand)?;
+                println!("{}", ca.cert_path.display());
+            }
+            CaCmd::Status { json } => {
+                let _ = CaAuthority::load_or_generate(&paths, &cfg.brand)?;
+                let st = crate::proxy::ca::probe_ca_trust_status(&paths, &cfg.brand.slug);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!(
+                        "Root CA       : {} (exists: {})",
+                        st.ca_cert_path, st.ca_exists
+                    );
+                    println!(
+                        "OS Store      : {}",
+                        st.system_ca_path.as_deref().unwrap_or("not installed")
+                    );
+                    println!(
+                        "certutil      : {}",
+                        st.certutil_path.as_deref().unwrap_or("MISSING")
+                    );
+                    if !st.certutil_available {
+                        println!("  Provision   : {}", st.certutil_install_cmd);
+                    }
+                    println!(
+                        "Browsers      : {}",
+                        if st.detected_browsers.is_empty() {
+                            "none detected".to_string()
+                        } else {
+                            st.detected_browsers.join(", ")
+                        }
+                    );
+                    println!(
+                        "Trusted NSS   : {}",
+                        if st.trusted_nss_stores.is_empty() {
+                            "none".to_string()
+                        } else {
+                            st.trusted_nss_stores.join("; ")
+                        }
+                    );
+                    if !st.untrusted_nss_stores.is_empty() {
+                        println!("Untrusted NSS : {}", st.untrusted_nss_stores.join("; "));
+                    }
+                }
+            }
+            CaCmd::Install { provision_tools } => {
+                let res =
+                    execute_privileged(&PrivilegedOp::CaInstall { provision_tools }, &cfg, &paths)?;
+                let ca = CaAuthority::load_or_generate(&paths, &cfg.brand)?;
+                let _ = crate::proxy::ca::ensure_user_ca_env_profile(
+                    &ca.cert_path,
+                    &cfg.brand.slug,
+                    Some(&paths.manifest_file),
+                );
+                println!("{} (via {})", res.message, res.elevated_via);
+            }
+            CaCmd::Uninstall => {
+                let res = execute_privileged(&PrivilegedOp::CaUninstall, &cfg, &paths)?;
+                println!("{} (via {})", res.message, res.elevated_via);
+            }
+        },
+
+        Commands::Env { unset } => {
+            if unset {
+                println!(
+                    "unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS CURL_CA_BUNDLE GIT_SSL_CAINFO AWS_CA_BUNDLE"
+                );
+            } else {
+                let (eff, _) = effective_runtime_config(&cfg, &paths);
+                let _ = CaAuthority::load_or_generate(&paths, &eff.brand)?;
+                let proxy_url = format!("http://{}:{}", eff.proxy_bind, eff.http_proxy_port);
+                let ca = paths.ca_cert.display();
+                println!("export HTTP_PROXY='{proxy_url}'");
+                println!("export HTTPS_PROXY='{proxy_url}'");
+                println!("export ALL_PROXY='{proxy_url}'");
+                println!("export http_proxy='{proxy_url}'");
+                println!("export https_proxy='{proxy_url}'");
+                println!("export all_proxy='{proxy_url}'");
+                println!("export NO_PROXY='localhost,127.0.0.1,::1'");
+                println!("export no_proxy='localhost,127.0.0.1,::1'");
+                println!("export SSL_CERT_FILE='{ca}'");
+                println!("export REQUESTS_CA_BUNDLE='{ca}'");
+                println!("export NODE_EXTRA_CA_CERTS='{ca}'");
+                println!("export CURL_CA_BUNDLE='{ca}'");
+                println!("export GIT_SSL_CAINFO='{ca}'");
+                println!("export AWS_CA_BUNDLE='{ca}'");
+            }
+        }
+
+        Commands::Run { cmd } => {
+            let (eff, _) = effective_runtime_config(&cfg, &paths);
+            let _ = CaAuthority::load_or_generate(&paths, &eff.brand)?;
+            let proxy_url = format!("http://{}:{}", eff.proxy_bind, eff.http_proxy_port);
+            let ca = paths.ca_cert.display().to_string();
+            let status = Command::new(&cmd[0])
+                .args(&cmd[1..])
+                .env("HTTP_PROXY", &proxy_url)
+                .env("HTTPS_PROXY", &proxy_url)
+                .env("ALL_PROXY", &proxy_url)
+                .env("http_proxy", &proxy_url)
+                .env("https_proxy", &proxy_url)
+                .env("all_proxy", &proxy_url)
+                .env("NO_PROXY", "localhost,127.0.0.1,::1")
+                .env("SSL_CERT_FILE", &ca)
+                .env("REQUESTS_CA_BUNDLE", &ca)
+                .env("NODE_EXTRA_CA_CERTS", &ca)
+                .env("CURL_CA_BUNDLE", &ca)
+                .env("GIT_SSL_CAINFO", &ca)
+                .env("AWS_CA_BUNDLE", &ca)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .with_context(|| format!("execute {}", cmd[0]))?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
+
+        Commands::Token { action } => {
+            let (eff, _) = effective_runtime_config(&cfg, &paths);
+            let ui_host = if eff.ui_bind == "0.0.0.0" || eff.ui_bind == "::" {
+                "127.0.0.1"
+            } else {
+                eff.ui_bind.as_str()
+            };
+            match action {
+                TokenCmd::Show { raw, mcp, json } => {
+                    let tok = load_or_create_token(&paths.token_file)?;
+                    let mcp_url = format!("http://{ui_host}:{}/mcp", eff.ui_port);
+                    let mcp_cfg = serde_json::json!({
+                        "mcpServers": {
+                            &cfg.brand.slug: {
+                                "type": "http",
+                                "url": mcp_url,
+                                "headers": {
+                                    "Authorization": format!("Bearer {tok}")
+                                }
+                            }
+                        }
+                    });
+                    if raw {
+                        println!("{tok}");
+                    } else if mcp {
+                        println!("{}", serde_json::to_string_pretty(&mcp_cfg)?);
+                    } else if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "token": tok,
+                                "file": paths.token_file.display().to_string(),
+                                "ui_url": format!("http://{ui_host}:{}/?token={tok}", eff.ui_port),
+                                "mcp_url": mcp_url,
+                                "mcp_config": mcp_cfg,
+                            }))?
+                        );
+                    } else {
+                        println!("Token   : {tok}");
+                        println!("File    : {}", paths.token_file.display());
+                        println!("Web UI  : http://{ui_host}:{}/?token={tok}", eff.ui_port);
+                        println!("MCP URL : {mcp_url} (Header: Authorization: Bearer <token>)");
+                        println!(
+                            "Docs    : http://{ui_host}:{}/llms.txt | http://{ui_host}:{}/skill.md",
+                            eff.ui_port, eff.ui_port
+                        );
+                    }
+                }
+                TokenCmd::Mcp => {
+                    let tok = load_or_create_token(&paths.token_file)?;
+                    let mcp_url = format!("http://{ui_host}:{}/mcp", eff.ui_port);
+                    let mcp_cfg = serde_json::json!({
+                        "mcpServers": {
+                            &cfg.brand.slug: {
+                                "type": "http",
+                                "url": mcp_url,
+                                "headers": {
+                                    "Authorization": format!("Bearer {tok}")
+                                }
+                            }
+                        }
+                    });
+                    println!("{}", serde_json::to_string_pretty(&mcp_cfg)?);
+                }
+                TokenCmd::Rotate => {
+                    let tok = rotate_token(&paths.token_file)?;
+                    println!("Rotated persistent bearer token (0600):");
+                    println!("Token : {tok}");
+                    println!(
+                        "URL   : http://{}:{}/?token={tok}",
+                        eff.ui_bind, eff.ui_port
+                    );
+                    println!(
+                        "Note: Restart the daemon if already running to pick up the new token."
+                    );
+                }
+            }
+        }
+
+        Commands::Install {
+            system,
+            bin_dir,
+            no_copy,
+            aliases,
+            systemd,
+            systemd_system,
+            launchd,
+            openrc,
+            runit,
+            cron,
+            autostart,
+            enable,
+            polkit,
+            trust_ca,
+            provision_tools,
+        } => {
+            let actions = install_binary::<Cli>(
+                &cfg,
+                &paths,
+                InstallOptions {
+                    system,
+                    bin_dir,
+                    no_copy,
+                    install_aliases: aliases,
+                    install_systemd: systemd,
+                    install_systemd_system: systemd_system,
+                    install_launchd: launchd,
+                    install_openrc: openrc,
+                    install_runit: runit,
+                    install_cron: cron,
+                    autostart,
+                    enable_service: enable,
+                    install_polkit: polkit,
+                    trust_ca,
+                    provision_tools,
+                },
+            )?;
+            for a in actions {
+                println!("  + {a}");
+            }
+        }
+
+        Commands::Uninstall { keep_cache, purge } => {
+            let rep = uninstall_from_manifest(&cfg, &paths, keep_cache, purge)?;
+            if rep.reverted.is_empty() && rep.pending_privileged.is_empty() {
+                println!("Nothing tracked in manifest to uninstall.");
+            } else {
+                for a in rep.reverted {
+                    println!("  - {a}");
+                }
+                if !rep.pending_privileged.is_empty() {
+                    println!("\nRemaining privileged rollback items (re-run with sudo):");
+                    for p in rep.pending_privileged {
+                        println!("  ! {p}");
+                    }
+                }
+            }
+        }
+
+        Commands::Rollback { include_ca } => {
+            let rep = rollback_runtime_alterations(&cfg, &paths, include_ca)?;
+            for a in &rep.reverted {
+                println!("  - {a}");
+            }
+            if !rep.pending_privileged.is_empty() && runtime.can_elevate_from_ui && !runtime.is_root
+            {
+                match execute_privileged(&PrivilegedOp::Rollback { include_ca }, &cfg, &paths) {
+                    Ok(out) => {
+                        println!("  - {} (via {})", out.message, out.elevated_via);
+                    }
+                    Err(e) => {
+                        println!(
+                            "\nRemaining privileged rollback items (re-run with `sudo {} rollback`):",
+                            cfg.brand.cli_alias
+                        );
+                        for p in &rep.pending_privileged {
+                            println!("  ! {p}");
+                        }
+                        println!("  ! Polkit note: {e}");
+                    }
+                }
+            } else if !rep.pending_privileged.is_empty() {
+                println!(
+                    "\nRemaining privileged rollback items (re-run with `sudo {} rollback`):",
+                    cfg.brand.cli_alias
+                );
+                for p in &rep.pending_privileged {
+                    println!("  ! {p}");
+                }
+            } else if rep.reverted.is_empty() {
+                println!(
+                    "System is clean — no active firewall rules, DNS overrides, or runtime alterations found."
+                );
+            }
+        }
+
+        Commands::Manifest { json } => {
+            let manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&manifest)?);
+            } else {
+                println!(
+                    "Manifest: {} ({} entries)",
+                    paths.manifest_file.display(),
+                    manifest.entries.len()
+                );
+                if let Some(ref rp) = manifest.runtime_ports {
+                    println!(
+                        "  Runtime Ports (PID {}): UI {}:{}, HTTP {}:{}, SOCKS5 :{}, Transparent :{}",
+                        rp.pid,
+                        rp.ui_bind,
+                        rp.ui_port,
+                        rp.proxy_bind,
+                        rp.http_proxy_port,
+                        rp.socks5_port,
+                        rp.transparent_port
+                    );
+                    for ra in &rp.reassignments {
+                        println!(
+                            "    auto-reassigned {}: {}:{} -> {}:{}",
+                            ra.service, ra.bind, ra.requested, ra.bind, ra.assigned
+                        );
+                    }
+                }
+                for e in &manifest.entries {
+                    println!(
+                        "  - [{}] {} (root: {}, recorded: {})",
+                        e.kind,
+                        e.target,
+                        if e.requires_root { "yes" } else { "no" },
+                        e.recorded_at
+                    );
+                }
+            }
+        }
+
+        Commands::Cache { action } => match action {
+            CacheCmd::Status => {
+                let st = paths.cache_stats();
+                println!(
+                    "Cache Dir: {} ({} files, {} bytes)",
+                    st.cache_dir, st.total_files, st.total_bytes
+                );
+                for b in &st.buckets {
+                    println!(
+                        "  - {:<15} {:>6} files  {:>10} B  ({})",
+                        b.name, b.files, b.bytes, b.path
+                    );
+                }
+            }
+            CacheCmd::Clean { include_dns } => {
+                let freed = paths.clean_cache(include_dns)?;
+                println!(
+                    "Cleaned {} (freed {} bytes). Config & creds untouched.",
+                    paths.cache_dir.display(),
+                    freed
+                );
+            }
+        },
+
+        Commands::Completions { shell } => {
+            let sh = match shell {
+                ShellArg::Bash => Shell::Bash,
+                ShellArg::Zsh => Shell::Zsh,
+                ShellArg::Fish => Shell::Fish,
+            };
+            let mut cmd = Cli::command();
+            generate(sh, &mut cmd, &cfg.brand.slug, &mut std::io::stdout());
+        }
+
+        Commands::Doctor { json, probe } => {
+            let mut rep = run_doctor(&cfg, &paths);
+            if probe {
+                append_ai_live_probes(&mut rep, &cfg).await;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                if !cli.no_banner {
+                    print!(
+                        "{}",
+                        render_banner(&cfg.brand, Some(&rep.runtime.mode_label), is_tty)
+                    );
+                }
+                println!(
+                    "Doctor Summary: {} pass · {} warn · {} fail · {} info\n",
+                    rep.summary.pass, rep.summary.warn, rep.summary.fail, rep.summary.info
+                );
+                for c in &rep.checks {
+                    let tag = match c.status {
+                        CheckStatus::Pass => {
+                            if is_tty {
+                                "\x1b[32m[PASS]\x1b[0m"
+                            } else {
+                                "[PASS]"
+                            }
+                        }
+                        CheckStatus::Warn => {
+                            if is_tty {
+                                "\x1b[33m[WARN]\x1b[0m"
+                            } else {
+                                "[WARN]"
+                            }
+                        }
+                        CheckStatus::Fail => {
+                            if is_tty {
+                                "\x1b[31m[FAIL]\x1b[0m"
+                            } else {
+                                "[FAIL]"
+                            }
+                        }
+                        CheckStatus::Info => {
+                            if is_tty {
+                                "\x1b[36m[INFO]\x1b[0m"
+                            } else {
+                                "[INFO]"
+                            }
+                        }
+                    };
+                    println!("  {tag} {:<38} {}", c.name, c.detail);
+                    if let Some(ref rem) = c.remediation {
+                        println!("         -> {rem}");
+                    }
+                }
+                if !rep.what_was_done.is_empty() {
+                    println!("\nTracked Alterations (what was done):");
+                    for item in &rep.what_was_done {
+                        println!("  * {item}");
+                    }
+                }
+            }
+        }
+
+        Commands::Ai { action } => match action {
+            AiCmd::Status { json } => {
+                let view = crate::ai::build_ai_config_view(&cfg.ai);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&view)?);
+                } else {
+                    println!("AI Decision Engine:");
+                    println!("  Enabled    : {}", view.decision.enabled);
+                    println!(
+                        "  Provider   : {} (schema v{}, {})",
+                        view.decision.provider,
+                        view.decision.schema_version,
+                        if view.decision.calibrated {
+                            "calibrated"
+                        } else {
+                            "uncalibrated"
+                        }
+                    );
+                    println!("  Model      : {}", view.decision.model);
+                    println!("  Endpoint   : {}", view.decision.endpoint);
+                    println!(
+                        "  API Key    : {}",
+                        view.decision.api_key_resolution.source_label
+                    );
+                    if let Some(ref acc) = view.decision.account_id {
+                        println!("  Account ID : {acc}");
+                    }
+                    println!("\nAI LLM Engine:");
+                    println!("  Enabled    : {}", view.llm.enabled);
+                    println!("  Protocol   : {} ({})", view.llm.api, view.llm.name);
+                    println!("  Base URL   : {}", view.llm.base_url);
+                    println!("  Auth Mode  : {}", view.llm.auth_mode);
+                    match view.llm.auth_mode {
+                        crate::ai::AuthMode::ApiKey => {
+                            println!(
+                                "  API Key    : {}",
+                                view.llm.api_key_resolution.source_label
+                            );
+                        }
+                        crate::ai::AuthMode::GoogleCredentials => {
+                            println!(
+                                "  Creds JSON : {} ({})",
+                                view.llm.credentials_info.path,
+                                view.llm
+                                    .credentials_info
+                                    .cred_type
+                                    .as_deref()
+                                    .unwrap_or("unverified")
+                            );
+                            println!(
+                                "  GCP Target : project={}, location={}",
+                                view.llm
+                                    .gcp_project_resolved
+                                    .as_deref()
+                                    .unwrap_or("<unset>"),
+                                view.llm
+                                    .gcp_location_resolved
+                                    .as_deref()
+                                    .unwrap_or("<unset>")
+                            );
+                            if let Some(ref err) = view.llm.credentials_info.error {
+                                println!("  Cred Error : {err}");
+                            }
+                        }
+                    }
+                    println!(
+                        "  Model      : {}",
+                        if view.llm.default_model.is_empty() {
+                            "<unset>"
+                        } else {
+                            &view.llm.default_model
+                        }
+                    );
+                    println!(
+                        "  Thinking   : enabled={}, effort={}",
+                        view.llm.thinking_enabled,
+                        view.llm.thinking_effort.as_str()
+                    );
+                    println!("  Models     : {} cached", view.llm.models.len());
+                }
+            }
+            AiCmd::Llm { action } => match action {
+                AiModuleCmd::On => {
+                    cfg.ai.llm.enabled = true;
+                    save_config(&cfg, &paths.config_file)?;
+                    println!("AI LLM engine enabled in {}.", paths.config_file.display());
+                }
+                AiModuleCmd::Off => {
+                    cfg.ai.llm.enabled = false;
+                    save_config(&cfg, &paths.config_file)?;
+                    println!("AI LLM engine disabled in {}.", paths.config_file.display());
+                }
+                AiModuleCmd::Status => {
+                    let view = crate::ai::build_ai_config_view(&cfg.ai);
+                    println!("{}", serde_json::to_string_pretty(&view.llm)?);
+                }
+                AiModuleCmd::Models { save, json } => {
+                    let res = crate::ai::llm::refresh_llm_models(&cfg.ai.llm).await;
+                    if save && res.ok && !res.models.is_empty() {
+                        cfg.ai.llm.models = res.models.clone();
+                        save_config(&cfg, &paths.config_file)?;
+                    }
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else if res.ok {
+                        println!(
+                            "Discovered {} model(s) from {} ({}ms):",
+                            res.models.len(),
+                            res.request_url,
+                            res.latency_ms
+                        );
+                        for m in &res.models {
+                            let ctx = m
+                                .context_window
+                                .map(|n| format!(" ctx={n}"))
+                                .unwrap_or_default();
+                            let th = if m.supports_thinking {
+                                " [thinking]"
+                            } else {
+                                ""
+                            };
+                            println!("  - {}{ctx}{th}", m.id);
+                        }
+                        if let Some(ref note) = res.note {
+                            println!("Note: {note}");
+                        }
+                    } else {
+                        eprintln!(
+                            "Model discovery failed: {}",
+                            res.error.as_deref().unwrap_or("unknown error")
+                        );
+                        if let Some(ref raw) = res.raw_response {
+                            eprintln!("Provider response:\n{raw}");
+                        }
+                        std::process::exit(1);
+                    }
+                }
+                AiModuleCmd::Probe {
+                    connection_only,
+                    verbose,
+                    json,
+                } => {
+                    let res = if connection_only || cfg.ai.llm.default_model.trim().is_empty() {
+                        crate::ai::llm::probe_llm_connection(&cfg.ai.llm).await
+                    } else {
+                        crate::ai::llm::ping_llm_model(&cfg.ai.llm, None).await
+                    };
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!("LLM Probe ({}): {}", res.mode, res.summary);
+                        println!("  Endpoint : {}", res.request_url);
+                        if let Some(code) = res.http_status {
+                            println!("  HTTP     : {code} ({}ms)", res.latency_ms);
+                        }
+                        if let Some(ref err) = res.error {
+                            println!("  Error    : {err}");
+                        }
+                        if verbose || !res.ok {
+                            if let Some(ref raw) = res.raw_response {
+                                println!("\n--- Provider Response ---\n{raw}");
+                            }
+                        }
+                    }
+                    if !res.ok {
+                        std::process::exit(1);
+                    }
+                }
+            },
+            AiCmd::Decision { action } => match action {
+                AiModuleCmd::On => {
+                    cfg.ai.decision.enabled = true;
+                    save_config(&cfg, &paths.config_file)?;
+                    println!(
+                        "AI Decision engine enabled in {}.",
+                        paths.config_file.display()
+                    );
+                }
+                AiModuleCmd::Off => {
+                    cfg.ai.decision.enabled = false;
+                    save_config(&cfg, &paths.config_file)?;
+                    println!(
+                        "AI Decision engine disabled in {}.",
+                        paths.config_file.display()
+                    );
+                }
+                AiModuleCmd::Status => {
+                    let view = crate::ai::build_ai_config_view(&cfg.ai);
+                    println!("{}", serde_json::to_string_pretty(&view.decision)?);
+                }
+                AiModuleCmd::Models { save, json } => {
+                    let res = crate::ai::decisions::list_decision_models(&cfg.ai.decision).await;
+                    if save && res.ok && !res.models.is_empty() {
+                        cfg.ai.decision.models = res.models.clone();
+                        save_config(&cfg, &paths.config_file)?;
+                    }
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else if res.ok {
+                        println!(
+                            "Discovered {} decision model(s) from {} ({}ms):",
+                            res.models.len(),
+                            res.request_url,
+                            res.latency_ms
+                        );
+                        for m in &res.models {
+                            println!("  - {} ({})", m.id, m.name);
+                        }
+                        if let Some(ref note) = res.note {
+                            println!("Note: {note}");
+                        }
+                    } else {
+                        eprintln!(
+                            "Decision model discovery failed: {}",
+                            res.error.as_deref().unwrap_or("unknown error")
+                        );
+                        if let Some(ref raw) = res.raw_response {
+                            eprintln!("Provider response:\n{raw}");
+                        }
+                        std::process::exit(1);
+                    }
+                }
+                AiModuleCmd::Probe {
+                    connection_only,
+                    verbose,
+                    json,
+                } => {
+                    if connection_only {
+                        let res =
+                            crate::ai::decisions::list_decision_models(&cfg.ai.decision).await;
+                        if json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else if res.ok {
+                            println!(
+                                "Decision Connection Probe: OK ({} models, {}ms)",
+                                res.models.len(),
+                                res.latency_ms
+                            );
+                        } else {
+                            eprintln!(
+                                "Decision Connection Probe FAILED: {}",
+                                res.error.as_deref().unwrap_or("unknown")
+                            );
+                            if let Some(ref raw) = res.raw_response {
+                                eprintln!("Provider response:\n{raw}");
+                            }
+                        }
+                        if !res.ok {
+                            std::process::exit(1);
+                        }
+                    } else {
+                        let res =
+                            crate::ai::decisions::probe_decision_eval(&cfg.ai.decision, None, None)
+                                .await;
+                        if json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "Decision Probe ({} -> {}): {}",
+                                res.provider, res.model, res.summary
+                            );
+                            println!("  Endpoint : {}", res.request_url);
+                            if let Some(code) = res.http_status {
+                                println!("  HTTP     : {code} ({}ms)", res.latency_ms);
+                            }
+                            if let Some(ref err) = res.error {
+                                println!("  Error    : {err}");
+                            }
+                            if verbose || !res.ok {
+                                if let Some(ref raw) = res.raw_response {
+                                    println!("\n--- Provider Response ---\n{raw}");
+                                }
+                            }
+                        }
+                        if !res.ok {
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            },
+            AiCmd::Probe {
+                llm,
+                decision,
+                verbose,
+                json,
+            } => {
+                let run_dec = decision || (!llm && cfg.ai.decision.enabled);
+                let run_llm = llm || (!decision && cfg.ai.llm.enabled);
+                if !run_dec && !run_llm {
+                    println!(
+                        "Neither AI Decision nor AI LLM is enabled. Enable one via `{} ai decision on` / `{} ai llm on` or pass --decision / --llm.",
+                        cfg.brand.cli_alias, cfg.brand.cli_alias
+                    );
+                    return Ok(());
+                }
+                let dec_res = if run_dec {
+                    Some(
+                        crate::ai::decisions::probe_decision_eval(&cfg.ai.decision, None, None)
+                            .await,
+                    )
+                } else {
+                    None
+                };
+                let llm_res = if run_llm {
+                    let r = if !cfg.ai.llm.default_model.trim().is_empty() {
+                        crate::ai::llm::ping_llm_model(&cfg.ai.llm, None).await
+                    } else {
+                        crate::ai::llm::probe_llm_connection(&cfg.ai.llm).await
+                    };
+                    Some(r)
+                } else {
+                    None
+                };
+                let any_fail = dec_res.as_ref().map(|r| !r.ok).unwrap_or(false)
+                    || llm_res.as_ref().map(|r| !r.ok).unwrap_or(false);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": !any_fail,
+                            "decision": dec_res,
+                            "llm": llm_res,
+                        }))?
+                    );
+                } else {
+                    if let Some(ref r) = dec_res {
+                        println!("[Decision {} -> {}] {}", r.provider, r.model, r.summary);
+                        if let Some(ref err) = r.error {
+                            println!("  Error: {err}");
+                        }
+                        if verbose || !r.ok {
+                            if let Some(ref raw) = r.raw_response {
+                                println!("  Raw:\n{raw}");
+                            }
+                        }
+                    }
+                    if let Some(ref r) = llm_res {
+                        println!(
+                            "[LLM {} -> {}] {}",
+                            r.api,
+                            if r.model.is_empty() {
+                                "<connection>"
+                            } else {
+                                &r.model
+                            },
+                            r.summary
+                        );
+                        if let Some(ref err) = r.error {
+                            println!("  Error: {err}");
+                        }
+                        if verbose || !r.ok {
+                            if let Some(ref raw) = r.raw_response {
+                                println!("  Raw:\n{raw}");
+                            }
+                        }
+                    }
+                }
+                if any_fail {
+                    std::process::exit(1);
+                }
+            }
+        },
+
+        Commands::Rewrites { action } => {
+            handle_rewrites_cli(&cfg, &paths, action).await?;
+        }
+
+        Commands::Fixtures { action } => {
+            handle_fixtures_cli(&cfg, &paths, action).await?;
+        }
+
+        Commands::Dissectors { action } => {
+            handle_dissectors_cli(&cfg, &paths, action).await?;
+        }
+
+        Commands::Version { json } => {
+            let info = BuildInfo::current(cfg.brand.clone());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "build": info,
+                        "runtime": runtime,
+                    }))?
+                );
+            } else {
+                if !cli.no_banner {
+                    print!(
+                        "{}",
+                        render_banner(&cfg.brand, Some(&runtime.mode_label), is_tty)
+                    );
+                }
+                println!("Version    : {} ({})", info.version, info.git_hash);
+                println!("Built      : {}", info.build_date);
+                println!("Target     : {}", info.rust_target);
+                println!("Context    : {}", runtime.mode_label);
+                println!("Repository : {}", info.brand.repository);
+            }
+        }
+
+        Commands::Update { check, from_local } => {
+            if let Some(src) = from_local {
+                let msg = update_from_local_binary(&cfg, &paths, &src)?;
+                println!("{msg}");
+            } else {
+                let _ = check;
+                let res = check_for_update(&cfg).await;
+                println!("Current : v{}", res.current_version);
+                if let Some(ref latest) = res.latest_version {
+                    println!("Latest  : v{latest}");
+                }
+                println!("Status  : {}", res.status);
+                println!("Detail  : {}", res.detail);
+                if let Some(ref url) = res.release_url {
+                    println!("Release : {url}");
+                }
+            }
+        }
+
+        Commands::About => {
+            let info = BuildInfo::current(cfg.brand.clone());
+            if !cli.no_banner {
+                print!(
+                    "{}",
+                    render_banner(&cfg.brand, Some(&runtime.mode_label), is_tty)
+                );
+            }
+            println!("Build date : {}", info.build_date);
+            println!(
+                "CLI alias  : {} (slug: {})",
+                info.brand.cli_alias, info.brand.slug
+            );
+            println!("nft table  : {}", info.brand.nft_table);
+            println!("Context    : {}", runtime.mode_label);
+            println!("\n{CHANGELOG_MD}");
+        }
+
+        Commands::InternalPrivileged { op } => {
+            let typed = match op {
+                PrivilegedCliOp::FirewallEnable {
+                    proxy_uid,
+                    containers,
+                    transparent_port,
+                    intercept_ports,
+                    all_ports,
+                } => {
+                    let parsed_ports = match intercept_ports {
+                        Some(ref csv) if !csv.trim().is_empty() => parse_port_list(csv)?,
+                        _ => Vec::new(),
+                    };
+                    PrivilegedOp::FirewallEnable {
+                        proxy_uid,
+                        include_containers: containers,
+                        transparent_port,
+                        intercept_ports: parsed_ports,
+                        all_ports,
+                    }
+                }
+                PrivilegedCliOp::FirewallDisable => PrivilegedOp::FirewallDisable,
+                PrivilegedCliOp::CaInstall { provision_tools } => {
+                    PrivilegedOp::CaInstall { provision_tools }
+                }
+                PrivilegedCliOp::CaUninstall => PrivilegedOp::CaUninstall,
+                PrivilegedCliOp::DnsRoute {
+                    dns_ip,
+                    dns_port,
+                    interface,
+                } => PrivilegedOp::DnsRoute {
+                    dns_ip,
+                    dns_port,
+                    interface,
+                },
+                PrivilegedCliOp::DnsRevert { interface } => PrivilegedOp::DnsRevert { interface },
+                PrivilegedCliOp::Rollback { include_ca } => PrivilegedOp::Rollback { include_ca },
+            };
+            let msg = execute_direct(&typed, &cfg, &paths)?;
+            println!("{msg}");
+        }
+    }
+
+    Ok(())
+}
+
+/// RAII fail-open guard: ensures transparent firewall rules and instance locks are always
+/// cleaned up if the daemon exits unexpectedly (error return or main-thread panic).
+struct EmergencyFailOpenGuard {
+    cfg: AppConfig,
+    paths: AppPaths,
+    pid: u32,
+    armed: Arc<AtomicBool>,
+}
+
+impl EmergencyFailOpenGuard {
+    fn new(cfg: AppConfig, paths: AppPaths, pid: u32) -> Self {
+        Self {
+            cfg,
+            paths,
+            pid,
+            armed: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    fn armed_handle(&self) -> Arc<AtomicBool> {
+        self.armed.clone()
+    }
+}
+
+impl Drop for EmergencyFailOpenGuard {
+    fn drop(&mut self) {
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            if fw_status(&self.cfg).active
+                && execute_privileged(&PrivilegedOp::FirewallDisable, &self.cfg, &self.paths)
+                    .is_err()
+            {
+                let _ = disable_transparent(&self.cfg, Some(&self.paths.manifest_file));
+            }
+            clear_runtime_ports(&self.paths.manifest_file, &self.cfg.brand.slug, self.pid);
+            remove_instance_lock(&self.paths, self.pid);
+        }
+    }
+}
+
+pub(crate) async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(unix)]
+    let hangup = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    #[cfg(not(unix))]
+    let hangup = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+        _ = hangup => {},
+    }
+}
+
+async fn sync_policy_to_running_daemon(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    yaml: &str,
+) -> bool {
+    let Ok(raw_tok) = std::fs::read_to_string(&paths.token_file) else {
+        return false;
+    };
+    let tok = raw_tok.trim();
+    if tok.is_empty() {
+        return false;
+    }
+    let (eff, _) = effective_runtime_config(cfg, paths);
+    let ui_host = if eff.ui_bind == "0.0.0.0" || eff.ui_bind == "::" {
+        "127.0.0.1"
+    } else {
+        eff.ui_bind.as_str()
+    };
+    let url = format!("http://{ui_host}:{}/api/policy", eff.ui_port);
+    let origin = format!("http://{ui_host}:{}", eff.ui_port);
+    let payload = serde_json::json!({ "yaml": yaml });
+    let Ok(body_bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    let headers = vec![
+        ("Authorization".to_string(), format!("Bearer {tok}")),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), origin),
+    ];
+    crate::ai::http_request(
+        http::Method::PUT,
+        &url,
+        &headers,
+        Some(body_bytes),
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    .map(|r| (200..300).contains(&r.status))
+    .unwrap_or(false)
+}
+
+async fn handle_fixtures_cli(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    action: FixturesCmd,
+) -> Result<()> {
+    match action {
+        FixturesCmd::List { json } => {
+            let fixtures = crate::policy::load_egress_templates(&paths.templates_egress_dir);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "count": fixtures.len(),
+                        "templates_dir": paths.templates_egress_dir.display().to_string(),
+                        "fixtures": fixtures,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Egress Telemetry Templates ({}, custom dir: {}):",
+                    fixtures.len(),
+                    paths.templates_egress_dir.display()
+                );
+                for f in &fixtures {
+                    let origin = if f.builtin { "builtin" } else { "custom" };
+                    println!(
+                        "  - {:<24} [{}, {}] ({} blocked domains, {} sinkhole domains, {} services)\n      {}\n      {}",
+                        f.id,
+                        origin,
+                        f.recommended_action,
+                        f.blocked_domains.len(),
+                        f.sinkhole_domains.len(),
+                        f.services.len(),
+                        f.name,
+                        f.description
+                    );
+                }
+            }
+        }
+        FixturesCmd::Apply {
+            fixture_id,
+            mode,
+            json,
+        } => {
+            let templates = crate::policy::load_egress_templates(&paths.templates_egress_dir);
+            let (_, raw_yaml) = load_or_seed_policy(&paths.policy_file)?;
+            let mode_ov = {
+                let m = mode.trim();
+                if m.is_empty() || m.eq_ignore_ascii_case("default") {
+                    None
+                } else {
+                    Some(m)
+                }
+            };
+            let (preview, fixture, added_count) =
+                crate::policy::apply_telemetry_fixture_from(&templates, &raw_yaml, &fixture_id, mode_ov)?;
+            let (_, backup) = crate::policy::atomic_save_policy(
+                &preview.new_yaml,
+                &paths.policy_file,
+                &paths.policy_backups_dir,
+            )?;
+            let live_synced =
+                sync_policy_to_running_daemon(cfg, paths, &preview.new_yaml).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "fixture_id": fixture.id,
+                        "fixture_name": fixture.name,
+                        "added_entries": added_count,
+                        "backup": backup,
+                        "live_reloaded": live_synced,
+                        "file": paths.policy_file.display().to_string(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "Applied template '{}' ({}) - merged {added_count} new entry/entries into {}{}",
+                    fixture.name,
+                    fixture.id,
+                    paths.policy_file.display(),
+                    if live_synced {
+                        " (live-reloaded in running daemon)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        FixturesCmd::Unapply { fixture_id, json } => {
+            let templates = crate::policy::load_egress_templates(&paths.templates_egress_dir);
+            let (_, raw_yaml) = load_or_seed_policy(&paths.policy_file)?;
+            let (preview, fixture, removed_count) =
+                crate::policy::unapply_telemetry_fixture_from(&templates, &raw_yaml, &fixture_id)?;
+            let (_, backup) = crate::policy::atomic_save_policy(
+                &preview.new_yaml,
+                &paths.policy_file,
+                &paths.policy_backups_dir,
+            )?;
+            let live_synced =
+                sync_policy_to_running_daemon(cfg, paths, &preview.new_yaml).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "fixture_id": fixture.id,
+                        "removed_entries": removed_count,
+                        "backup": backup,
+                        "live_reloaded": live_synced,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Unapplied template '{}' ({}) - removed {removed_count} entry/entries{}",
+                    fixture.name,
+                    fixture.id,
+                    if live_synced { " (live-reloaded)" } else { "" }
+                );
+            }
+        }
+        FixturesCmd::Add {
+            id,
+            name,
+            category,
+            description,
+            blocked_domains,
+            blocked_paths,
+            sinkhole_domains,
+            sinkhole_paths,
+            json,
+        } => {
+            let tpl = crate::policy::TelemetryFixture {
+                id: id.clone(),
+                name: name.unwrap_or_else(|| id.clone()),
+                category,
+                recommended_action: "sinkhole_and_block".to_string(),
+                description,
+                blocked_domains,
+                blocked_paths,
+                sinkhole_domains,
+                sinkhole_paths,
+                services: Vec::new(),
+                builtin: false,
+                source_path: None,
+            };
+            let (saved, _) =
+                crate::policy::save_user_egress_template(&paths.templates_egress_dir, tpl)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&saved)?);
+            } else {
+                println!(
+                    "Saved egress template '{}' -> {}",
+                    saved.id,
+                    saved.source_path.as_deref().unwrap_or("")
+                );
+            }
+        }
+        FixturesCmd::Remove { id, json } => {
+            let all = crate::policy::delete_user_egress_template(&paths.templates_egress_dir, &id)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "deleted": id,
+                        "remaining": all.len(),
+                    }))?
+                );
+            } else {
+                println!("Removed custom template '{id}'.");
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn sync_dissector_toggle_to_daemon(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    id: &str,
+    enabled: bool,
+) -> bool {
+    let Ok(raw_tok) = std::fs::read_to_string(&paths.token_file) else {
+        return false;
+    };
+    let tok = raw_tok.trim();
+    if tok.is_empty() {
+        return false;
+    }
+    let (eff, _) = effective_runtime_config(cfg, paths);
+    let ui_host = if eff.ui_bind == "0.0.0.0" || eff.ui_bind == "::" {
+        "127.0.0.1"
+    } else {
+        eff.ui_bind.as_str()
+    };
+    let url = format!("http://{ui_host}:{}/api/dissectors/{id}/toggle", eff.ui_port);
+    let origin = format!("http://{ui_host}:{}", eff.ui_port);
+    let Ok(body_bytes) = serde_json::to_vec(&serde_json::json!({ "enabled": enabled })) else {
+        return false;
+    };
+    let headers = vec![
+        ("Authorization".to_string(), format!("Bearer {tok}")),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), origin),
+    ];
+    crate::ai::http_request(
+        http::Method::POST,
+        &url,
+        &headers,
+        Some(body_bytes),
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    .map(|r| (200..300).contains(&r.status))
+    .unwrap_or(false)
+}
+
+async fn handle_dissectors_cli(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    action: DissectorsCmd,
+) -> Result<()> {
+    match action {
+        DissectorsCmd::List { json } => {
+            let catalog = crate::dissectors::load_dissector_catalog(&paths.dissectors_dir);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "count": catalog.len(),
+                        "dissectors_dir": paths.dissectors_dir.display().to_string(),
+                        "dissectors": catalog,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Modular L7 Dissectors ({}, overrides dir: {}):",
+                    catalog.len(),
+                    paths.dissectors_dir.display()
+                );
+                for d in &catalog {
+                    println!(
+                        "  - {:<18} [{}] priority={:<3} {:<13} {}\n      {}",
+                        d.id,
+                        if d.enabled { "ON " } else { "OFF" },
+                        d.priority,
+                        d.category,
+                        d.name,
+                        d.description
+                    );
+                }
+            }
+        }
+        DissectorsCmd::Enable { id, json } => {
+            let (entry, _) =
+                crate::dissectors::set_dissector_enabled(&paths.dissectors_dir, &id, true)?;
+            let live = sync_dissector_toggle_to_daemon(cfg, paths, &entry.id, true).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "dissector": entry,
+                        "live_reloaded": live,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Enabled dissector '{}'{}",
+                    entry.id,
+                    if live { " (live-reloaded)" } else { "" }
+                );
+            }
+        }
+        DissectorsCmd::Disable { id, json } => {
+            let (entry, _) =
+                crate::dissectors::set_dissector_enabled(&paths.dissectors_dir, &id, false)?;
+            let live = sync_dissector_toggle_to_daemon(cfg, paths, &entry.id, false).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "dissector": entry,
+                        "live_reloaded": live,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Disabled dissector '{}'{}",
+                    entry.id,
+                    if live { " (live-reloaded)" } else { "" }
+                );
+            }
+        }
+        DissectorsCmd::Add {
+            id,
+            name,
+            category,
+            priority,
+            description,
+            hosts,
+            paths: match_paths,
+            plugin,
+            json,
+        } => {
+            let entry = crate::dissectors::DissectorMeta {
+                id: id.clone(),
+                name: name.unwrap_or_else(|| id.clone()),
+                priority,
+                category,
+                enabled: true,
+                builtin: false,
+                description,
+                hosts,
+                paths: match_paths,
+                delegate_plugin: Some(plugin),
+                folder: None,
+            };
+            let (saved, _) =
+                crate::dissectors::upsert_dissector_folder(&paths.dissectors_dir, entry)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&saved)?);
+            } else {
+                println!(
+                    "Saved custom dissector '{}' -> {}",
+                    saved.id,
+                    saved.folder.as_deref().unwrap_or("")
+                );
+            }
+        }
+        DissectorsCmd::Remove { id, json } => {
+            let remaining =
+                crate::dissectors::delete_dissector_folder(&paths.dissectors_dir, &id)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "deleted": id,
+                        "count": remaining.len(),
+                    }))?
+                );
+            } else {
+                println!("Removed user dissector folder '{id}'.");
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn sync_rewrites_to_running_daemon(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    rules: &[RewriteRule],
+) -> bool {
+    let Ok(raw_tok) = std::fs::read_to_string(&paths.token_file) else {
+        return false;
+    };
+    let tok = raw_tok.trim();
+    if tok.is_empty() {
+        return false;
+    }
+    let (eff, _) = effective_runtime_config(cfg, paths);
+    let ui_host = if eff.ui_bind == "0.0.0.0" || eff.ui_bind == "::" {
+        "127.0.0.1"
+    } else {
+        eff.ui_bind.as_str()
+    };
+    let url = format!("http://{ui_host}:{}/api/rewrites/bulk", eff.ui_port);
+    let origin = format!("http://{ui_host}:{}", eff.ui_port);
+    let payload = serde_json::json!({ "rules": rules });
+    let Ok(body_bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    let headers = vec![
+        ("Authorization".to_string(), format!("Bearer {tok}")),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), origin),
+    ];
+    crate::ai::http_request(
+        http::Method::PUT,
+        &url,
+        &headers,
+        Some(body_bytes),
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    .map(|r| (200..300).contains(&r.status))
+    .unwrap_or(false)
+}
+
+async fn handle_rewrites_cli(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    action: RewritesCmd,
+) -> Result<()> {
+    match action {
+        RewritesCmd::List { json } => {
+            let rules = load_or_seed_rules(&paths.rewrites_file)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "file": paths.rewrites_file.display().to_string(),
+                        "count": rules.len(),
+                        "rules": rules,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Match & Replace / Block Rules ({}) — {}:",
+                    rules.len(),
+                    paths.rewrites_file.display()
+                );
+                if rules.is_empty() {
+                    println!("  (no rules configured)");
+                }
+                for r in &rules {
+                    let state = if r.enabled { "ACTIVE" } else { "STAGED" };
+                    let act = r.action.to_ascii_uppercase();
+                    let target = if r.is_block() {
+                        format!("{:?} -> [BLOCKED]", r.pattern)
+                    } else {
+                        format!("{:?} -> {:?}", r.pattern, r.replacement)
+                    };
+                    let scope = format!(
+                        "proc={} host={} path={}",
+                        if r.process.is_empty() { "*" } else { &r.process },
+                        if r.host.is_empty() { "*" } else { &r.host },
+                        if r.path.is_empty() { "*" } else { &r.path }
+                    );
+                    println!(
+                        "  [{}] {:<12} {:<7} {:<8}/{:<12} ({}) {} | {} ({})",
+                        state,
+                        r.id,
+                        act,
+                        r.direction,
+                        r.part,
+                        r.match_type,
+                        r.name,
+                        target,
+                        scope
+                    );
+                }
+            }
+        }
+        RewritesCmd::Add {
+            name,
+            description,
+            action,
+            block,
+            pattern,
+            replacement,
+            direction,
+            part,
+            match_type,
+            ignore_case,
+            max_replacements,
+            process,
+            host,
+            path,
+            staged,
+            json,
+        } => {
+            let eff_action = if block {
+                "block".to_string()
+            } else {
+                action
+            };
+            let is_blk = eff_action.eq_ignore_ascii_case("block");
+            let eff_dir = direction.unwrap_or_else(|| {
+                if is_blk {
+                    "both".to_string()
+                } else {
+                    "request".to_string()
+                }
+            });
+            let eff_part = part.unwrap_or_else(|| {
+                if is_blk {
+                    "any".to_string()
+                } else {
+                    "body".to_string()
+                }
+            });
+            let eff_name = name.unwrap_or_else(|| {
+                let short_pat: String = pattern.chars().take(28).collect();
+                if is_blk {
+                    format!("Block: {short_pat}")
+                } else {
+                    format!("Rewrite: {short_pat}")
+                }
+            });
+            let candidate = RewriteRule {
+                id: String::new(),
+                name: eff_name,
+                description,
+                enabled: !staged,
+                is_template: false,
+                action: eff_action,
+                direction: eff_dir,
+                part: eff_part,
+                match_type,
+                pattern,
+                replacement,
+                case_sensitive: !ignore_case,
+                max_replacements,
+                process,
+                host,
+                path,
+                ai_generated: false,
+                ai_batch_id: String::new(),
+                ai_topic: String::new(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let norm = normalize_rule(candidate)?;
+            let mut rules = load_or_seed_rules(&paths.rewrites_file)?;
+            rules.insert(0, norm.clone());
+            let saved = atomic_save_rules(&rules, &paths.rewrites_file)?;
+            let live_synced = sync_rewrites_to_running_daemon(cfg, paths, &saved).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "live_reloaded": live_synced,
+                        "file": paths.rewrites_file.display().to_string(),
+                        "rule": norm,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Saved {} rule '{}' ({}) [action={}, direction={}, part={}] to {}{}",
+                    if norm.enabled { "ACTIVE" } else { "STAGED" },
+                    norm.name,
+                    norm.id,
+                    norm.action.to_ascii_uppercase(),
+                    norm.direction,
+                    norm.part,
+                    paths.rewrites_file.display(),
+                    if live_synced {
+                        " (live-reloaded in running daemon)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        RewritesCmd::Remove { target, json } => {
+            let mut rules = load_or_seed_rules(&paths.rewrites_file)?;
+            let before = rules.len();
+            rules.retain(|r| r.id != target && !r.name.eq_ignore_ascii_case(&target));
+            let removed = before.saturating_sub(rules.len());
+            if removed == 0 {
+                anyhow::bail!("No rule found matching ID or name '{target}'");
+            }
+            let saved = atomic_save_rules(&rules, &paths.rewrites_file)?;
+            let live_synced = sync_rewrites_to_running_daemon(cfg, paths, &saved).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "removed": removed,
+                        "live_reloaded": live_synced,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Removed {removed} rule(s) matching '{target}' from {}{}",
+                    paths.rewrites_file.display(),
+                    if live_synced {
+                        " (live-reloaded in running daemon)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        RewritesCmd::Enable { ref target, json } | RewritesCmd::Disable { ref target, json } => {
+            let want_enabled = matches!(action, RewritesCmd::Enable { .. });
+            let mut rules = load_or_seed_rules(&paths.rewrites_file)?;
+            let mut updated = 0usize;
+            for r in &mut rules {
+                if r.id == *target || r.name.eq_ignore_ascii_case(target) {
+                    r.enabled = want_enabled;
+                    updated += 1;
+                }
+            }
+            if updated == 0 {
+                anyhow::bail!("No rule found matching ID or name '{target}'");
+            }
+            let saved = atomic_save_rules(&rules, &paths.rewrites_file)?;
+            let live_synced = sync_rewrites_to_running_daemon(cfg, paths, &saved).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "updated": updated,
+                        "enabled": want_enabled,
+                        "live_reloaded": live_synced,
+                    }))?
+                );
+            } else {
+                println!(
+                    "{} {updated} rule(s) matching '{target}'{}",
+                    if want_enabled { "Enabled" } else { "Disabled" },
+                    if live_synced {
+                        " (live-reloaded in running daemon)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        RewritesCmd::Test {
+            pattern,
+            action,
+            block,
+            replacement,
+            match_type,
+            ignore_case,
+            sample,
+            input_format,
+            json,
+        } => {
+            let eff_action = if block {
+                "block".to_string()
+            } else {
+                action
+            };
+            let rule = RewriteRule {
+                id: "dry-run".into(),
+                name: "Dry-Run Rule".into(),
+                enabled: true,
+                action: eff_action,
+                direction: "both".into(),
+                part: "any".into(),
+                match_type,
+                pattern,
+                replacement,
+                case_sensitive: !ignore_case,
+                ..RewriteRule::default()
+            };
+            let res = rewrite_dry_run_test(rule, &sample, &input_format)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!(
+                    "Matched: {} (count={}, action={}, delta={} B)",
+                    res.matched,
+                    res.count,
+                    res.action.to_ascii_uppercase(),
+                    res.bytes_delta
+                );
+                println!("Output : {}", res.output);
+            }
+        }
+        RewritesCmd::Hits { limit, json } => {
+            let mut hits = Vec::new();
+            if paths.rewrite_hits_log.is_file() {
+                if let Ok(raw) = std::fs::read_to_string(&paths.rewrite_hits_log) {
+                    for line in raw.lines().rev().take(limit.max(1)) {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                            hits.push(v);
+                        }
+                    }
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "count": hits.len(),
+                        "hits": hits,
+                    }))?
+                );
+            } else if hits.is_empty() {
+                println!("No rewrite/block hits recorded in {}.", paths.rewrite_hits_log.display());
+            } else {
+                println!("Recent Rewrite / Block Hits ({}):", hits.len());
+                for h in &hits {
+                    println!(
+                        "  {} [{}] rule={} proc={} {}{} ({}/{}) matches={} | {} -> {}",
+                        h["timestamp"].as_str().unwrap_or("-"),
+                        h["action"].as_str().unwrap_or("replace").to_ascii_uppercase(),
+                        h["rule_name"].as_str().unwrap_or("-"),
+                        h["process"].as_str().unwrap_or("-"),
+                        h["host"].as_str().unwrap_or("-"),
+                        h["path"].as_str().unwrap_or("-"),
+                        h["direction"].as_str().unwrap_or("-"),
+                        h["part"].as_str().unwrap_or("-"),
+                        h["count"].as_u64().unwrap_or(0),
+                        h["before_snippet"].as_str().unwrap_or(""),
+                        h["after_snippet"].as_str().unwrap_or(""),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

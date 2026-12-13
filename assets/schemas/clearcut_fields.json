@@ -1,0 +1,56 @@
+{
+  "LogRequest": {
+    "1": {"name": "client_info", "message": "ClientInfo"},
+    "2": {"name": "log_source", "type": "varint"},
+    "3": {"name": "log_event", "message": "LogEvent"},
+    "4": {"name": "request_time_ms", "type": "varint"},
+    "5": {"name": "serialized_log_events", "message": "LogEvent"},
+    "6": {"name": "log_source_name", "type": "string"},
+    "7": {"name": "zwieback_cookie", "type": "string"},
+    "8": {"name": "request_uptime_ms", "type": "varint"},
+    "9": {"name": "qos_tier", "type": "varint"},
+    "11": {"name": "log_source_str", "type": "string"}
+  },
+  "ClientInfo": {
+    "1": {"name": "client_type", "type": "varint"},
+    "3": {"name": "desktop_client_info", "message": "DesktopClientInfo"},
+    "6": {"name": "remote_host", "type": "string"},
+    "7": {"name": "remote_host6", "type": "string"}
+  },
+  "DesktopClientInfo": {
+    "1": {"name": "client_id", "type": "string"},
+    "2": {"name": "logging_id", "type": "string"},
+    "3": {"name": "os", "type": "string"},
+    "4": {"name": "os_major_version", "type": "string"},
+    "5": {"name": "os_full_version", "type": "string"},
+    "6": {"name": "application_build", "type": "string"},
+    "7": {"name": "country", "type": "string"},
+    "8": {"name": "application_build_cl", "type": "varint"}
+  },
+  "LogEvent": {
+    "1": {"name": "event_time_ms", "type": "varint"},
+    "2": {"name": "tag", "type": "string"},
+    "3": {"name": "value", "message": "KeyValue"},
+    "6": {"name": "source_extension", "message": "JetskiTelemetryExtension"},
+    "8": {"name": "source_extension_js", "type": "string"},
+    "9": {"name": "source_extension_json", "type": "string"},
+    "11": {"name": "event_code", "type": "varint"},
+    "12": {"name": "event_flow_id", "type": "varint"},
+    "15": {"name": "timezone_offset_seconds", "type": "sint"},
+    "17": {"name": "event_uptime_ms", "type": "varint"},
+    "21": {"name": "sequence_position", "type": "varint"}
+  },
+  "KeyValue": {
+    "1": {"name": "key", "type": "string"},
+    "2": {"name": "value", "type": "string"}
+  },
+  "JetskiTelemetryExtension": {
+    "1": {"name": "ide_name", "type": "string"},
+    "2": {"name": "ide_version", "type": "string"},
+    "3": {"name": "extension_version", "type": "string"},
+    "4": {"name": "installation_id", "type": "string"},
+    "5": {"name": "session_id", "type": "string"},
+    "6": {"name": "os", "type": "string"},
+    "7": {"name": "arch", "type": "string"}
+  }
+}

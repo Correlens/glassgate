@@ -1,0 +1,9 @@
+{
+  "id": "otlp_telemetry",
+  "name": "OpenTelemetry (OTLP) / Sentry / Analytics Batch",
+  "priority": 15,
+  "category": "telemetry",
+  "enabled": true,
+  "builtin": true,
+  "description": "Unpacks OTLP resourceMetrics/Spans/Logs (JSON & Protobuf), Sentry envelopes, and PostHog/Segment/Analytics batches into event names, SDKs, and identifiers."
+}

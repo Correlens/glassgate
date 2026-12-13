@@ -1,0 +1,9 @@
+{
+  "id": "ws_frames",
+  "name": "WebSocket, SSE, MQTT & Multiplexed Tunnels",
+  "priority": 45,
+  "category": "realtime",
+  "enabled": true,
+  "builtin": true,
+  "description": "Captures and dissects RFC 6455 WebSocket text/JSON/Protobuf frames, MQTT v3.1.1/v5.0 control packets, custom ALPN/Yamux binary tunnels (64 KB/dir), and SSE streams."
+}

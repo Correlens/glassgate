@@ -1,0 +1,693 @@
+use crate::brand::Brand;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoggingMode {
+    /// Keep N recent flows in RAM + persist flagged/rewritten/blocked/DLP/pinned flows to disk.
+    Flagged,
+    /// Zero disk writes — pure in-memory ring buffer of N flows.
+    Memory,
+    /// Flagged archive + full raw capture (for Wireshark / sharkd deep dive).
+    Full,
+}
+
+impl Default for LoggingMode {
+    fn default() -> Self {
+        Self::Flagged
+    }
+}
+
+impl std::fmt::Display for LoggingMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Flagged => write!(f, "flagged"),
+            Self::Memory => write!(f, "memory"),
+            Self::Full => write!(f, "full"),
+        }
+    }
+}
+
+impl std::str::FromStr for LoggingMode {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "flagged" | "selective" => Ok(Self::Flagged),
+            "memory" | "off" | "ram" => Ok(Self::Memory),
+            "full" | "all" => Ok(Self::Full),
+            other => anyhow::bail!("invalid logging mode '{other}' (use flagged, memory, or full)"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsProvider {
+    Adguard,
+    Pihole,
+}
+
+impl Default for DnsProvider {
+    fn default() -> Self {
+        Self::Adguard
+    }
+}
+
+impl std::fmt::Display for DnsProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Adguard => write!(f, "adguard"),
+            Self::Pihole => write!(f, "pihole"),
+        }
+    }
+}
+
+impl std::str::FromStr for DnsProvider {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "adguard" | "adguardhome" | "agh" => Ok(Self::Adguard),
+            "pihole" | "pi-hole" => Ok(Self::Pihole),
+            other => anyhow::bail!("invalid dns provider '{other}' (use adguard or pihole)"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub brand: Brand,
+    pub proxy_bind: String,
+    pub http_proxy_port: u16,
+    pub socks5_port: u16,
+    pub transparent_port: u16,
+    /// Target TCP ports redirected into the transparent proxy (default: [80, 443]).
+    /// Add custom HTTPS/HTTP/gRPC/WS ports (e.g. 8443, 9443, 8080, 50051) here.
+    #[serde(default = "default_transparent_ports")]
+    pub transparent_ports: Vec<u16>,
+    /// Burp-style catch-all transparent mode: redirect ALL outbound TCP ports
+    /// (excluding bypass CIDRs & Glassgate's own listeners) and auto-splice any
+    /// non-HTTP/unrecognized protocol untouched.
+    #[serde(default)]
+    pub transparent_all_ports: bool,
+    /// When TLS MITM handshake fails (e.g. cert pinning or mTLS), cache the
+    /// host for this session so retries transparently splice without breaking.
+    #[serde(default = "default_true")]
+    pub auto_passthrough_on_tls_error: bool,
+    pub ui_bind: String,
+    pub ui_port: u16,
+    pub logging_mode: LoggingMode,
+    pub ring_buffer_size: usize,
+    pub max_archived_flows: usize,
+    pub stream_large_bodies_kb: usize,
+    pub redact_secrets_default: bool,
+    pub proxy_enabled_on_start: bool,
+    pub dns_provider: DnsProvider,
+    pub dns_listen_ip: String,
+    pub dns_listen_port: u16,
+    pub dns_ui_port: u16,
+    /// Hosts bypassed from TLS MITM (SNI-only passthrough for cert-pinned apps & CDNs).
+    pub ignore_hosts: Vec<String>,
+    /// Extra CIDRs bypassed at kernel firewall level in transparent mode.
+    pub bypass_cidrs: Vec<String>,
+    /// Linux netfilter socket mark (`SO_MARK`) used on upstream proxy sockets
+    /// to bypass kernel transparent redirection without infinite self-redirect loops (default: 0x1337 / 4919).
+    #[serde(default = "default_socket_mark")]
+    pub socket_mark: u32,
+    /// Optional AI Decision & Unified LLM provider backbone (Pi models.json + versioned decision seam).
+    #[serde(default)]
+    pub ai: crate::ai::AiConfig,
+    #[serde(alias = "data_dir")]
+    pub cache_dir: Option<String>,
+    pub config_dir: Option<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            brand: Brand::default(),
+            proxy_bind: "127.0.0.1".to_string(),
+            http_proxy_port: 8080,
+            socks5_port: 1080,
+            transparent_port: 8443,
+            transparent_ports: default_transparent_ports(),
+            transparent_all_ports: false,
+            auto_passthrough_on_tls_error: true,
+            ui_bind: "127.0.0.1".to_string(),
+            ui_port: 8090,
+            logging_mode: LoggingMode::Flagged,
+            ring_buffer_size: 500,
+            max_archived_flows: 500,
+            stream_large_bodies_kb: 2048,
+            redact_secrets_default: false,
+            proxy_enabled_on_start: true,
+            dns_provider: DnsProvider::Adguard,
+            dns_listen_ip: "127.0.0.55".to_string(),
+            dns_listen_port: 5353,
+            dns_ui_port: 8091,
+            ignore_hosts: vec![
+                "*.docker.io".to_string(),
+                "registry-1.docker.io".to_string(),
+                "production.cloudflare.docker.com".to_string(),
+                "*.gcr.io".to_string(),
+                "ghcr.io".to_string(),
+                "*.ubuntu.com".to_string(),
+                "*.debian.org".to_string(),
+                "sync-v2.brave.com".to_string(),
+                "main.vscode-cdn.net".to_string(),
+                "mobile.events.data.microsoft.com".to_string(),
+            ],
+            bypass_cidrs: vec![
+                "10.0.0.0/8".to_string(),
+                "172.16.0.0/12".to_string(),
+                "192.168.0.0/16".to_string(),
+                "169.254.0.0/16".to_string(),
+                "100.64.0.0/10".to_string(),
+                "127.0.0.0/8".to_string(),
+            ],
+            socket_mark: default_socket_mark(),
+            ai: crate::ai::AiConfig::default(),
+            cache_dir: None,
+            config_dir: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CacheBucketStat {
+    pub name: String,
+    pub path: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CacheStats {
+    pub cache_dir: String,
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub buckets: Vec<CacheBucketStat>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    /// Durable user configuration root (~/.config/<slug>)
+    pub config_dir: PathBuf,
+    /// Durable credentials & secrets root (~/.config/<slug>/creds, mode 0700)
+    pub creds_dir: PathBuf,
+    /// Ephemeral host cache & scratch root (~/.cache/<slug>)
+    pub cache_dir: PathBuf,
+    pub config_file: PathBuf,
+    pub policy_file: PathBuf,
+    pub rewrites_file: PathBuf,
+    pub custom_rules_file: PathBuf,
+    /// Pattern detection / fingerprint rules (~/.config/<slug>/fingerprints.json)
+    pub fingerprints_file: PathBuf,
+    /// Configurable DLP secret detection catalog (~/.config/<slug>/dlp_catalog.yaml)
+    pub dlp_catalog_file: PathBuf,
+    /// AI Semantic Decision rules (~/.config/<slug>/semantic_rules.yaml)
+    pub semantic_rules_file: PathBuf,
+    /// User-supplied custom `.proto` schemas for Wireshark/sharkd Tier 2 dissection (~/.config/<slug>/protos)
+    pub protos_dir: PathBuf,
+    /// Optional & user-created egress policy templates (~/.config/<slug>/templates/egress)
+    pub templates_egress_dir: PathBuf,
+    /// Dissector folder overrides & custom declarative dissectors (~/.config/<slug>/dissectors)
+    pub dissectors_dir: PathBuf,
+    /// Install & system-alteration manifest (~/.config/<slug>/manifest.json)
+    pub manifest_file: PathBuf,
+    pub ca_dir: PathBuf,
+    pub ca_cert: PathBuf,
+    pub ca_key: PathBuf,
+    pub token_file: PathBuf,
+    /// Ephemeral runtime buckets under cache_dir
+    pub logs_dir: PathBuf,
+    pub daemon_log: PathBuf,
+    pub policy_backups_dir: PathBuf,
+    pub violations_log: PathBuf,
+    pub rewrite_hits_log: PathBuf,
+    pub archive_flows_dir: PathBuf,
+    pub captures_dir: PathBuf,
+    pub scratch_dir: PathBuf,
+    pub dns_dir: PathBuf,
+    pub pid_file: PathBuf,
+}
+
+/// Lookup `(uid, gid, home)` for the invoking non-root user when running under `sudo` or `pkexec`.
+pub fn effective_user_passwd() -> Option<(u32, u32, PathBuf)> {
+    let passwd = fs::read_to_string("/etc/passwd").ok()?;
+    if let Ok(sudo_user) = std::env::var("SUDO_USER") {
+        let su = sudo_user.trim();
+        if !su.is_empty() && su != "root" {
+            for line in passwd.lines() {
+                let parts: Vec<&str> = line.split(':').collect();
+                if parts.len() >= 6 && parts[0] == su && !parts[5].is_empty() {
+                    if let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>()) {
+                        return Some((u, g, PathBuf::from(parts[5])));
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(pk_uid) = std::env::var("PKEXEC_UID") {
+        if let Ok(target_uid) = pk_uid.trim().parse::<u32>() {
+            if target_uid > 0 {
+                for line in passwd.lines() {
+                    let parts: Vec<&str> = line.split(':').collect();
+                    if parts.len() >= 6 && !parts[5].is_empty() {
+                        if let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>()) {
+                            if u == target_uid {
+                                return Some((u, g, PathBuf::from(parts[5])));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the invoking user's home directory even when invoked via `sudo` or `pkexec`,
+/// so privileged operations (`mode transparent`, `ca install`, `uninstall`) share
+/// the exact same config/manifest directory as unprivileged commands.
+pub fn effective_user_home() -> PathBuf {
+    if let Some((_, _, home)) = effective_user_passwd() {
+        return home;
+    }
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+}
+
+/// When running as `root` on behalf of a non-root user (`sudo` / `pkexec`), chown newly created
+/// files/dirs under the user's XDG config/cache tree back to that user so non-root `start` never
+/// hits `Permission denied` on `ca.key`, `ui.token`, or `config.yaml`.
+pub fn chown_to_effective_user(path: &Path) {
+    #[cfg(unix)]
+    {
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let Some((uid, gid, home)) = effective_user_passwd() else {
+            return;
+        };
+        if path.starts_with(&home) || path.starts_with("/tmp") {
+            if let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) {
+                unsafe {
+                    libc::chown(cpath.as_ptr(), uid, gid);
+                }
+            }
+        }
+    }
+}
+
+impl AppPaths {
+    pub fn resolve(cfg: &AppConfig) -> Self {
+        let home = effective_user_home();
+        let slug = &cfg.brand.slug;
+        let env_prefix = &cfg.brand.env_prefix;
+
+        let config_dir = cfg
+            .config_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var(format!("{env_prefix}_CONFIG_DIR"))
+                    .ok()
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| {
+                std::env::var("XDG_CONFIG_HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".config"))
+                    .join(slug)
+            });
+
+        let cache_dir = cfg
+            .cache_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var(format!("{env_prefix}_CACHE_DIR"))
+                    .ok()
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                std::env::var(format!("{env_prefix}_DATA_DIR"))
+                    .ok()
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| {
+                std::env::var("XDG_CACHE_HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".cache"))
+                    .join(slug)
+            });
+
+        let creds_dir = std::env::var(format!("{env_prefix}_CREDS_DIR"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_dir.join("creds"));
+        let policy_file = std::env::var(format!("{env_prefix}_POLICY_FILE"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_dir.join("egress.yaml"));
+        let rewrites_file = std::env::var(format!("{env_prefix}_REWRITES_FILE"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_dir.join("rewrites.yaml"));
+        let ca_dir = creds_dir.join("ca");
+        let logs_dir = cache_dir.join("logs");
+        let policy_backups_dir = cache_dir.join("backups");
+        let archive_flows_dir = cache_dir.join("archived-flows");
+        let captures_dir = cache_dir.join("captures");
+        let scratch_dir = cache_dir.join("scratch");
+        let dns_dir = cache_dir.join("dns");
+
+        Self {
+            config_file: config_dir.join("config.yaml"),
+            policy_file,
+            rewrites_file,
+            custom_rules_file: config_dir.join("dissector_rules.json"),
+            fingerprints_file: config_dir.join("fingerprints.json"),
+            dlp_catalog_file: config_dir.join("dlp_catalog.yaml"),
+            semantic_rules_file: config_dir.join("semantic_rules.yaml"),
+            protos_dir: config_dir.join("protos"),
+            templates_egress_dir: config_dir.join("templates").join("egress"),
+            dissectors_dir: config_dir.join("dissectors"),
+            manifest_file: config_dir.join("manifest.json"),
+            ca_cert: ca_dir.join("ca.crt"),
+            ca_key: ca_dir.join("ca.key"),
+            token_file: creds_dir.join("ui.token"),
+            daemon_log: logs_dir.join("daemon.log"),
+            violations_log: logs_dir.join("egress-violations.log"),
+            rewrite_hits_log: logs_dir.join("rewrite-hits.jsonl"),
+            pid_file: cache_dir.join("daemon.pid"),
+            creds_dir,
+            ca_dir,
+            logs_dir,
+            policy_backups_dir,
+            archive_flows_dir,
+            captures_dir,
+            scratch_dir,
+            dns_dir,
+            config_dir,
+            cache_dir,
+        }
+    }
+
+    pub fn ensure_dirs(&self) -> Result<()> {
+        for d in [
+            &self.config_dir,
+            &self.protos_dir,
+            &self.templates_egress_dir,
+            &self.dissectors_dir,
+            &self.creds_dir,
+            &self.ca_dir,
+            &self.cache_dir,
+            &self.logs_dir,
+            &self.policy_backups_dir,
+            &self.archive_flows_dir,
+            &self.captures_dir,
+            &self.scratch_dir,
+            &self.dns_dir,
+        ] {
+            fs::create_dir_all(d).with_context(|| format!("create dir {}", d.display()))?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.creds_dir, fs::Permissions::from_mode(0o700));
+            let _ = fs::set_permissions(&self.ca_dir, fs::Permissions::from_mode(0o700));
+            for d in [
+                &self.config_dir,
+                &self.protos_dir,
+                &self.templates_egress_dir,
+                &self.dissectors_dir,
+                &self.creds_dir,
+                &self.ca_dir,
+                &self.cache_dir,
+                &self.logs_dir,
+                &self.policy_backups_dir,
+                &self.archive_flows_dir,
+                &self.captures_dir,
+                &self.scratch_dir,
+                &self.dns_dir,
+            ] {
+                chown_to_effective_user(d);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn cache_stats(&self) -> CacheStats {
+        let specs = [
+            ("captures", &self.captures_dir),
+            ("logs", &self.logs_dir),
+            ("archived_flows", &self.archive_flows_dir),
+            ("backups", &self.policy_backups_dir),
+            ("scratch", &self.scratch_dir),
+            ("dns", &self.dns_dir),
+        ];
+        let mut buckets = Vec::new();
+        let mut total_files = 0usize;
+        let mut total_bytes = 0u64;
+        for (name, dir) in specs {
+            let (files, bytes) = dir_usage(dir);
+            total_files += files;
+            total_bytes += bytes;
+            buckets.push(CacheBucketStat {
+                name: name.to_string(),
+                path: dir.display().to_string(),
+                files,
+                bytes,
+            });
+        }
+        CacheStats {
+            cache_dir: self.cache_dir.display().to_string(),
+            total_files,
+            total_bytes,
+            buckets,
+        }
+    }
+
+    /// Cleans ephemeral cache artifacts (packets, logs, archived flows, scratch, backups)
+    /// without touching durable config or credentials.
+    pub fn clean_cache(&self, include_dns: bool) -> Result<u64> {
+        let before = self.cache_stats().total_bytes;
+        let mut targets: Vec<&PathBuf> = vec![
+            &self.captures_dir,
+            &self.logs_dir,
+            &self.archive_flows_dir,
+            &self.policy_backups_dir,
+            &self.scratch_dir,
+        ];
+        if include_dns {
+            targets.push(&self.dns_dir);
+        }
+        for d in targets {
+            if d.exists() {
+                let _ = fs::remove_dir_all(d);
+            }
+            fs::create_dir_all(d)?;
+        }
+        let after = self.cache_stats().total_bytes;
+        Ok(before.saturating_sub(after))
+    }
+}
+
+fn dir_usage(path: &Path) -> (usize, u64) {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    if let Ok(entries) = fs::read_dir(path) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let (f, b) = dir_usage(&p);
+                files += f;
+                bytes += b;
+            } else if let Ok(m) = e.metadata() {
+                files += 1;
+                bytes += m.len();
+            }
+        }
+    }
+    (files, bytes)
+}
+
+fn default_transparent_ports() -> Vec<u16> {
+    vec![80, 443]
+}
+
+fn default_socket_mark() -> u32 {
+    0x1337
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl AppConfig {
+    /// Proxy's own listening ports that must NEVER be redirected back into the
+    /// transparent listener (prevents self-redirect loops).
+    pub fn own_listen_ports(&self) -> Vec<u16> {
+        let mut ports = Vec::new();
+        for p in [
+            self.ui_port,
+            self.http_proxy_port,
+            self.socks5_port,
+            self.transparent_port,
+        ] {
+            if p > 0 && !ports.contains(&p) {
+                ports.push(p);
+            }
+        }
+        ports.sort_unstable();
+        ports
+    }
+
+    /// Deduplicated, sorted list of valid transparent target ports (fallback: [80, 443]),
+    /// excluding Glassgate's own transparent listener port to prevent redirect loops.
+    pub fn effective_transparent_ports(&self) -> Vec<u16> {
+        let mut ports: Vec<u16> = self
+            .transparent_ports
+            .iter()
+            .copied()
+            .filter(|&p| p > 0 && p != self.transparent_port)
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        if ports.is_empty() {
+            ports = vec![80, 443];
+        }
+        ports
+    }
+}
+
+/// Parse a comma/whitespace-separated port list (e.g. "80, 443, 8443, 9443").
+pub fn parse_port_list(raw: &str) -> Result<Vec<u16>> {
+    let mut out = Vec::new();
+    for tok in raw.split(|c: char| c == ',' || c.is_whitespace() || c == ';') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let port: u16 = t
+            .parse()
+            .with_context(|| format!("invalid TCP port '{t}' (must be 1..65535)"))?;
+        if port == 0 {
+            anyhow::bail!("TCP port 0 is invalid");
+        }
+        if !out.contains(&port) {
+            out.push(port);
+        }
+    }
+    if out.len() > 64 {
+        anyhow::bail!(
+            "too many custom ports (max 64); enable transparent_all_ports for catch-all mode"
+        );
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// Crash-proof config loader for emergency CLI commands (`rollback`, `stop`, `mode off/portal`).
+/// Never fails even if config.yaml is corrupted or unreadable.
+pub fn load_config_best_effort(
+    override_path: Option<&Path>,
+    config_dir_override: Option<&Path>,
+    cache_dir_override: Option<&Path>,
+) -> (AppConfig, AppPaths, Option<String>) {
+    match load_or_init_config(override_path, config_dir_override, cache_dir_override) {
+        Ok((cfg, paths)) => (cfg, paths, None),
+        Err(e) => {
+            let mut cfg = AppConfig::default();
+            if let Some(d) = config_dir_override {
+                cfg.config_dir = Some(d.display().to_string());
+            }
+            if let Some(d) = cache_dir_override {
+                cfg.cache_dir = Some(d.display().to_string());
+            }
+            let paths = AppPaths::resolve(&cfg);
+            (cfg, paths, Some(e.to_string()))
+        }
+    }
+}
+
+pub fn load_or_init_config(
+    override_path: Option<&Path>,
+    config_dir_override: Option<&Path>,
+    cache_dir_override: Option<&Path>,
+) -> Result<(AppConfig, AppPaths)> {
+    let mut cfg = AppConfig::default();
+    if let Some(d) = config_dir_override {
+        cfg.config_dir = Some(d.display().to_string());
+    }
+    if let Some(d) = cache_dir_override {
+        cfg.cache_dir = Some(d.display().to_string());
+    }
+    let initial_paths = AppPaths::resolve(&cfg);
+    let cfg_path = override_path.unwrap_or(&initial_paths.config_file);
+    if cfg_path.exists() {
+        let raw = fs::read_to_string(cfg_path)
+            .with_context(|| format!("read config {}", cfg_path.display()))?;
+        if !raw.trim().is_empty() {
+            cfg = serde_yaml::from_str(&raw)
+                .with_context(|| format!("parse config {}", cfg_path.display()))?;
+            if let Some(d) = config_dir_override {
+                cfg.config_dir = Some(d.display().to_string());
+            }
+            if let Some(d) = cache_dir_override {
+                cfg.cache_dir = Some(d.display().to_string());
+            }
+        }
+    }
+    let paths = AppPaths::resolve(&cfg);
+    paths.ensure_dirs()?;
+    if !paths.config_file.exists() {
+        save_config(&cfg, &paths.config_file)?;
+    }
+    Ok((cfg, paths))
+}
+
+pub fn save_config(cfg: &AppConfig, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let body = format!(
+        "# {} runtime configuration\n{}",
+        cfg.brand.app_name,
+        serde_yaml::to_string(cfg)?
+    );
+    atomic_write_text(path, &body, 0o644)
+}
+
+pub fn atomic_write_text(path: &Path, content: &str, mode: u32) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::write(&tmp, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+        chown_to_effective_user(&tmp);
+    }
+    fs::rename(&tmp, path)?;
+    chown_to_effective_user(path);
+    Ok(())
+}
