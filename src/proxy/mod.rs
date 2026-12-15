@@ -2448,13 +2448,14 @@ async fn process_http_exchange_inner(
     };
 
     // Enforce request Match & Sinkhole (200 OK synthetic drop) BEFORE sending anything upstream!
-    if let Some(sh) = rewrite_hits.iter().find(|h| h.action == "sinkhole").cloned() {
+    if let Some(sh) = rewrite_hits.iter().find(|h| h.direction == "request" && matches!(h.action.as_str(), "sinkhole" | "respond")).cloned() {
         let sink_rule_name = format!("match_sinkhole:{}", sh.rule_name);
         let sink_reason = format!(
-            "Request sinkholed (200 OK) by rule '{}' on request {} (matched: {})",
+            "Request answered locally by rule '{}' on request {} (matched: {})",
             sh.rule_name, sh.part, sh.before_snippet
         );
-        let (sink_resp, sink_body, sink_hdrs) = sinkhole_response(&host, &path, &sink_rule_name);
+        let (sink_resp, sink_body, sink_hdrs) = rule_local_response(&scoped_rules, &sh.rule_id, &host, &path, &flow_id, &sink_rule_name, &method);
+        let local_status = sink_resp.status().as_u16();
         let req_preview = preview_bytes(req_dissect_bytes, 65_536);
         let resp_preview = preview_bytes(&sink_body, 4096);
         let dlp = scan_dlp(&req_headers, &req_preview);
@@ -2493,7 +2494,7 @@ async fn process_http_exchange_inner(
             pid: proc_info.pid,
             uid: proc_info.uid,
             container: proc_info.container,
-            status_code: 200,
+            status_code: local_status,
             duration_ms: start.elapsed().as_millis() as u64,
             req_bytes: out_req_body.len(),
             resp_bytes: sink_body.len(),
@@ -2979,6 +2980,8 @@ async fn process_http_exchange_inner(
 
     // Check if any response Match & Block rule triggered on response headers or response body
     let resp_block_hit = rewrite_hits.iter().find(|h| h.action == "block").cloned();
+    let local_hit = rewrite_hits.iter().find(|h| h.direction == "response" && matches!(h.action.as_str(), "respond" | "sinkhole")).cloned();
+    let local_result = local_hit.as_ref().map(|h| rule_local_response(&scoped_rules, &h.rule_id, &host, &path, &flow_id, &format!("match_respond:{}", h.rule_name), &method));
 
     // Dissect & DLP scan — fail-open isolated so an observability bug NEVER drops an upstream response!
     let out_req_len = out_req_bytes.len();
@@ -2989,7 +2992,7 @@ async fn process_http_exchange_inner(
     if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let resp_preview = preview_bytes(resp_decoded_slice, 65_536);
         let dlp_alerts = scan_dlp(&req_headers, &req_preview_saved);
-        let dissection = {
+        let mut dissection = {
             let custom = ctx.custom_rules.read().unwrap_or_else(|e| e.into_inner());
             dissect_with_active_catalog(
                 &DissectionInput {
@@ -3006,8 +3009,15 @@ async fn process_http_exchange_inner(
             )
         };
 
+        if let (Some(result), Some(obj)) = (&local_result, dissection.as_object_mut()) {
+            obj.insert("upstream_status_code".into(), serde_json::json!(status_code));
+            obj.insert("delivered_response".into(), serde_json::json!({"status":result.0.status().as_u16(),"headers":result.2,"body":String::from_utf8_lossy(&result.1)}));
+        }
+
         let (verdict, final_rule_name, final_reason, final_status) =
-            if let Some(ref bh) = block_hit_for_log {
+            if let (Some(h), Some(result)) = (&local_hit, &local_result) {
+                ("SINKHOLED".to_string(), format!("match_respond:{}", h.rule_name), "Upstream response replaced locally; request already reached upstream".to_string(), result.0.status().as_u16())
+            } else if let Some(ref bh) = block_hit_for_log {
                 (
                     "BLOCKED".to_string(),
                     format!("match_block:{}", bh.rule_name),
@@ -3076,6 +3086,8 @@ async fn process_http_exchange_inner(
             panic_payload_message(&*payload)
         );
     }
+
+    if let Some((response, _, _)) = local_result { return response; }
 
     if let Some(bh) = resp_block_hit {
         let block_rule_name = format!("match_block:{}", bh.rule_name);
@@ -4702,6 +4714,19 @@ pub fn preview_bytes(data: &[u8], max_len: usize) -> String {
                 .collect()
         }
     }
+}
+
+fn rule_local_response(rules: &[RewriteRule], rule_id: &str, host: &str, path: &str, flow_id: &str, rule_name: &str, method: &str) -> (Response<ProxyBody>, Vec<u8>, Vec<(String, String)>) {
+    if let Some(local) = rules.iter().find(|r| r.id == rule_id).and_then(|r| r.local_response.as_ref()) {
+        let body = local.body.as_bytes().to_vec();
+        let mut headers = local.headers.clone();
+        headers.push(("x-glassgate-flow-id".into(), flow_id.into()));
+        let mut builder = Response::builder().status(local.status);
+        for (k,v) in &headers { builder = builder.header(k,v); }
+        let wire = if method == "HEAD" { Vec::new() } else { body.clone() };
+        return (builder.body(ProxyBody::from_bytes(wire)).expect("validated local response"), body, headers);
+    }
+    sinkhole_response(host, path, rule_name)
 }
 
 fn sinkhole_response(

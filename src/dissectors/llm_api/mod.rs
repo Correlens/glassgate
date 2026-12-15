@@ -645,10 +645,15 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
         )
     };
 
+    let path = inp.path.split('?').next().unwrap_or(inp.path).to_ascii_lowercase();
+    let inference = ["chat/completions", "responses", "messages", "generatecontent", "rawpredict", "conversation"].iter().any(|p| path.contains(p))
+        || req_json.as_ref().is_some_and(|j| j.get("messages").is_some() || j.get("contents").is_some() || j.get("input").is_some()) || sse.is_some();
+    let operation = if inference { "inference" } else if path.contains("quota") { "quota" } else if path.contains("models") { "models" } else { "metadata" };
     json!({
+        "operation": operation,
         "dissector": "llm_api",
         "protocol": if sse.is_some() { "LLM API (SSE)" } else { "LLM API" },
-        "category": "ai_inference",
+        "category": if inference { "ai_inference" } else { "ai_metadata" },
         "confidence": 0.95,
         "summary": summary,
         "fields": fields,

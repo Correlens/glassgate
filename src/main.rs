@@ -3386,6 +3386,7 @@ async fn handle_rewrites_cli(
                 path,
                 ai_generated: false,
                 ai_batch_id: String::new(),
+                local_response: None,
                 ai_topic: String::new(),
                 created_at: crate::time_util::now_rfc3339(),
             };

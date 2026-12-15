@@ -1182,6 +1182,24 @@ impl FlowCollector {
         }
     }
 
+    /// Change the purpose of this captured flow only; never creates host-wide rules.
+    pub fn classify_flow(&self, id: &str, category: &str) -> anyhow::Result<FlowRecord> {
+        if !matches!(category, "ai_inference" | "ai_metadata" | "telemetry" | "auth" | "rpc" | "http" | "realtime" | "vcs") {
+            anyhow::bail!("Unknown traffic category");
+        }
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let flow = inner.flows.iter_mut().find(|f| f.id == id).ok_or_else(|| anyhow::anyhow!("Captured flow not in memory"))?;
+        let dis = flow.dissection.get_or_insert_with(|| serde_json::json!({"dissector":"generic"}));
+        let obj = dis.as_object_mut().ok_or_else(|| anyhow::anyhow!("Invalid dissection"))?;
+        obj.insert("category".into(), serde_json::json!(category));
+        obj.insert("classification_source".into(), serde_json::json!("user"));
+        let snapshot = flow.clone();
+        let max = inner.max_archived;
+        drop(inner);
+        self.archive_flow(&snapshot, max)?;
+        Ok(snapshot)
+    }
+
     pub fn pin_flow(&self, id: &str, pinned: bool) -> Option<FlowRecord> {
         let mut found = None;
         let max_arch;
@@ -1737,6 +1755,7 @@ pub fn flow_to_summary_json(f: &FlowRecord) -> Value {
         "dissector": dissector_id,
         "dissector_summary": dissector_summary,
         "dissector_category": dissector_category,
+        "dissector_operation": f.dissection.as_ref().and_then(|d| d.get("operation")),
         "pinned": f.pinned,
         "passthrough": f.passthrough,
     })

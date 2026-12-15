@@ -332,6 +332,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/flows/{id}", get(api_flow_detail))
         .route("/api/flows/{id}/deep-dissect", post(api_flow_deep_dissect))
         .route("/api/flows/{id}/pin", post(api_flow_pin))
+        .route("/api/flows/{id}/classification", post(api_flow_classification))
         .route("/api/flows/replay", post(api_flow_replay))
         .route("/api/flows/{id}/download/{dir}", get(api_flow_download))
         .route("/api/endpoints", get(api_endpoints))
@@ -2018,10 +2019,10 @@ async fn api_ai_rewrite_suggest(
     let part_ctx = payload.part.clone().unwrap_or_else(|| "body".to_string());
 
     let sys_prompt = format!(
-        "You are an expert L7 proxy Match & Replace rule generator for Glassgate.\n\
+        "You are an expert L7 proxy Match & Act rule generator for Glassgate.\n\
 {PROMPT_INJECTION_GUARD_SYSTEM}\n\
 Return ONLY a valid JSON object with these exact keys: \
-{{\"name\": string, \"description\": string, \"direction\": \"request\"|\"response\"|\"both\", \
+{{\"name\": string, \"description\": string, \"action\": \"replace\"|\"block\"|\"sinkhole\"|\"respond\", \"local_response\": null or {{\"status\": integer, \"headers\": [[string,string]], \"body\": string}}, \"direction\": \"request\"|\"response\"|\"both\", \
 \"part\": \"body\"|\"headers\"|\"url_path\"|\"any\", \"match_type\": \"plain\"|\"regex\"|\"hex\"|\"base64\", \
 \"pattern\": string, \"replacement\": string, \"case_sensitive\": boolean, \"max_replacements\": integer, \
 \"process\": string, \"host\": string, \"path\": string}}. \
@@ -2704,7 +2705,7 @@ async fn api_flow_detail(
     if let Some(mut flow) = state.collector.get_flow(&id, mask) {
         // Recompute dissection with the current dissector catalog/schema so archived or
         // pre-upgrade flows render with the latest named protocol fields.
-        if !mask {
+        if !mask && flow.dissection.as_ref().and_then(|d| d.get("classification_source")).and_then(|v| v.as_str()) != Some("user") && flow.dissection.as_ref().and_then(|d| d.get("delivered_response")).is_none() {
             let req_body = flow
                 .req_body_b64
                 .as_deref()
@@ -2767,6 +2768,17 @@ async fn api_flow_detail(
 #[derive(Deserialize)]
 struct PinBody {
     pinned: bool,
+}
+
+#[derive(Deserialize)]
+struct FlowClassification { category: String }
+
+async fn api_flow_classification(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(id): AxumPath<String>, Json(body): Json<FlowClassification>) -> Response {
+    if !check_auth(&state, &headers, None) { return unauthorized(); }
+    match state.collector.classify_flow(&id, &body.category) {
+        Ok(_) => Json(json!({"ok":true,"category":body.category})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error":e.to_string()}))).into_response(),
+    }
 }
 
 async fn api_flow_pin(

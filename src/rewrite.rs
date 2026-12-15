@@ -165,6 +165,36 @@ fn default_rule_action() -> String {
     "replace".to_string()
 }
 
+/// Explicit HTTP response returned locally; never interpreted as executable content.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalResponse {
+    pub status: u16,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub body: String,
+}
+
+impl LocalResponse {
+    pub fn validate(&self) -> Result<()> {
+        if !(200..=599).contains(&self.status) || self.status == 101 {
+            anyhow::bail!("Local response status must be 200..599 (no protocol upgrades)");
+        }
+        if self.body.len() > 1024 * 1024 { anyhow::bail!("Local response body exceeds 1 MiB"); }
+        if matches!(self.status, 204 | 205 | 304) && !self.body.is_empty() {
+            anyhow::bail!("This status cannot carry a response body");
+        }
+        for (name, value) in &self.headers {
+            let name = http::HeaderName::from_bytes(name.as_bytes())?;
+            http::HeaderValue::from_str(value)?;
+            if matches!(name.as_str(), "content-length" | "transfer-encoding" | "connection" | "upgrade" | "keep-alive" | "trailer" | "content-encoding") {
+                anyhow::bail!("Local response framing/encoding header '{}' is managed by Glassgate", name);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RewriteRule {
@@ -182,6 +212,8 @@ pub struct RewriteRule {
     pub match_type: String,
     pub pattern: String,
     pub replacement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_response: Option<LocalResponse>,
     pub case_sensitive: bool,
     pub max_replacements: usize,
     pub process: String,
@@ -199,11 +231,11 @@ pub struct RewriteRule {
 
 impl RewriteRule {
     pub fn is_block(&self) -> bool {
-        self.action.eq_ignore_ascii_case("block") || self.action.eq_ignore_ascii_case("sinkhole")
+        self.action.eq_ignore_ascii_case("block") || self.is_sinkhole()
     }
 
     pub fn is_sinkhole(&self) -> bool {
-        self.action.eq_ignore_ascii_case("sinkhole")
+        self.action.eq_ignore_ascii_case("sinkhole") || self.action.eq_ignore_ascii_case("respond")
     }
 }
 
@@ -221,6 +253,7 @@ impl Default for RewriteRule {
             match_type: "plain".to_string(),
             pattern: String::new(),
             replacement: String::new(),
+            local_response: None,
             case_sensitive: true,
             max_replacements: 0,
             process: String::new(),
@@ -289,6 +322,7 @@ pub struct DryRunResult {
     pub samples: Vec<DryRunSample>,
     pub before_snippet: String,
     pub after_snippet: String,
+    pub local_response: Option<LocalResponse>,
 }
 
 pub fn parse_hex_bytes(s: &str) -> Result<Vec<u8>> {
@@ -459,8 +493,13 @@ pub fn normalize_rule(mut r: RewriteRule) -> Result<RewriteRule> {
     if r.action.is_empty() {
         r.action = "replace".to_string();
     }
-    if !matches!(r.action.as_str(), "replace" | "block" | "sinkhole") {
-        anyhow::bail!("action must be 'replace', 'block', or 'sinkhole'");
+    if !matches!(r.action.as_str(), "replace" | "block" | "sinkhole" | "respond") {
+        anyhow::bail!("action must be replace, block, sinkhole, or respond");
+    }
+    if r.action == "respond" && r.local_response.is_none() { anyhow::bail!("Respond locally requires local_response"); }
+    if let Some(ref response) = r.local_response {
+        response.validate()?;
+        if !r.is_sinkhole() { anyhow::bail!("local_response only applies to respond/sinkhole rules"); }
     }
     r.direction = r.direction.trim().to_ascii_lowercase();
     if !matches!(r.direction.as_str(), "request" | "response" | "both") {
@@ -655,12 +694,19 @@ pub fn apply_rule_to_bytes(data: &[u8], rule: &RewriteRule) -> Result<RuleApplyO
     };
 
     if is_block && count > 0 {
-        // Preserve original bytes for forensic inspection in Glassgate while marking [BLOCKED]
+        // Preserve original bytes for forensic inspection while marking the configured action label.
+        let marker = if let Some(ref lr) = rule.local_response {
+            format!("[LOCAL HTTP {}]", lr.status)
+        } else if rule.is_sinkhole() {
+            "[SINKHOLE HTTP 200]".to_string()
+        } else {
+            "[BLOCKED]".to_string()
+        };
         out = data.to_vec();
         for s in &mut samples {
-            s.after = "[BLOCKED]".to_string();
+            s.after = marker.clone();
         }
-        a_snip = "[BLOCKED]".to_string();
+        a_snip = marker;
     }
     Ok((out, count, samples, b_snip, a_snip))
 }
@@ -930,7 +976,11 @@ pub fn make_hit(
         part: part.to_string(),
         match_type: rule.match_type.clone(),
         pattern: rule.pattern.clone(),
-        replacement: if rule.is_block() {
+        replacement: if let Some(ref lr) = rule.local_response {
+            format!("[LOCAL HTTP {}]", lr.status)
+        } else if rule.is_sinkhole() {
+            "[SINKHOLE HTTP 200]".to_string()
+        } else if rule.is_block() {
             "[BLOCKED]".to_string()
         } else {
             rule.replacement.clone()
@@ -952,7 +1002,11 @@ pub fn dry_run_test(rule: RewriteRule, sample: &str, input_format: &str) -> Resu
         _ => sample.as_bytes().to_vec(),
     };
     let (new_b, count, samples, before_snippet, after_snippet) = apply_rule_to_bytes(&raw, &norm)?;
-    let output = if norm.is_block() && count > 0 {
+    let output = if norm.is_sinkhole() && count > 0 {
+        if let Some(ref response) = norm.local_response {
+            format!("[LOCAL RESPONSE HTTP {} by rule '{}']\n{}", response.status, norm.name, response.body)
+        } else { format!("[TELEMETRY SINKHOLE HTTP 200 by rule '{}']", norm.name) }
+    } else if norm.is_block() && count > 0 {
         format!(
             "[BLOCKED by rule '{}' — matched {} occurrence(s): {}]",
             norm.name, count, before_snippet
@@ -962,7 +1016,9 @@ pub fn dry_run_test(rule: RewriteRule, sample: &str, input_format: &str) -> Resu
     } else {
         String::from_utf8_lossy(&new_b).into_owned()
     };
+    let local_response = if count > 0 { norm.local_response.clone() } else { None };
     Ok(DryRunResult {
+        local_response,
         matched: count > 0,
         action: norm.action.clone(),
         count,
@@ -976,4 +1032,22 @@ pub fn dry_run_test(rule: RewriteRule, sample: &str, input_format: &str) -> Resu
         before_snippet,
         after_snippet,
     })
+}
+
+#[cfg(test)]
+mod local_response_tests {
+    use super::*;
+    #[test]
+    fn custom_response_validation_and_preview() {
+        let mut rule = RewriteRule {name:"Local".into(),action:"respond".into(),pattern:"secret".into(),local_response:Some(LocalResponse {status:418,headers:vec![("content-type".into(),"application/json".into())],body:"{\"ok\":false}".into()}),..Default::default()};
+        let result=dry_run_test(rule.clone(),"secret","text").unwrap();
+        assert!(result.output.contains("LOCAL RESPONSE HTTP 418"));
+        assert!(!result.output.contains("BLOCKED"));
+        assert_eq!(result.local_response.unwrap().status,418);
+        rule.local_response.as_mut().unwrap().headers.push(("content-length".into(),"100".into()));
+        assert!(normalize_rule(rule.clone()).is_err());
+        rule.local_response.as_mut().unwrap().headers=vec![("x-test".into(),"bad\r\nheader".into())];
+        assert!(normalize_rule(rule).is_err());
+        assert!(normalize_rule(RewriteRule {name:"Missing".into(),action:"respond".into(),pattern:"x".into(),..Default::default()}).is_err());
+    }
 }

@@ -1391,6 +1391,7 @@ pub async fn execute_tool(
                 path: opt_str(args, "path").unwrap_or_default(),
                 ai_generated: true,
                 ai_batch_id: "ai-chat".into(),
+                local_response: None,
                 ai_topic: if is_block_tool {
                     "AI Find & Block Rule".into()
                 } else {

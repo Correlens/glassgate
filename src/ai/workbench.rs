@@ -277,6 +277,7 @@ fn rule_from_json_value(
         ai_generated: true,
         ai_batch_id: batch_id.to_string(),
         ai_topic: topic.to_string(),
+        local_response: obj.get("local_response").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().map_err(|e| anyhow!("Invalid local response: {e}"))?,
         created_at: now_rfc3339(),
     };
 
@@ -399,6 +400,7 @@ pub fn synthesize_topic_rules_fallback(
             ai_generated: true,
             ai_batch_id: batch_id.to_string(),
             ai_topic: topic.to_string(),
+            local_response: None,
             created_at: now.clone(),
         })?);
         rules.push(normalize_rule(RewriteRule {
@@ -421,6 +423,7 @@ pub fn synthesize_topic_rules_fallback(
             ai_generated: true,
             ai_batch_id: batch_id.to_string(),
             ai_topic: topic.to_string(),
+            local_response: None,
             created_at: now.clone(),
         })?);
     }
@@ -446,6 +449,7 @@ pub fn synthesize_topic_rules_fallback(
             ai_generated: true,
             ai_batch_id: batch_id.to_string(),
             ai_topic: topic.to_string(),
+            local_response: None,
             created_at: now.clone(),
         })?);
     }
@@ -471,6 +475,7 @@ pub fn synthesize_topic_rules_fallback(
             ai_generated: true,
             ai_batch_id: batch_id.to_string(),
             ai_topic: topic.to_string(),
+            local_response: None,
             created_at: now.clone(),
         })?);
     }
@@ -497,6 +502,7 @@ pub fn synthesize_topic_rules_fallback(
             ai_generated: true,
             ai_batch_id: batch_id.to_string(),
             ai_topic: topic.to_string(),
+            local_response: None,
             created_at: now,
         })?);
     }
@@ -1370,6 +1376,7 @@ pub fn synthesize_local_flow_analysis(
             ai_generated: true,
             ai_batch_id: batch_id.to_string(),
             ai_topic: format!("Flow {} inspection", masked.id),
+            local_response: None,
             created_at: now_rfc3339(),
         }) {
             suggested_rewrites.push(r);
