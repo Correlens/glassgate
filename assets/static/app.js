@@ -33,13 +33,13 @@
       key: '5',
     },
     rewrites: {
-      title: 'Match & Replace',
+      title: 'Match & Act',
       sub: 'In-flight protocol-aware header, path & payload rewriting with live hits',
       key: '6',
     },
     dissectors: {
       title: 'Dissectors',
-      sub: 'Built-in Rust Tier-1 dissectors, Wireshark Tier-2 playground & custom rules',
+      sub: 'Built-in protocol decoders, optional plugins, Wireshark playground & custom rules',
       key: '7',
     },
     control: {
@@ -426,8 +426,8 @@
       const isVert = container.classList.contains('split-v');
       const storageKey = `es_split_${containerId}`;
       const saved = parseFloat(localStorage.getItem(storageKey) || '');
-      if (!isNaN(saved) && saved >= 15 && saved <= 85) {
-        first.style.flex = `0 0 ${saved}%`;
+      if (Number.isFinite(saved)) {
+        first.style.flex = `0 0 ${Math.max(30, Math.min(70, saved))}%`;
       }
 
       bar.addEventListener('dblclick', () => {
@@ -443,7 +443,7 @@
           const ratio = isVert
             ? ((e.clientY - rect.top) / rect.height) * 100
             : ((e.clientX - rect.left) / rect.width) * 100;
-          const clamped = Math.max(18, Math.min(82, ratio));
+          const clamped = Math.max(30, Math.min(70, ratio));
           first.style.flex = `0 0 ${clamped.toFixed(1)}%`;
           localStorage.setItem(storageKey, clamped.toFixed(1));
         };
@@ -465,7 +465,9 @@
     if (!handle || !drawer) return;
     const storageKey = 'es_ai_drawer_w';
     const clampWidth = (px) => {
-      const maxPx = Math.max(360, Math.floor(window.innerWidth * 0.82));
+      const frame = document.querySelector(".workspace-frame");
+      const available = frame ? frame.getBoundingClientRect().width : window.innerWidth;
+      const maxPx = Math.max(300, Math.min(640, Math.floor(available * 0.4)));
       return Math.max(300, Math.min(maxPx, Math.round(px)));
     };
     const saved = parseInt(localStorage.getItem(storageKey) || '', 10);
@@ -1943,7 +1945,9 @@
       }
       tr.appendChild(tdVerd);
 
-      tr.appendChild(el('td', '', f.dissector || f.proto));
+      const protocolCell = el('td', '', f.dissector || f.proto);
+      protocolCell.appendChild(el('span','cell-sub',[categoryLabel(f.dissector_category),f.dissector_operation].filter(Boolean).join(' · ')));
+      tr.appendChild(protocolCell);
       tr.appendChild(el('td', 'num', `${fmtBytes(f.req_bytes)} / ${fmtBytes(f.resp_bytes)}`));
       tbody.appendChild(tr);
     }
@@ -1972,6 +1976,10 @@
     }
   }
 
+  function categoryLabel(id) {
+    return ({ai_inference:'AI inference',ai_metadata:'AI metadata',telemetry:'Telemetry',auth:'Authentication',rpc:'RPC',http:'HTTP / Other',realtime:'Realtime',vcs:'Version control'})[id] || id || 'Unclassified';
+  }
+
   function renderInspector() {
     const f = state.selectedFlow;
     if (!f) return;
@@ -1979,6 +1987,13 @@
     $('inspector-content').classList.remove('hidden');
     $('insp-method').textContent = f.method;
     $('insp-url').textContent = `${f.scheme}://${f.host}${f.path}`;
+    const categoryControl = $('insp-category');
+    if (categoryControl) { categoryControl.value = f.dissection?.category || 'http'; categoryControl.onchange = async () => {
+      try { await api('/api/flows/'+encodeURIComponent(f.id)+'/classification',{method:'POST',body:{category:categoryControl.value}});
+        f.dissection = f.dissection || {dissector:'generic'}; f.dissection.category=categoryControl.value; f.dissection.classification_source='user';
+        toast('Category saved for this captured flow'); refreshFlows();
+      } catch(e) { categoryControl.value=f.dissection?.category || 'http'; toast(e.message); }
+    }; }
     $('btn-insp-pin').textContent = f.pinned ? 'Unpin' : 'Pin';
     renderFlowAiWorkbench(f);
     renderAiDrawerContext();
@@ -2020,7 +2035,7 @@
     } else if (state.activeSubtab === 'dissected') {
       const topRow = el('div', 'btn-row wrap mb-8');
       if (f.dissection) {
-        topRow.appendChild(el('span', 'badge badge-primary', `Tier 1: ${f.dissection.dissector || 'generic'}`));
+        topRow.appendChild(el('span', 'badge badge-primary', `Decoder: ${f.dissection.dissector || 'generic'}`));
         if (f.dissection.summary) topRow.appendChild(el('span', 'muted', f.dissection.summary));
       } else {
         topRow.appendChild(el('span', 'muted', 'No Tier 1 L7 dissection available for this flow.'));
@@ -2071,6 +2086,10 @@
         body.appendChild(renderJsonTree(f.dissection.decoded_request, q, 0));
       }
     } else if (state.activeSubtab === 'response') {
+      if(f.dissection?.delivered_response){
+        body.appendChild(el('div','status-banner warn',`Captured upstream response (HTTP ${f.dissection.upstream_status_code}). Client received a local response (HTTP ${f.dissection.delivered_response.status}).`));
+        const delivered=document.createElement('details');delivered.appendChild(el('summary','','Response delivered to client'));delivered.appendChild(renderJsonTree(f.dissection.delivered_response,q,0));body.appendChild(delivered);
+      }
       body.appendChild(renderHeadersTable(f.resp_headers, q));
       body.appendChild(renderLinedCodeBlock(f.resp_body_preview, q, {
         title: 'Response Body',
@@ -2086,7 +2105,7 @@
     } else if (state.activeSubtab === 'rewrites') {
       const rws = f.rewrites || [];
       if (!rws.length) {
-        body.appendChild(el('p', 'muted', 'No Match & Replace rules modified this flow.'));
+        body.appendChild(el('p', 'muted', 'No Match & Act rules modified this flow.'));
       } else {
         rws.forEach((h) => {
           const box = el('div', 'dissector-item mt-8');
@@ -2509,7 +2528,7 @@
     mb.appendChild(summaryBox);
 
     if (Array.isArray(rulesPreview) && rulesPreview.length) {
-      mb.appendChild(el('div', 'helper-label mt-8 mb-8', `Planned Match & Replace Rules (${rulesPreview.length}):`));
+      mb.appendChild(el('div', 'helper-label mt-8 mb-8', `Planned Match & Act Rules (${rulesPreview.length}):`));
       const tbl = el('table', 'data-table');
       const thead = el('thead');
       const htr = el('tr');
@@ -2952,9 +2971,9 @@
     openUniversalConfirmModal({
       title: `${enableFlag ? 'Activate' : 'Deactivate'} AI Rule Batch (${batchId})`,
       actionType: enableFlag ? 'ACTIVATE_AI_RULE_BATCH' : 'STAGE_AI_RULE_BATCH',
-      targetModule: 'Match & Replace',
+      targetModule: 'Match & Act',
       targetFile: rewritesFile,
-      summaryText: `${enableFlag ? 'Enable' : 'Stage (disable)'} ${batchRules.length} Match & Replace rule(s) from AI batch '${batchId}' ("${topic}").`,
+      summaryText: `${enableFlag ? 'Enable' : 'Stage (disable)'} ${batchRules.length} Match & Act rule(s) from AI batch '${batchId}' ("${topic}").`,
       safetyNote: enableFlag
         ? 'Once activated, these rules will rewrite matching live HTTP/HTTPS traffic in-flight.'
         : 'Staged rules remain saved in rewrites.yaml but do not modify live traffic until re-enabled.',
@@ -2970,7 +2989,7 @@
           await refreshRewrites();
           recordPostActionAudit({
             whatWasDone: `${enableFlag ? 'Activated' : 'Staged'} ${res.updated_count} rule(s) in AI batch '${batchId}'`,
-            targetModule: 'Match & Replace',
+            targetModule: 'Match & Act',
             targetFile: res.target_file || rewritesFile,
             deepLinks: [
               { label: `Highlight Batch ${batchId}`, hash: `#tab=rewrites&batch=${batchId}` },
@@ -3018,9 +3037,9 @@
         chk.checked = !nextState; // wait for confirmation modal before mutating
         const rewritesFile = (state.meta && state.meta.paths && state.meta.paths.rewrites_file) || 'rewrites.yaml';
         openUniversalConfirmModal({
-          title: `${nextState ? 'Activate' : 'Deactivate'} Match & Replace Rule`,
+          title: `${nextState ? 'Activate' : 'Deactivate'} Match & Act Rule`,
           actionType: nextState ? 'ENABLE_REWRITE_RULE' : 'DISABLE_REWRITE_RULE',
-          targetModule: 'Match & Replace',
+          targetModule: 'Match & Act',
           targetFile: rewritesFile,
           summaryText: `${nextState ? 'Activate' : 'Deactivate'} rule '${r.name}' (${r.direction}/${r.part}).`,
           rulesPreview: [Object.assign({}, r, { enabled: nextState })],
@@ -3031,8 +3050,8 @@
               state.focusedRuleId = r.id;
               await refreshRewrites();
               recordPostActionAudit({
-                whatWasDone: `${nextState ? 'Activated' : 'Disabled'} Match & Replace rule '${r.name}'`,
-                targetModule: 'Match & Replace',
+                whatWasDone: `${nextState ? 'Activated' : 'Disabled'} Match & Act rule '${r.name}'`,
+                targetModule: 'Match & Act',
                 targetFile: rewritesFile,
                 deepLinks: [
                   { label: `Jump to Rule '${r.name}'`, hash: `#tab=rewrites&rule=${r.id}` },
@@ -3051,10 +3070,10 @@
 
       const actLow = (r.action || 'replace').toLowerCase();
       const isBlock = actLow === 'block';
-      const isSinkhole = actLow === 'sinkhole';
+      const isSinkhole = actLow === 'sinkhole' || actLow === 'respond';
       const tdName = el('td');
       tdName.appendChild(el('strong', '', r.name));
-      const actBadge = el('span', isBlock ? 'badge badge-danger' : (isSinkhole ? 'badge badge-purple' : 'badge badge-primary'), isBlock ? 'BLOCK' : (isSinkhole ? 'SINKHOLE' : 'REPLACE'));
+      const actBadge = el('span', isBlock ? 'badge badge-danger' : (isSinkhole ? 'badge badge-purple' : 'badge badge-primary'), r.action === 'respond' ? 'RESPOND LOCALLY' : (isBlock ? 'BLOCK' : (isSinkhole ? 'SINKHOLE' : 'REPLACE')));
       actBadge.style.marginLeft = '6px';
       tdName.appendChild(actBadge);
       if (r.is_template) {
@@ -3080,7 +3099,7 @@
       tr.appendChild(el('td', '', r.part));
       tr.appendChild(el('td', '', r.match_type));
       tr.appendChild(el('td', 'cell-host', `${r.process || '*'} / ${r.host || '*'} / ${r.path || '*'}`));
-      tr.appendChild(el('td', 'cell-host', isBlock ? `${r.pattern} -> [BLOCKED]` : (isSinkhole ? `${r.pattern} -> [SINKHOLED 200 OK]` : `${r.pattern} -> ${r.replacement}`)));
+      tr.appendChild(el('td', 'cell-host', isBlock ? `${r.pattern} -> [BLOCKED]` : (isSinkhole ? `${r.pattern} -> [LOCAL ${r.local_response?.status || 200}]` : `${r.pattern} -> ${r.replacement}`)));
 
       const tdAct = el('td');
       const btns = el('div', 'btn-row');
@@ -3092,9 +3111,9 @@
       bDel.onclick = () => {
         const rewritesFile = (state.meta && state.meta.paths && state.meta.paths.rewrites_file) || 'rewrites.yaml';
         openUniversalConfirmModal({
-          title: `Delete Match & Replace Rule: ${r.name}`,
+          title: `Delete Match & Act Rule: ${r.name}`,
           actionType: 'DELETE_REWRITE_RULE',
-          targetModule: 'Match & Replace',
+          targetModule: 'Match & Act',
           targetFile: rewritesFile,
           summaryText: `Permanently delete rule '${r.name}' (${r.id}) from rewrites.yaml.`,
           rulesPreview: [r],
@@ -3104,10 +3123,10 @@
               await api(`/api/rewrites/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
               await refreshRewrites();
               recordPostActionAudit({
-                whatWasDone: `Deleted Match & Replace rule '${r.name}'`,
-                targetModule: 'Match & Replace',
+                whatWasDone: `Deleted Match & Act rule '${r.name}'`,
+                targetModule: 'Match & Act',
                 targetFile: rewritesFile,
-                deepLinks: [{ label: 'Open Match & Replace', hash: '#tab=rewrites' }],
+                deepLinks: [{ label: 'Open Match & Act', hash: '#tab=rewrites' }],
                 showModalSummary: false,
               });
               closeModal();
@@ -3136,12 +3155,12 @@
     hits.forEach((h) => {
       const actLow = (h.action || 'replace').toLowerCase();
       const isBlock = actLow === 'block';
-      const isSinkhole = actLow === 'sinkhole';
+      const isSinkhole = actLow === 'sinkhole' || actLow === 'respond';
       const tr = el('tr');
       tr.appendChild(el('td', 'num', fmtTime(h.timestamp)));
       const tdRule = el('td');
       tdRule.appendChild(document.createTextNode(h.rule_name || ''));
-      const actB = el('span', isBlock ? 'badge badge-danger' : (isSinkhole ? 'badge badge-purple' : 'badge badge-primary'), isBlock ? 'BLOCKED' : (isSinkhole ? 'SINKHOLED' : 'REWRITTEN'));
+      const actB = el('span', isBlock ? 'badge badge-danger' : (isSinkhole ? 'badge badge-purple' : 'badge badge-primary'), actLow === 'respond' ? 'LOCAL RESPONSE' : (isBlock ? 'BLOCKED' : (isSinkhole ? 'SINKHOLE' : 'MODIFIED')));
       actB.style.marginLeft = '6px';
       tdRule.appendChild(actB);
       tr.appendChild(tdRule);
@@ -4180,7 +4199,8 @@
     const actionLbl = mkSelect('Action', 'action', [
       ['replace', 'Replace'],
       ['block', 'Block (HTTP 403)'],
-      ['sinkhole', 'Sinkhole (Synthetic 200 OK)'],
+      ['sinkhole', 'Telemetry sinkhole (200 OK)'],
+      ['respond', 'Respond locally (custom HTTP response)'],
     ]);
     const dirLbl = mkSelect('Direction', 'direction', [
       ['request', 'Request'],
@@ -4253,21 +4273,43 @@
     const repLbl = mkInput('Replacement', 'replacement', 'text', 'Replacement value (supports $1 for regex)');
     form.appendChild(repLbl);
 
+    const localBox = el('div', 'helper-box');
+    const response = draft.local_response || {status: 200, headers: [['content-type','application/json']], body: '{"ok":true}'};
+    draft.local_response = draft.local_response || null;
+    const statusLabel = el('label', '', 'Local HTTP status');
+    const statusInput = document.createElement('input'); statusInput.type = 'number'; statusInput.value = response.status;
+    statusLabel.appendChild(statusInput);
+    const headersLabel = el('label', '', 'Local response headers');
+    const headersInput = document.createElement('textarea'); headersInput.rows = 3;
+    headersInput.value = response.headers.map(([k,v]) => k+': '+v).join('\n'); headersLabel.appendChild(headersInput);
+    const bodyLabel = el('label', '', 'Local response body');
+    const bodyInput = document.createElement('textarea'); bodyInput.rows = 6; bodyInput.value = response.body; bodyLabel.appendChild(bodyInput);
+    const syncLocal = () => { if (draft.action !== 'respond') { draft.local_response = null; return; }
+      draft.local_response = {status: Number(statusInput.value), headers: headersInput.value.split('\n').filter(s=>s.trim()).map(s=>{const i=s.indexOf(':'); return i < 1 ? [s.trim(),''] : [s.slice(0,i).trim(),s.slice(i+1).trim()];}), body:bodyInput.value}; };
+    [statusInput,headersInput,bodyInput].forEach(e=>e.oninput=syncLocal);
+    const sourceLabel = el('label', '', 'Use captured content (no replay)');
+    const sourceSelect = document.createElement('select');
+    [['','Select source...'],['request','Captured request'],['response','Captured response'],['telemetry','Telemetry 200 OK preset']].forEach(([v,t])=>{const o=el('option','',t);o.value=v;sourceSelect.appendChild(o);});
+    sourceSelect.onchange=()=>{const side=sourceSelect.value;const f=state.selectedFlow;
+      if(side==='telemetry'){statusInput.value=200;headersInput.value='content-type: application/json';bodyInput.value='{"ok":true}';}
+      else if(f && side){statusInput.value=side==='response' ? (f.status_code || 200) : 200;
+        headersInput.value=(side==='response'?f.resp_headers:f.req_headers).filter(([k])=>!['content-length','transfer-encoding','connection','content-encoding','upgrade','keep-alive','trailer'].includes(k.toLowerCase())).map(([k,v])=>k+': '+v).join('\n');
+        bodyInput.value=side==='response'?f.resp_body_preview:f.req_body_preview;}
+      syncLocal();};
+    sourceLabel.appendChild(sourceSelect);localBox.append(sourceLabel,statusLabel,headersLabel,bodyLabel,el('p','muted','Request match: no upstream request. Response match: upstream already received the request. Captured previews may be truncated; decoded content is not automatically re-encoded.'));
+    form.appendChild(localBox);
+
     const updateActionUi = () => {
       const act = (draft.action || 'replace').toLowerCase();
-      const hideRep = act === 'block' || act === 'sinkhole';
+      const hideRep = act !== 'replace';
+      localBox.classList.toggle('hidden', act !== 'respond');
       repLbl.classList.toggle('hidden', hideRep);
       maxRepLbl.classList.toggle('hidden', hideRep);
     };
     updateActionUi();
     fieldCtrls.action.onchange = () => {
       draft.action = fieldCtrls.action.value;
-      if ((draft.action === 'block' || draft.action === 'sinkhole') && draft.part === 'body' && !draft.id) {
-        draft.part = 'any';
-        draft.direction = draft.action === 'sinkhole' ? 'request' : 'both';
-        if (fieldCtrls.direction) fieldCtrls.direction.value = draft.direction;
-        syncCheckboxesFromPart('any');
-      }
+      syncLocal();
       updateActionUi();
     };
 
@@ -4277,12 +4319,21 @@
     form.appendChild(mkInput('Path Scope (optional)', 'path', 'text', 'e.g. /v1/chat/* (blank = all)'));
 
     const dryBox = el('div', 'helper-box mt-8');
-    dryBox.appendChild(el('div', 'helper-label', 'Live Dry-Run Tester'));
+    dryBox.appendChild(el('div', 'helper-label', 'Preview action'));
     const sampleTa = document.createElement('textarea');
     sampleTa.rows = 3;
     sampleTa.style.width = '100%';
     sampleTa.placeholder = 'Paste sample URI (e.g. https://user:token@example.com/?k=1), headers, or body...';
     if (aiCtx && aiCtx.sample) sampleTa.value = aiCtx.sample;
+    if (aiCtx && aiCtx.flowId && state.selectedFlow) {
+      const captured = state.selectedFlow;
+      const sampleSource = document.createElement('select');
+      [['request','Captured request body'],['response','Captured response body'],['decoded_request','Decoded request (preview only)'],['decoded_response','Decoded response (preview only)']].forEach(([v,t])=>{const o=el('option','',t);o.value=v;sampleSource.appendChild(o);});
+      sampleSource.value = draft.direction === 'response' ? 'response' : 'request';
+      sampleSource.onchange=()=>{const side=sampleSource.value;if(side.startsWith('decoded_')) { sampleTa.value=JSON.stringify(captured.dissection?.[side] ?? null,null,2); }
+        else {sampleTa.value=(side==='response'?captured.resp_body_preview:captured.req_body_preview)||'';draft.direction=side;fieldCtrls.direction.value=side;}};
+      const lbl=el('label','','Test sample source');lbl.appendChild(sampleSource);dryBox.appendChild(lbl);
+    }
     const dryOut = el('pre', 'code-block hidden');
     const dryBtn = el('button', 'btn btn-xs mt-8', 'Test Pattern');
     dryBtn.onclick = async () => withButtonLoading(dryBtn, 'Testing...', async () => {
@@ -4292,6 +4343,7 @@
           body: { rule: draft, sample: sampleTa.value, input_format: 'text' },
         });
         dryOut.textContent = `Matches: ${res.count} (action=${(res.action || draft.action).toUpperCase()}, delta ${res.bytes_delta} B)\nResult:\n${res.output}`;
+        if(res.local_response) dryOut.textContent += "\nLocal response:\n"+JSON.stringify(res.local_response,null,2);
         dryOut.classList.remove('hidden');
       } catch (e) {
         dryOut.textContent = `Error: ${e.message}`;
@@ -4332,6 +4384,8 @@
               if (fieldCtrls[k]) fieldCtrls[k].value = String(r[k]);
             }
           });
+          if(r.local_response){ draft.local_response=r.local_response;statusInput.value=r.local_response.status;headersInput.value=(r.local_response.headers||[]).map(([k,v])=>k+": "+v).join("\n");bodyInput.value=r.local_response.body||""; }
+          syncLocal();
           syncCheckboxesFromPart(draft.part);
           updateActionUi();
           if (typeof r.case_sensitive === 'boolean') draft.case_sensitive = r.case_sensitive;
@@ -4365,6 +4419,7 @@
         toast('Rule Name is required');
         return;
       }
+      syncLocal();
       if (!draft.pattern) {
         toast('Find Pattern cannot be empty');
         return;
@@ -4373,12 +4428,12 @@
       const isBlock = actLow === 'block';
       const isSinkhole = actLow === 'sinkhole';
       const rewritesFile = (state.meta && state.meta.paths && state.meta.paths.rewrites_file) || 'rewrites.yaml';
-      const synthDiff = lastSuggestedDiff || `--- a/rewrites.yaml\n+++ b/rewrites.yaml\n@@ -1,1 +1,7 @@\n+  - name: "${draft.name}"\n+    action: "${draft.action}"\n+    direction: "${draft.direction}"\n+    part: "${draft.part}"\n+    match_type: "${draft.match_type}"\n+    pattern: ${JSON.stringify(draft.pattern)}\n+    replacement: ${JSON.stringify((isBlock || isSinkhole) ? '' : draft.replacement)}`;
-      const actLabel = isBlock ? 'Block' : (isSinkhole ? 'Sinkhole (200 OK)' : 'Replace');
+      const synthDiff = (draft.action === "respond" ? JSON.stringify(draft, null, 2) : lastSuggestedDiff) || `--- a/rewrites.yaml\n+++ b/rewrites.yaml\n@@ -1,1 +1,7 @@\n+  - name: "${draft.name}"\n+    action: "${draft.action}"\n+    direction: "${draft.direction}"\n+    part: "${draft.part}"\n+    match_type: "${draft.match_type}"\n+    pattern: ${JSON.stringify(draft.pattern)}\n+    replacement: ${JSON.stringify((isBlock || isSinkhole) ? '' : draft.replacement)}`;
+      const actLabel = draft.action === 'respond' ? 'Respond locally' : (isBlock ? 'Block' : (isSinkhole ? 'Telemetry sinkhole (200 OK)' : 'Replace'));
       openUniversalConfirmModal({
         title: `Confirm ${actLabel} Rule: ${draft.name}`,
         actionType: draft.id ? 'UPDATE_REWRITE_RULE' : (isBlock ? 'CREATE_BLOCK_RULE' : (isSinkhole ? 'CREATE_SINKHOLE_RULE' : 'CREATE_REWRITE_RULE')),
-        targetModule: 'Match & Replace',
+        targetModule: 'Match & Act',
         targetFile: rewritesFile,
         summaryText: `${draft.id ? 'Update' : 'Create'} ${actLabel} rule '${draft.name}' (${draft.direction}/${draft.part}, ${draft.match_type}).`,
         diffText: synthDiff,
@@ -4397,8 +4452,8 @@
               deepLinks.push({ label: `Return to Flow ${aiCtx.flowId}`, hash: `#tab=live&flow=${aiCtx.flowId}` });
             }
             recordPostActionAudit({
-              whatWasDone: `${draft.id ? 'Updated' : 'Created'} ${isBlock ? 'Find & Block' : 'Match & Replace'} rule '${savedRule.name}' (${savedRule.id})`,
-              targetModule: 'Match & Replace',
+              whatWasDone: `${draft.id ? 'Updated' : 'Created'} ${isBlock ? 'Find & Block' : 'Match & Act'} rule '${savedRule.name}' (${savedRule.id})`,
+              targetModule: 'Match & Act',
               targetFile: rewritesFile,
               deepLinks,
               showModalSummary: true,
@@ -4418,7 +4473,7 @@
     mb.textContent = '';
 
     const intro = el('div', 'confirm-summary-box');
-    intro.appendChild(el('strong', '', 'Topic-Driven Match & Replace Rule Generator (Secrets Redacted)'));
+    intro.appendChild(el('strong', '', 'Topic-Driven Match & Act Rule Generator (Secrets Redacted)'));
     intro.appendChild(el('div', 'muted', 'Describe a security, privacy, or protocol-rewriting goal. Glassgate validates the AI response against the strict RewriteRule JSON schema and stages all generated rules in an INACTIVE state (grouped & highlighted together) so you can inspect and explicitly activate them.'));
     mb.appendChild(intro);
 
@@ -4555,9 +4610,9 @@
       openUniversalConfirmModal({
         title: `Confirm Staging AI Rule Batch (${generatedBatch.batch_id})`,
         actionType: 'STAGE_AI_REWRITE_BATCH',
-        targetModule: 'Match & Replace',
+        targetModule: 'Match & Act',
         targetFile: generatedBatch.target_file || 'rewrites.yaml',
-        summaryText: `Insert ${generatedBatch.rules.length} AI-generated rule(s) for topic "${generatedBatch.topic}" into Match & Replace.`,
+        summaryText: `Insert ${generatedBatch.rules.length} AI-generated rule(s) for topic "${generatedBatch.topic}" into Match & Act.`,
         safetyNote: 'SAFE ACTIVATION: All rules in this batch will be inserted in STAGED (inactive) state and visually highlighted together so you can inspect and activate individual rules.',
         diffText: generatedBatch.diff,
         rulesPreview: generatedBatch.rules,
@@ -4575,8 +4630,8 @@
             state.focusedBatchId = committed.batch_id;
             await refreshRewrites();
             recordPostActionAudit({
-              whatWasDone: `Staged ${committed.added_count} AI Match & Replace rule(s) in batch '${committed.batch_id}' (inactive by default)`,
-              targetModule: 'Match & Replace',
+              whatWasDone: `Staged ${committed.added_count} AI Match & Act rule(s) in batch '${committed.batch_id}' (inactive by default)`,
+              targetModule: 'Match & Act',
               targetFile: committed.target_file,
               deepLinks: [
                 { label: `View Highlighted Batch (${committed.batch_id})`, hash: committed.deep_link || `#tab=rewrites&batch=${committed.batch_id}` },
@@ -4923,7 +4978,7 @@ Result: ${t.result_preview || ''}`);
         if (act.layer === 'rewrites') {
           if (act.rule_id) state.focusedRuleId = act.rule_id;
           refreshRewrites();
-          toast('AI created a staged Match & Replace rule (disabled until you activate it)');
+          toast('AI created a staged Match & Act rule (disabled until you activate it)');
         }
         if (act.layer === 'fingerprints') { refreshFingerprints(); toast('Fingerprint rule created'); }
         if (act.layer === 'dissectors') { refreshDissectors(); toast('Dissector rule created'); }
@@ -5057,7 +5112,7 @@ Result: ${t.result_preview || ''}`);
       ['explain', 'What is this traffic?'],
       ['decode', 'Help me decode this payload'],
       ['security', 'Is this suspicious or leaking sensitive data?'],
-      ['suggest_rules', 'Create Match & Replace rules to describe, redact, or block this pattern'],
+      ['suggest_rules', 'Create Match & Act rules to describe, redact, or block this pattern'],
     ];
     const resultSlot = el('div');
     let customTa;
@@ -5153,10 +5208,10 @@ Result: ${t.result_preview || ''}`);
         openUniversalConfirmModal({
           title: `Confirm Staging Rules from Flow ${flow.id}`,
           actionType: 'STAGE_FLOW_AI_REWRITES',
-          targetModule: 'Match & Replace',
+          targetModule: 'Match & Act',
           targetFile: res.target_file || 'rewrites.yaml',
-          summaryText: `Stage ${a.suggested_rewrites.length} AI-suggested Match & Replace rule(s) scoped to '${flow.process}' / '${flow.host}'.`,
-          safetyNote: 'Rules are created in STAGED (inactive) state and highlighted in Match & Replace until you explicitly activate them.',
+          summaryText: `Stage ${a.suggested_rewrites.length} AI-suggested Match & Act rule(s) scoped to '${flow.process}' / '${flow.host}'.`,
+          safetyNote: 'Rules are created in STAGED (inactive) state and highlighted in Match & Act until you explicitly activate them.',
           diffText: res.rewrites_diff,
           rulesPreview: a.suggested_rewrites,
           confirmLabel: `Confirm & Stage ${a.suggested_rewrites.length} Rule(s)`,
@@ -5173,8 +5228,8 @@ Result: ${t.result_preview || ''}`);
               state.focusedBatchId = committed.batch_id;
               await refreshRewrites();
               recordPostActionAudit({
-                whatWasDone: `Staged ${committed.added_count} Match & Replace rule(s) from Flow ${flow.id}`,
-                targetModule: 'Match & Replace',
+                whatWasDone: `Staged ${committed.added_count} Match & Act rule(s) from Flow ${flow.id}`,
+                targetModule: 'Match & Act',
                 targetFile: committed.target_file,
                 deepLinks: [
                   { label: `Jump to Highlighted Rules (${committed.batch_id})`, hash: `#tab=rewrites&batch=${committed.batch_id}` },
@@ -5416,6 +5471,8 @@ Result: ${t.result_preview || ''}`);
         $('pcap-rec-dir-hint').textContent = `Folder: ${res.recordings_dir}`;
       }
       updatePcapRecUI(res.recording);
+      $('btn-pcap-load').disabled = !res.sharkd_available;
+      $('btn-pcap-load').title = res.sharkd_available ? 'Load capture frames' : 'Requires Wireshark sharkd; recording does not';
       const sel = $('pcap-file-select');
       const prev = selectName || sel.value;
       sel.textContent = '';
@@ -5432,8 +5489,8 @@ Result: ${t.result_preview || ''}`);
       }
       const st = $('pcap-status');
       if (!res.sharkd_available) {
-        st.textContent = 'Wireshark sharkd binary not detected on host (/usr/bin/sharkd). Recordings still save standard .pcap files you can open in Wireshark.';
-        st.className = 'status-banner err';
+        st.textContent = 'Detailed capture inspection is unavailable: install Wireshark’s sharkd helper. Recording still works; open saved files in Wireshark.';
+        st.className = 'status-banner warn';
       } else if (!(res.files || []).length) {
         st.textContent = `sharkd ready. Click "Start Recording" above to record live sessions into ${res.recordings_dir || res.captures_dir}, or drop .pcap files there.`;
         st.className = 'status-banner';
@@ -5444,6 +5501,7 @@ Result: ${t.result_preview || ''}`);
   }
 
   async function loadPcapFrames() {
+    if ($('btn-pcap-load').disabled) return;
     const file = $('pcap-file-select').value;
     if (!file) { toast('Select a capture file first'); return; }
     const filter = $('pcap-filter').value.trim();
@@ -5974,7 +6032,7 @@ Result: ${t.result_preview || ''}`);
       $('btn-rewrite-template-add').onclick = () => {
         const id = $('rewrite-template-select') && $('rewrite-template-select').value;
         const tpl = (state.rewriteTemplates || []).find((t) => t.id === id);
-        if (!tpl) { toast('Select a Match & Replace template first'); return; }
+        if (!tpl) { toast('Select a Match & Act template first'); return; }
         const copy = Object.assign({}, tpl, { id: '', enabled: false, is_template: false });
         openRewriteModal(copy, true);
         $('rewrite-template-select').value = '';
@@ -6090,7 +6148,7 @@ Result: ${t.result_preview || ''}`);
           description: '',
           enabled: true,
           is_template: false,
-          direction: 'request',
+          direction: state.activeSubtab === 'response' ? 'response' : 'request',
           part: 'body',
           match_type: 'plain',
           pattern: '',
@@ -6100,7 +6158,7 @@ Result: ${t.result_preview || ''}`);
           process: f.process || '',
           host: f.host || '',
           path: f.path || '',
-        }, false, { flowId: f.id, sample: f.req_body_preview || f.resp_body_preview || '' });
+        }, false, { flowId: f.id, sample: (state.activeSubtab === 'response' ? f.resp_body_preview : f.req_body_preview) || '' });
       };
     }
     if ($('btn-ai-dec-refresh')) $('btn-ai-dec-refresh').onclick = refreshAiDecisions;
@@ -6321,7 +6379,7 @@ Result: ${t.result_preview || ''}`);
         const rel = res.recording && res.recording.rel_path;
         await refreshPcapFiles(rel);
         toast(`Recording saved: ${res.recording.file || 'done'} (${res.recording.packet_count || 0} pkts)`);
-        if (rel && res.recording.packet_count > 0) {
+        if (rel && res.recording.packet_count > 0 && !$('btn-pcap-load').disabled) {
           loadPcapFrames();
         }
       } catch (e) { toast(e.message); }

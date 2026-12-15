@@ -78,14 +78,14 @@
             <span>Endpoints</span>
           </span>
         </button>
-        <button type="button" class="nav-item tab-btn" data-tab="decisions" role="tab" aria-selected="false" data-sb-tip-title="AI Decisions (Shortcut: 3)" data-sb-tip-body="Async semantic decision rules (convient.decision v1) and calibrated suspicion triage queue.">
+        <button type="button" class="nav-item tab-btn" data-tab="decisions" role="tab" aria-selected="false" data-sb-tip-title="AI Decisions (Shortcut: 3)" data-sb-tip-body="Background AI reviews of captured traffic, configurable questions, and review results.">
           <span class="nav-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
             <span>AI Decisions</span>
           </span>
           <span id="tab-ai-count-badge" class="nav-badge hidden">0</span>
         </button>
-        <button type="button" class="nav-item tab-btn" data-tab="pcap" role="tab" aria-selected="false" data-sb-tip-title="PCAP Captures (Shortcut: 4)" data-sb-tip-body="Wireshark-compatible session recorder and sharkd Tier-2 protocol tree inspector.">
+        <button type="button" class="nav-item tab-btn" data-tab="pcap" role="tab" aria-selected="false" data-sb-tip-title="PCAP Captures (Shortcut: 4)" data-sb-tip-body="Wireshark-compatible session recorder and optional detailed protocol inspector (sharkd).">
           <span class="nav-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
             <span>PCAP Captures</span>
@@ -101,14 +101,14 @@
           </span>
           <span id="sb-blocked-badge" class="nav-badge warn hidden">0</span>
         </button>
-        <button type="button" class="nav-item tab-btn" data-tab="rewrites" role="tab" aria-selected="false" data-sb-tip-title="Match &amp; Replace (Shortcut: 6)" data-sb-tip-body="In-flight protocol-aware header, URI, and payload rewriting, blocking, and 200 OK sinkholing.">
+        <button type="button" class="nav-item tab-btn" data-tab="rewrites" role="tab" aria-selected="false" data-sb-tip-title="Match &amp; Act (Shortcut: 6)" data-sb-tip-body="Modify requests or responses, block matches, or return a custom local response.">
           <span class="nav-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
-            <span>Match &amp; Replace</span>
+            <span>Match &amp; Act</span>
           </span>
           <span id="sb-rewritten-badge" class="nav-badge hidden">0</span>
         </button>
-        <button type="button" class="nav-item tab-btn" data-tab="dissectors" role="tab" aria-selected="false" data-sb-tip-title="Dissectors (Shortcut: 7)" data-sb-tip-body="Built-in Rust Tier-1 dissectors (MCP, gRPC, Protobuf, MQTT, WebSockets), Wireshark Tier-2 playground &amp; custom rules.">
+        <button type="button" class="nav-item tab-btn" data-tab="dissectors" role="tab" aria-selected="false" data-sb-tip-title="Dissectors (Shortcut: 7)" data-sb-tip-body="Built-in protocol decoders, optional loadable plugins, Wireshark playground, and custom rules.">
           <span class="nav-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
             <span>Dissectors</span>
@@ -236,8 +236,8 @@
                 <div class="kpi-label"><span>Blocked</span><span class="mono">POLICY</span></div>
                 <div class="kpi-val" id="kpi-blocked">0</div>
               </button>
-              <button type="button" class="kpi-card kpi-clickable kpi-purple" data-kpi-filter="REWRITTEN" data-tip-title="Rewritten Flows" data-tip-inline="Flows modified in-flight by an active Match &amp; Replace rule. Click to filter rewritten flows.">
-                <div class="kpi-label"><span>Rewritten</span><span class="mono">MUTATED</span></div>
+              <button type="button" class="kpi-card kpi-clickable kpi-purple" data-kpi-filter="REWRITTEN" data-tip-title="Rewritten Flows" data-tip-inline="Flows modified in-flight by an active Match &amp; Act rule. Click to filter rewritten flows.">
+                <div class="kpi-label"><span>Rewritten</span><span class="mono">MODIFIED</span></div>
                 <div class="kpi-val" id="kpi-rewritten">0</div>
               </button>
               <button type="button" class="kpi-card kpi-clickable kpi-warn" data-kpi-filter="DLP_ALERT" data-tip-title="DLP Alerts" data-tip-inline="Flows whose headers or payloads matched built-in secret patterns (API keys, Bearer tokens, AWS/GitHub keys). Click to filter DLP alerts.">
@@ -256,7 +256,7 @@
                 <textarea id="live-ai-query-input" class="input-grow ai-query-textarea" rows="1" placeholder="Ask AI to filter, highlight, analyze patterns, explain selected flow, replay, or draft rules... (Enter to ask, Shift+Enter for newline)"></textarea>
                 <div class="toolbar-actions">
                   <button type="button" id="btn-live-ai-query" class="btn btn-sm btn-primary">Ask AI</button>
-                  <button type="button" id="btn-global-ai" class="btn btn-sm" data-tip-title="Topic &rarr; Rewrite Rules" data-tip-inline="Describe a high-level privacy or security topic to generate staged Match &amp; Replace rules with confirmation diff.">Topic &rarr; Rules</button>
+                  <button type="button" id="btn-global-ai" class="btn btn-sm" data-tip-title="Topic &rarr; Rewrite Rules" data-tip-inline="Describe a high-level privacy or security topic to generate staged Match &amp; Act rules with confirmation diff.">Topic &rarr; Rules</button>
                   <button type="button" id="btn-live-open-analyst" class="btn btn-sm btn-ai-accent">Chat Drawer</button>
                   <button type="button" id="btn-live-ai-query-clear" class="btn btn-sm btn-ghost hidden">Clear Filter</button>
                 </div>
@@ -284,7 +284,7 @@
                   <span>Rewritten</span>
                 </label>
                 <button type="button" id="btn-flow-highlighted-only" class="btn btn-sm hidden" title="Toggle showing only AI-highlighted flows">Highlighted <span id="flow-hl-count" class="badge badge-warn">0</span></button>
-                <button type="button" id="btn-flow-clear-highlights" class="btn btn-sm btn-ghost hidden" title="Clear all AI row highlights">Clear HL</button>
+                <button type="button" id="btn-flow-clear-highlights" class="btn btn-sm btn-ghost hidden" title="Clear all AI row highlights">Clear highlights</button>
                 <button type="button" id="btn-flow-pause" class="btn btn-sm">Pause</button>
                 <button type="button" id="btn-flow-refresh" class="btn btn-sm">Refresh</button>
                 <button type="button" id="btn-flow-clear" class="btn btn-sm btn-danger-ghost">Clear</button>
@@ -327,6 +327,15 @@
                       <span id="insp-method" class="badge badge-primary">GET</span>
                       <span id="insp-url" class="insp-url"></span>
                     </div>
+                    <div class="inspector-category-row">
+                      <label for="insp-category">Traffic category</label>
+                      <select id="insp-category" title="Classify this captured flow only. Does not create a host-wide rule.">
+                        <option value="ai_inference">AI inference</option><option value="ai_metadata">AI metadata</option>
+                        <option value="telemetry">Telemetry</option><option value="auth">Authentication</option>
+                        <option value="rpc">RPC</option><option value="http">HTTP / Other</option>
+                        <option value="realtime">Realtime</option><option value="vcs">Version control</option>
+                      </select>
+                    </div>
                     <div class="inspector-actions">
                       <button type="button" id="btn-insp-ai-workbench" class="btn btn-xs btn-ai-accent" data-tip-title="Per-Packet / Flow AI Assistant" data-tip-inline="Ask contextual AI questions about this flow using redacted metadata, Tier 1/Tier 2 dissection, and payload.">
                         <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
@@ -334,7 +343,7 @@
                       </button>
                       <button type="button" id="btn-insp-curl" class="btn btn-xs">Copy cURL</button>
                       <button type="button" id="btn-insp-ai-analyze" class="btn btn-xs btn-primary" data-tip-title="Queue for AI Decision" data-tip-inline="Sends a redacted snapshot of this flow to the non-blocking AI Decision queue.">Queue AI Decision</button>
-                      <button type="button" id="btn-insp-ai-rewrite" class="btn btn-xs" data-tip-title="Suggest Rewrite Rule with AI" data-tip-inline="Opens the Match &amp; Replace studio with this flow's redacted payload pre-loaded.">AI Suggest Rule</button>
+                      <button type="button" id="btn-insp-ai-rewrite" class="btn btn-xs" data-tip-title="Suggest Rewrite Rule with AI" data-tip-inline="Opens the Match &amp; Act studio with this flow's redacted payload pre-loaded.">AI Suggest Rule</button>
                       <button type="button" id="btn-insp-allow" class="btn btn-xs btn-ok">Allow Domain</button>
                       <button type="button" id="btn-insp-block" class="btn btn-xs btn-danger-ghost">Block Domain</button>
                       <button type="button" id="btn-insp-block-path" class="btn btn-xs btn-danger-ghost">Block Path</button>
@@ -436,7 +445,7 @@
                 <div class="card-head">
                   <div class="title-with-tip">
                     <h2 class="card-title">AI Decision Queue</h2>
-                    <button type="button" class="tip-btn" data-tip-title="How AI Decisions Work" data-tip="Results from background Semantic Decision Rules and manual 'Queue AI Decision' evaluations appear here asynchronously with calibrated suspicion probability, rule attribution, auto-enforcement status, and one-click Quick Actions.">?</button>
+                    <button type="button" class="tip-btn" data-tip-title="How AI Decisions Work" data-tip="Results from background Semantic Decision Rules and manual 'Queue AI Decision' reviews appear here asynchronously with a review score, rule attribution, action status, and one-click Quick Actions.">?</button>
                   </div>
                   <div class="row-actions">
                     <button type="button" id="btn-ai-dec-refresh" class="btn btn-sm">Refresh</button>
@@ -497,7 +506,7 @@
                 <div class="toolbar-actions">
                   <button type="button" id="btn-pcap-ai-query" class="btn btn-sm btn-primary">Ask AI</button>
                   <button type="button" id="btn-pcap-open-analyst" class="btn btn-sm btn-ai-accent">Chat Drawer</button>
-                  <button type="button" id="btn-pcap-clear-highlights" class="btn btn-sm btn-ghost hidden">Clear HL</button>
+                  <button type="button" id="btn-pcap-clear-highlights" class="btn btn-sm btn-ghost hidden">Clear highlights</button>
                   <button type="button" id="btn-pcap-ai-query-clear" class="btn btn-sm btn-ghost hidden">Clear Filter</button>
                 </div>
               </div>
@@ -712,7 +721,7 @@
                   <code id="rewrites-file-path" class="file-path-val">rewrites.yaml</code>
                   <button type="button" class="btn btn-xs btn-ghost copy-path-btn" data-copy-target="rewrites-file-path">Copy</button>
                 </div>
-                <button type="button" class="tip-btn" data-tip-title="Match &amp; Replace / Block" data-tip="Match patterns in URI, headers, or body and either replace them or block the request/response (HTTP 403).">?</button>
+                <button type="button" class="tip-btn" data-tip-title="Match &amp; Act / Block" data-tip="Match patterns in URI, headers, or body and either replace them or block the request/response (HTTP 403).">?</button>
                 <div class="spacer"></div>
                 <button type="button" id="btn-rewrite-ai-topic" class="btn btn-sm btn-ai-accent">
                   <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
@@ -720,7 +729,6 @@
                 </button>
                 <select id="rewrite-template-select" class="select-sm toolbar-select-max"><option value="">+ From Template...</option></select>
                 <button type="button" id="btn-rewrite-template-add" class="btn btn-sm">Use Template</button>
-                <button type="button" id="btn-rewrite-new-block" class="btn btn-sm btn-danger-ghost" title="Create a Find &amp; Block rule">+ Block Rule</button>
                 <button type="button" id="btn-rewrite-new" class="btn btn-sm btn-primary">+ New Rule</button>
                 <button type="button" id="btn-rewrite-refresh" class="btn btn-sm">Refresh</button>
               </div>
@@ -746,11 +754,11 @@
                 </table>
               </div>
 
-              <div class="splitter splitter-v" data-splitter="rewrites-split" title="Drag up or down to resize Live Rewrite Hits (double-click to reset)"></div>
+              <div class="splitter splitter-v" data-splitter="rewrites-split" title="Drag up or down to resize Live Rule Hits (double-click to reset)"></div>
 
               <div class="split-second card panel-card flex-col">
                 <div class="card-head">
-                  <h2 class="card-title">Live Rewrite Hits</h2>
+                  <h2 class="card-title">Live Rule Hits</h2>
                   <button type="button" id="btn-hits-clear" class="btn btn-xs btn-danger-ghost">Clear Hits</button>
                 </div>
                 <div class="table-wrap table-scroll-fill">
