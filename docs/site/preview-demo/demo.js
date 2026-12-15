@@ -22,10 +22,21 @@
     };
   }
 
+  function validatedState(input) {
+    var clean = defaultState();
+    if (!input || typeof input !== "object") return clean;
+    if (typeof input.running === "boolean") clean.running = input.running;
+    if (["proxy", "transparent", "portal", "off"].indexOf(input.mode) !== -1) clean.mode = input.mode;
+    ["blockRules", "fixturesApplied", "flows", "logs"].forEach(function (key) {
+      if (Array.isArray(input[key])) clean[key] = input[key].slice(0, 500);
+    });
+    return clean;
+  }
+
   function loadState() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return Object.assign(defaultState(), JSON.parse(raw));
+      if (raw) return validatedState(JSON.parse(raw));
     } catch (e) { /* ignore */ }
     return defaultState();
   }
@@ -51,7 +62,7 @@
       document.documentElement.setAttribute("data-theme", ev.data.theme);
     }
     if (ev.data.type === "demo-state" && ev.data.state) {
-      state = Object.assign(defaultState(), ev.data.state);
+      state = validatedState(ev.data.state);
       render();
     }
   });

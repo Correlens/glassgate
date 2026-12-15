@@ -262,12 +262,8 @@
       parent.appendChild(document.createTextNode(str));
       return;
     }
-    let re;
-    try {
-      re = new RegExp(q, 'gi');
-    } catch {
-      re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    }
+    // Highlight literal query text; never execute user-supplied regex on captured bodies.
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
     let last = 0;
     let m;
     let safety = 0;
