@@ -2,8 +2,8 @@
 
 This directory holds curated, community-contributable egress policy templates for AI coding CLIs, IDE agent harnesses, LLM gateways, and telemetry/observability endpoints.
 
-Each `.yaml` file is embedded into the `glassgate` binary at build time and can be layered on top of a user's `egress.yaml` via:
-- CLI: `ggate templates list` / `ggate templates apply <id>` (also `ggate fixtures ...`)
+Each `.yaml` file in `templates/egress/` is embedded as a vendor-neutral core template (`ai-coding-clis`, `ide-crash-analytics`, `all-learned-telemetry`), while vendor-specific templates live as optional loadable plugins in [`plugins/templates/egress/`](../../plugins/README.md) (`ggate templates import <id>`). Templates can be layered onto `egress.yaml` via:
+- CLI: `ggate templates list` / `ggate templates import <id>` / `ggate templates apply <id>` (also `ggate fixtures ...`)
 - Web Inspector: **Policy & Guard -> Telemetry & Egress Templates**
 - MCP / AI tools: `list_telemetry_fixtures`, `apply_telemetry_fixture`, `manage_egress_templates`
 

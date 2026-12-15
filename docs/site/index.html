@@ -123,7 +123,7 @@
               <div class="term-prompt-bar">
                 <label class="sr-only" for="term-cmd">Command</label>
                 <span class="term-ps1" aria-hidden="true">$</span>
-                <input id="term-cmd" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type ggate mode transparent, ggate templates apply qoder-ide-telemetry, ggate dissectors list, or help">
+                <input id="term-cmd" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type ggate mode transparent, ggate templates apply all-learned-telemetry, ggate dissectors list, or help">
                 <button type="button" class="term-send" id="term-run" aria-label="Run">↵</button>
               </div>
             </div>
@@ -131,7 +131,7 @@
           <div class="term-tray" role="toolbar" aria-label="Sample commands">
             <button type="button" class="scenario-chip is-panel" data-cmd="ggate panel">ggate panel</button>
             <button type="button" class="scenario-chip" data-cmd="ggate mode transparent">ggate mode transparent</button>
-            <button type="button" class="scenario-chip" data-cmd="ggate templates apply qoder-ide-telemetry">ggate templates apply</button>
+            <button type="button" class="scenario-chip" data-cmd="ggate templates apply all-learned-telemetry">ggate templates apply</button>
             <button type="button" class="scenario-chip" data-cmd="ggate dissectors list">ggate dissectors list</button>
             <button type="button" class="scenario-chip" data-cmd="ggate rewrites add --block">ggate rewrites add --block</button>
             <button type="button" class="scenario-chip" data-cmd="ggate token mcp">ggate token mcp</button>
@@ -160,7 +160,7 @@
             <span class="cap-label">AI-era egress templates</span>
             <h3>Layer community or custom templates onto egress.yaml</h3>
             <p>Drop YAML templates into <code>templates/egress/</code> or <code>~/.config/glassgate/templates/egress/</code> and add, edit, apply, or unapply them from CLI, Web UI, or MCP. Explicit sinkholes return local synthetic <code>200 OK</code> responses so agent CLIs and IDEs stop tight retry loops.</p>
-            <p class="cap-detail">ggate templates list · ggate templates apply qoder-ide-telemetry</p>
+            <p class="cap-detail">ggate templates list · ggate templates apply all-learned-telemetry</p>
           </article>
 
           <article class="cap-card">

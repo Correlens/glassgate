@@ -212,23 +212,23 @@
       saveState();
       appendRow("good", "Added Find & Block rule '" + ruleName + "' -> HTTP 403 on URI/body match (live-reloaded).");
     } else if (norm.indexOf("ggate fixtures apply") === 0 || norm.indexOf("ggate templates apply") === 0) {
-      if (state.fixturesApplied.indexOf("qoder-ide-telemetry") === -1) state.fixturesApplied.push("qoder-ide-telemetry");
+      if (state.fixturesApplied.indexOf("all-learned-telemetry") === -1) state.fixturesApplied.push("all-learned-telemetry");
       state.flows.unshift({
         id: "f-" + (105 + state.flows.length),
-        proc: "qoder-ide",
-        host: "center.qoder.sh",
+        proc: "agent-cli",
+        host: "ab.chatgpt.com",
         method: "POST",
-        path: "/algo/api/v1/tracking",
+        path: "/otlp/v1/metrics",
         verdict: "SINKHOLED",
-        proto: "Qoder Cosy"
+        proto: "OTLP"
       });
-      pushLog("[ggate] Applied AI-era template 'qoder-ide-telemetry' (deduplicated)");
+      pushLog("[ggate] Applied AI-era template 'all-learned-telemetry' (deduplicated)");
       saveState();
-      appendRow("good", "Merged template 'qoder-ide-telemetry' into egress.yaml (0 duplicates) and live-reloaded.");
+      appendRow("good", "Merged template 'all-learned-telemetry' into egress.yaml (0 duplicates) and live-reloaded.");
     } else if (norm === "ggate dissectors list") {
-      appendRow("note", "Dissectors (11 active): clearcut [ON], otlp_telemetry [ON], connect_rpc [ON], qoder_cosy [ON], llm_api [ON], google_checkin [ON], google_rpc [ON], ws_frames [ON], oauth_jwt [ON], form_git [ON], generic [ON]");
+      appendRow("note", "Dissectors (10 core active + optional plugins in plugins/dissectors/): clearcut [ON], otlp_telemetry [ON], connect_rpc [ON], llm_api [ON], google_checkin [ON], google_rpc [ON], ws_frames [ON], oauth_jwt [ON], form_git [ON], generic [ON]");
     } else if (norm === "ggate templates list") {
-      appendRow("note", "Templates (templates/egress/): ai-coding-clis | qoder-ide-telemetry | ide-crash-analytics | all-learned-telemetry");
+      appendRow("note", "Templates (templates/egress/): ai-coding-clis | ide-crash-analytics | all-learned-telemetry (+ loadable plugins in plugins/templates/egress/)");
     } else if (norm === "ggate token mcp") {
       appendRow("note", '{"mcpServers":{"glassgate":{"type":"http","url":"http://127.0.0.1:8090/mcp","headers":{"Authorization":"Bearer <from-ggate-token-show---raw>"}}}}');
     } else if (norm === "ggate doctor") {
@@ -237,13 +237,15 @@
       appendRow("good", "[PASS] mcp_isolation: host firewall, CA, systemd, and token rotation CLI-only");
       appendRow("good", "[PASS] dlp_catalog: 12 built-in + custom detectors compiled (0 rejected)");
     } else if (norm === "help") {
-      appendRow("note", "Commands: ggate panel | ggate mode transparent|proxy|off | ggate templates list|apply qoder-ide-telemetry | ggate dissectors list | ggate rewrites add --block | ggate token mcp | ggate doctor | clear");
+      appendRow("note", "Commands: ggate panel | ggate mode transparent|proxy|off | ggate templates list|apply all-learned-telemetry | ggate dissectors list | ggate rewrites add --block | ggate token mcp | ggate doctor | clear");
     } else {
       appendRow("warn", "Simulated shell supports sample commands. Type 'help' or click a chip below.");
     }
   }
 
   window.addEventListener("message", function (ev) {
+    if (ev.origin !== window.location.origin) return;
+    if (!ev.source || (ev.source !== window.parent && ev.source !== window.frames[0])) return;
     if (ev.data && ev.data.type === "demo-state" && ev.data.state) {
       state = Object.assign(defaultState(), ev.data.state);
       updateStatus();

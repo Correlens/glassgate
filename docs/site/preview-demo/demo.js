@@ -44,6 +44,8 @@
   }
 
   window.addEventListener("message", function (ev) {
+    if (ev.origin !== window.location.origin) return;
+    if (!ev.source || (ev.source !== window.parent && ev.source !== window.frames[0])) return;
     if (!ev.data || typeof ev.data !== "object") return;
     if (ev.data.type === "demo-theme" && (ev.data.theme === "dark" || ev.data.theme === "light")) {
       document.documentElement.setAttribute("data-theme", ev.data.theme);

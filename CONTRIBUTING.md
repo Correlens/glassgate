@@ -6,7 +6,7 @@ Thanks for contributing to Glassgate. The codebase is organized around clean mod
 
 | What you want to add | Files to touch | Reference |
 | --- | --- | --- |
-| **New AI-era egress template** | `templates/egress/<id>.yaml` | `templates/egress/README.md`, `templates/egress/qoder-ide-telemetry.yaml` |
+| **New AI-era egress template** | `templates/egress/<id>.yaml` | `templates/egress/README.md`, `plugins/templates/egress/qoder-ide-telemetry.yaml` |
 | **New L7 protocol dissector** | `dissectors/<name>/manifest.json`, `src/dissectors/<name>/mod.rs`, `src/dissectors/mod.rs` | `dissectors/README.md`, `src/dissectors/ws_frames/mod.rs` |
 | **Policy evaluation or merge logic** | `src/policy.rs`, `src/tests.rs` | `evaluate_policy_with_port()`, `apply_telemetry_fixture_from()` |
 | **Match & Replace / Block rule logic** | `src/rewrite.rs`, `src/proxy/mod.rs` | `src/tests.rs` |
@@ -26,6 +26,8 @@ Thanks for contributing to Glassgate. The codebase is organized around clean mod
 ```bash
 # Rust test suite (unit & live MITM integration tests)
 cargo test --locked
+cargo clippy --all-targets --locked -- -D warnings
+osv-scanner --lockfile=Cargo.lock
 
 # Web UI & site JavaScript syntax checks
 node --check assets/static/app.js docs/site/site.js docs/site/tui.js docs/site/preview-demo/demo.js

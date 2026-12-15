@@ -58,7 +58,7 @@ Correlens open-sourced Glassgate to give engineering teams ground-truth L7 visib
 
 Install these before building or running Glassgate from source:
 
-- **Rust toolchain (`rustc` / `cargo`)**: Rust 2024 edition (`1.85+`, tested with `1.100+`)
+- **Rust toolchain (`rustc` / `cargo`)**: Rust 2024 edition (`1.91+`, tested with `1.100`)
 - **C linker (`cc` / `gcc`)**: e.g. `build-essential` on Debian/Ubuntu or Xcode Command Line Tools on macOS
 - **Git & curl**: required by the one-line installer
 - **Optional Linux runtime tools (by feature)**:
@@ -69,6 +69,18 @@ Install these before building or running Glassgate from source:
 - **Windows users**: WSL2 (recommended) for full transparent mode and Linux builds
 
 ---
+
+## Platform support and local release builds
+
+Linux supports explicit proxy and transparent interception. macOS supports explicit proxy mode; Linux firewall redirection and `/proc` process attribution are not available there.
+
+```bash
+# Local archives only: these commands never push or publish a release
+bash scripts/package-local.sh linux   # Linux x86_64 and arm64, Debian Bookworm
+bash scripts/package-local.sh macos   # macOS arm64 and x86_64; run on a Mac with Xcode tools
+```
+
+Archives and SHA-256 checksums are saved under `dist/v<VERSION>/`. Cross-built artifacts must still be tested on their native platform.
 
 ## Install
 
@@ -128,10 +140,10 @@ ggate status
   - `transparent`: isolated IPv4 `nftables` table (`glassgate`, `iptables` fallback) on `:8443` (`SO_ORIGINAL_DST`) that rejects outbound `UDP:443` (QUIC/HTTP3), resets IPv6 TCP on intercepted ports so browsers fall back to IPv4, strips `Alt-Svc` response headers, and supports `--containers` for bridged Docker/Podman traffic without touching `ufw` or `firewalld`.
   - `portal`: drops transparent redirection and restores DHCP DNS for captive-portal Wi-Fi logins.
 - **Native process & container attribution**: Maps peer sockets via `/proc/net/tcp{,6}` and `/proc/<pid>/{comm,cgroup}` (with an active-PID LRU fast-path) to binary name, PID, UID, and container ID.
-- **Agnostic, extensible AI-era egress templates (`templates/egress/`)**: Curated templates for AI coding CLIs, IDE harnesses, and crash/OTLP analytics (`ai-coding-clis`, `qoder-ide-telemetry`, `ide-crash-analytics`, `all-learned-telemetry`) layered with custom user templates in `~/.config/glassgate/templates/egress/`. Multi-service evaluation prevents service-order shadowing and gives explicit `sinkhole_domains` precedence over `block_direct_ip` so direct-IP telemetry receives local `200 OK` responses without retry storms.
-- **In-flight Match & Replace, Find & Block & Sinkhole (`rewrites.yaml`)**: Plain, Regex, Hex, and Base64 rules for `replace`, `block` (HTTP `403`), and `sinkhole` (`200 OK`) across selectable inputs (`uri` with reconstructed `user:pass@host:port/path?query`, `headers`, `body`, `any`, or comma-separated lists like `uri,body`), while keeping SSE/gRPC streaming live via chunk-level inspection when `block`-only rules are active.
+- **Agnostic, extensible AI-era egress templates (`templates/egress/` + `plugins/templates/egress/`)**: Core vendor-neutral templates for AI coding CLIs and crash/OTLP analytics (`ai-coding-clis`, `ide-crash-analytics`, `all-learned-telemetry`) layered with optional loadable plugins (`ggate templates import <id>`) and custom user templates in `~/.config/glassgate/templates/egress/`. Multi-service evaluation prevents service-order shadowing and gives explicit `sinkhole_domains` precedence over `block_direct_ip` so direct-IP telemetry receives local `200 OK` responses without retry storms.
+- **In-flight Match & Replace, Find & Block & Sinkhole (`rewrites.yaml`)**: Plain, Regex, Hex, and Base64 rules for `replace`, `block` (HTTP `403`), and `sinkhole` (`200 OK`) across selectable inputs (`uri` with reconstructed `user:pass@host:port/path?query`, `headers`, `body`, `any`, or comma-separated lists like `uri,body`), while keeping uncompressed SSE/gRPC streaming live via pre-forward chunk inspection when `block`-only rules are active.
 - **Hot-reloadable DLP catalog (`dlp_catalog.yaml`)**: Built-in and custom regex secret detectors with validation (minimum length 4, 2 MB DFA bounds, empty-match and benign HTTP sample rejection), deduplication, and automatic quarantine of malformed entries.
-- **Folder-per-dissector architecture (`dissectors/<id>/`)**: Built-in decoders for Protobuf wire, Connect-RPC/gRPC, LLM APIs + SSE, Qoder Cosy (`Encode=1` base64x bodies, `COSY` token envelopes, SSE reassembly), Google Clearcut, OAuth/JWT, WebSocket (RFC 6455), MQTT v3.1.1/v5.0, and Yamux tunnels, each in its own folder (`dissectors/<id>/manifest.json` + `src/dissectors/<id>/mod.rs`). Enable, disable, add, or remove dissectors via CLI, Web UI, or `/mcp`, plus optional `sharkd` Tier-2 deep inspection and rootless `.pcap` session recordings.
+- **Folder-per-dissector core + loadable plugins (`dissectors/<id>/` & `plugins/dissectors/<id>/`)**: Vendor-neutral built-in decoders for Protobuf wire, Connect-RPC/gRPC, LLM APIs + SSE, Google Clearcut, OTLP/Sentry, OAuth/JWT, WebSocket (RFC 6455), MQTT v3.1.1/v5.0, and Yamux tunnels (`dissectors/<id>/manifest.json`), plus optional loadable plugins (`plugins/dissectors/`, e.g. `qoder_cosy` and schema-driven `anticells_runner` gRPC) that can be loaded/unloaded at runtime via CLI (`ggate dissectors install <id>`), Web UI, or `/mcp`, alongside optional `sharkd` Tier-2 deep inspection and rootless `.pcap` session recordings.
 - **100% offline Web Inspector, non-blocking AI queue & `/mcp` server**: Embedded SPA (`rust-embed`) bound to `127.0.0.1:8090` with a 256-bit bearer token, collapsible icon-rail sidebar (`[`), bounded concurrent background AI Decision worker queue (never blocks live proxy traffic), `/llms.txt` + `/skill.md` discovery, and Streamable HTTP `/mcp` JSON-RPC 2.0 with strict CLI boundary isolation.
 
 ---
@@ -159,14 +171,17 @@ sudo ggate mode portal                   # captive-portal safe-pass
 sudo ggate mode off                      # revert to direct routing
 sudo ggate ca install                    # OS store + Python/Node env profiles + browser NSS
 
-# AI-era egress templates (aliases: templates / fixtures)
+# AI-era egress templates & optional template plugins (aliases: templates / fixtures)
 ggate templates list
-ggate templates apply qoder-ide-telemetry
-ggate templates unapply qoder-ide-telemetry
+ggate templates apply all-learned-telemetry
+ggate templates import qoder-ide-telemetry && ggate templates apply qoder-ide-telemetry
 ggate templates add --id my-agent --sinkhole-domain otel.example.com --block-path "^/telemetry/.*"
 
-# Modular L7 dissectors
+# Modular L7 dissectors & optional loadable plugins
 ggate dissectors list
+ggate dissectors plugins
+ggate dissectors install qoder_cosy
+ggate dissectors install anticells_runner
 ggate dissectors disable oauth_jwt
 ggate dissectors enable oauth_jwt
 
@@ -202,14 +217,15 @@ glassgate router \
   --ca-dir /router/ca \
   --flows-jsonl /captures/flows.jsonl \
   --ignore-hosts "challenges.cloudflare.com,.example.com" \
+  --upstream-client-cert "runner.example.com=/var/lib/runner/client.crt.pem:/var/lib/runner/client.key.pem" \
   --tls-fail-threshold 3 \
-  --dns-listen 0.0.0.0:53 \
-  --raw-tcp
+  --dns-listen 0.0.0.0:53
 ```
 
 - `--ca-dir`: writes `ca.crt` and `mitmproxy-ca-cert.pem` (`0644`) plus `ca.key` (`0600`).
 - `--flows-jsonl`: appends structured JSONL flow records (`f64` epoch `ts`, `attribution_source: "router"`, 2048-byte UTF-8 body cap, wire byte counts preserved across TCP `RST`).
 - `--ignore-hosts`: exact or `.suffix` SNI passthrough list; `--tls-fail-threshold` auto-bypasses pinned origins after repeated handshake failures.
+- `--upstream-client-cert HOST=CERT_PEM:KEY_PEM`: present a per-host client certificate (PEM chain + PKCS#8/PKCS#1/SEC1 key) on the upstream TLS leg, enabling L7/gRPC inspection of mTLS connections. Repeat for multiple hosts; env `GLASSGATE_UPSTREAM_CLIENT_CERTS` accepts `;`-separated specs. Also available as `upstream_client_certs` entries in `config.yaml`. Connectors are cached and reloaded when certificate or key metadata changes. Missing files fall back to normal TLS during initial enrolment; malformed existing identities reject the connection. Keep key files mode `0600`; decrypted mTLS flow bodies will appear in captures/flows.
 - `--dns-listen`: optional in-binary UDP/TCP `:53` synthetic responder for isolated networks.
 
 ---

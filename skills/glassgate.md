@@ -159,7 +159,7 @@ curl -fsS -X POST "$API/api/rewrites" \
 
 When a `block` rule matches:
 - **Request match** (`direction: "request"` or `"both"`): blocked **before** forwarding upstream; returns HTTP `403 Forbidden` (`{"error":"egress_blocked","rule":"match_block:<name>",...}`) and logs `verdict: "BLOCKED"`.
-- **Response match** (`direction: "response"` or `"both"`): forces response buffering/decompression, blocks the response from reaching the client with HTTP `403 Forbidden`, and preserves the offending response payload inside Glassgate's Flow Inspector for forensic review.
+- **Response match**: buffered responses return HTTP `403`. Uncompressed streams with block-only rules are checked before each chunk is forwarded; a match resets the stream. Earlier chunks may already have reached the client. Compressed responses are buffered for inspection.
 
 ## 6. Extensible AI-Era Egress Templates (`templates/egress/`) & Modular Dissectors (`dissectors/`)
 
@@ -167,12 +167,14 @@ When a `block` rule matches:
 Templates layer on top of `egress.yaml` without shadowing existing fail-closed service rules:
 
 ```bash
-# List built-in & user-added templates
+# List built-in & user-added templates (plus optional loadable plugins)
 ggate --no-banner templates list --json
+ggate --no-banner templates plugins
 
-# Apply or unapply a template (aliases: `fixtures` / `templates`)
-ggate --no-banner templates apply qoder-ide-telemetry
-ggate --no-banner templates unapply qoder-ide-telemetry
+# Import an optional template plugin or apply/unapply a template (aliases: `fixtures` / `templates`)
+ggate --no-banner templates import qoder-ide-telemetry
+ggate --no-banner templates apply all-learned-telemetry
+ggate --no-banner templates unapply all-learned-telemetry
 
 # Create/update or remove a custom template
 ggate --no-banner templates add --id my-agent --sinkhole-domain otel.example.com --block-path "^/telemetry/.*"
@@ -184,6 +186,9 @@ Each dissector lives in its own folder and can be enabled, disabled, or extended
 
 ```bash
 ggate --no-banner dissectors list --json
+ggate --no-banner dissectors plugins
+ggate --no-banner dissectors install qoder_cosy
+ggate --no-banner dissectors install anticells_runner
 ggate --no-banner dissectors disable oauth_jwt
 ggate --no-banner dissectors enable oauth_jwt
 ggate --no-banner dissectors add --id my_proto --host api.example.com --path /v1/ --plugin generic
@@ -226,8 +231,8 @@ Example `.mcp.json` / Claude Code / Cursor / Codex / OpenCode MCP registration:
 
 1. **Plant an active Find & Block verification rule** across URI, Headers, and Body (`create_find_and_block_rule` with `pattern: "VERIFY_TOKEN_42"`, `part: "any"`, `direction: "both"`, `action: "block"` or `"sinkhole"`).
 2. **Register a custom DLP Secret Detector** if needed (`manage_dlp_catalog` with `operation: "upsert"`, `id: "custom_secret_token"`, `pattern: "VERIFY_TOKEN_[0-9]{2,}"`).
-3. **Load AI-era egress templates** (`list_telemetry_fixtures` -> `apply_telemetry_fixture` with `fixture_id: "qoder-ide-telemetry"` or `"all-learned-telemetry"`, or `manage_egress_templates` for custom templates, or `ggate --no-banner templates apply qoder-ide-telemetry`).
-4. **Toggle or inspect dissectors** (`list_dissectors`, `toggle_dissector`, `create_dissector_rule`).
+3. **Load AI-era egress templates** (`list_telemetry_fixtures` -> `apply_telemetry_fixture` with `fixture_id: "all-learned-telemetry"`, or `manage_egress_templates` with `operation: "import_plugin"` for optional plugins, or `ggate --no-banner templates apply all-learned-telemetry`).
+4. **Toggle, inspect, or load dissector plugins** (`list_dissectors`, `toggle_dissector`, `manage_dissector_plugins`, `create_dissector_rule`).
 5. **Monitor live traffic & rule hits** via `query_flows`, `get_flow_detail`, and `get_rewrite_hits`.
 
 ### Strict MCP vs. CLI Boundary Isolation

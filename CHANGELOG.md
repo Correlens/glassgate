@@ -3,6 +3,35 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Inspect connections that require a client certificate (mutual TLS) using a configured certificate and key. Glassgate reloads changed identities and checks them with `ggate doctor`.
+- Load and remove optional Qoder and Anticells protocol decoders from the CLI, Web Inspector, or MCP. Use `ggate dissectors install qoder_cosy` or `ggate dissectors install anticells_runner`.
+- Import the optional Qoder telemetry rules with `ggate templates import qoder-ide-telemetry` before applying them. These rules are no longer enabled through the core template bundle.
+
+### Fixed
+
+- Replayed requests now follow the egress policy and appear in captured traffic. Requests targeting Glassgate's own proxy listeners are rejected.
+- Client-certificate connections no longer reuse connections opened before enrolment or automatically bypass inspection after TLS errors.
+- Protocol decoders now follow their configured priority. CLI changes refresh the running daemon.
+- Compressed response bodies are inspected after decompression. Blocked streaming chunks are withheld and the stream is reset; previously delivered chunks cannot be recalled.
+- Added time limits to Wireshark helper calls and TLS/SOCKS handshakes, and larger TLS greeting buffers for modern clients.
+
+### Security
+
+- Limited plugin decompression to prevent excessive memory use.
+- Replaced unmaintained date/time and YAML dependencies and updated JSON parsing dependencies. The local dependency scan reported no known advisories.
+- Tightened browser-origin validation and access permissions for configuration, captures, and logs.
+- Pinned CI actions, added dependency-update checks, and corrected Windows installer argument quoting.
+
+### Performance
+
+- Cached client-certificate connectors and core decoder metadata, reduced request-body copies, buffered capture writes, and avoided live-feed serialization when no viewer is connected.
+
 ## [0.2.1] - 2026-12-13
 
 ### Added
