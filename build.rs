@@ -44,7 +44,10 @@ fn main() {
         .to_string();
     println!("cargo:rustc-env=APP_VERSION={}", version);
 
-    let git_hash = Command::new("git")
+    println!("cargo:rerun-if-env-changed=GLASSGATE_BUILD_COMMIT");
+    let git_hash = std::env::var("GLASSGATE_BUILD_COMMIT").ok().filter(|s| {
+        s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    }).or_else(|| Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()
         .ok()
@@ -55,7 +58,7 @@ fn main() {
                 None
             }
         })
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "dev".to_string());
     println!("cargo:rustc-env=APP_GIT_HASH={}", git_hash);
 

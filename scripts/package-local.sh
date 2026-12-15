@@ -34,7 +34,9 @@ case "$TARGET" in
   linux)
     command -v docker >/dev/null || { echo 'Docker is required for Bookworm builds' >&2; exit 2; }
     # Isolated container; source is read-only, build caches and output stay under dist/.
+    COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
     docker run --rm --name "glassgate-build-$$" \
+      -e GLASSGATE_BUILD_COMMIT="$COMMIT" \
       -e CARGO_HOME=/out/cargo -e CARGO_TARGET_DIR=/out/target \
       -v "$ROOT:/src:ro" -v "$OUT:/out" -w /src \
       "${GLASSGATE_BUILDER_IMAGE:-rust:1.100-bookworm}" bash -c '

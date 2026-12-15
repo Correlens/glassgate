@@ -3802,7 +3802,6 @@ async fn test_phase2_sharkd_synthetic_pcap_cleanup_protos_and_graceful_fallback(
 #[test]
 fn test_phase2_tier1_dissectors_fixtures_sub_ms_and_fuzz_safety() {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use std::time::Instant;
 
     // --- Priority 1: otlp_telemetry ---
     // 1a. OTLP JSON (ab.chatgpt.com/otlp/v1/metrics)
@@ -4141,7 +4140,13 @@ fn test_phase2_tier1_dissectors_fixtures_sub_ms_and_fuzz_safety() {
     assert_eq!(d_mp["fields"]["part_count"], 2);
 
     // --- Sub-millisecond Performance Verification ---
-    let t0 = Instant::now();
+    // Measure this thread's CPU work, not scheduling delay from parallel tests/builds.
+    let cpu_time_us = || {
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0);
+        ts.tv_sec as u128 * 1_000_000 + ts.tv_nsec as u128 / 1_000
+    };
+    let t0 = cpu_time_us();
     let iters = 100usize;
     for _ in 0..iters {
         let _ = dissect_flow(
@@ -4171,7 +4176,7 @@ fn test_phase2_tier1_dissectors_fixtures_sub_ms_and_fuzz_safety() {
             &[],
         );
     }
-    let avg_us = t0.elapsed().as_micros() / (iters as u128 * 2);
+    let avg_us = (cpu_time_us() - t0) / (iters as u128 * 2);
     assert!(
         avg_us < 1000,
         "Tier 1 dissectors must stay well under 1ms/flow (measured {avg_us} us)"
