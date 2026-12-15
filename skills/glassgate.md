@@ -161,6 +161,10 @@ When a `block` rule matches:
 - **Request match** (`direction: "request"` or `"both"`): blocked **before** forwarding upstream; returns HTTP `403 Forbidden` (`{"error":"egress_blocked","rule":"match_block:<name>",...}`) and logs `verdict: "BLOCKED"`.
 - **Response match**: buffered responses return HTTP `403`. Uncompressed streams with block-only rules are checked before each chunk is forwarded; a match resets the stream. Earlier chunks may already have reached the client. Compressed responses are buffered for inspection.
 
+## Match & Act: captured-content playground
+
+The existing Match & Act editor supports `replace`, `block`, legacy `sinkhole`, and `respond`. For `respond`, supply `local_response: {status, headers: [[name,value]], body}`. Request-side matches return locally without forwarding; response-side matches replace the response after the upstream request. Never set framing or compression headers manually. Source selectors reuse captured request/response previews without replay; decoded samples are previews, not automatically re-encoded payloads. Category corrections in Dissected affect the selected flow only. See `docs/match-act-testing.md`.
+
 ## 6. Extensible AI-Era Egress Templates (`templates/egress/`) & Modular Dissectors (`dissectors/`)
 
 ### Egress Templates (`templates/egress/*.yaml` + `~/.config/glassgate/templates/egress/`)

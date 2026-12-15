@@ -5,6 +5,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- **Match & Act local responses**: Renamed Match & Replace to **Match & Act** (existing CLI commands and API routes remain compatible) and added **Respond locally** (`action: respond`) with custom HTTP status, headers, and body. Rules can start from captured request/response content or the telemetry `200 OK` preset without replaying traffic.
+- **Per-flow traffic categorization**: Protocol cells now show readable traffic categories (such as AI inference vs. AI metadata), and you can override a single captured flow's category from the inspector without creating global rules.
+
+### Fixed
+
+- Rules created from the flow inspector keep the selected Request or Response direction, and switching to Block or Sinkhole preserves your chosen direction.
+- When a response-side local response replaces an upstream reply, the Response tab separates the captured upstream response from the local response delivered to the client.
+- Action previews and Live Rule Hits show `[LOCAL HTTP <status>]` labels instead of `[BLOCKED]` for local responses.
+- Missing `sharkd` on the PCAP tab shows a non-blocking warning, disables frame loading, and avoids auto-loading frames after saving a recording.
+- Clamped the docked AI Analyst drawer, inspector splitters, and code viewer toolbars so narrow panes stay readable.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

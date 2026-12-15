@@ -141,12 +141,24 @@ ggate status
   - `portal`: drops transparent redirection and restores DHCP DNS for captive-portal Wi-Fi logins.
 - **Native process & container attribution**: Maps peer sockets via `/proc/net/tcp{,6}` and `/proc/<pid>/{comm,cgroup}` (with an active-PID LRU fast-path) to binary name, PID, UID, and container ID.
 - **Agnostic, extensible AI-era egress templates (`templates/egress/` + `plugins/templates/egress/`)**: Core vendor-neutral templates for AI coding CLIs and crash/OTLP analytics (`ai-coding-clis`, `ide-crash-analytics`, `all-learned-telemetry`) layered with optional loadable plugins (`ggate templates import <id>`) and custom user templates in `~/.config/glassgate/templates/egress/`. Multi-service evaluation prevents service-order shadowing and gives explicit `sinkhole_domains` precedence over `block_direct_ip` so direct-IP telemetry receives local `200 OK` responses without retry storms.
-- **In-flight Match & Replace, Find & Block & Sinkhole (`rewrites.yaml`)**: Plain, Regex, Hex, and Base64 rules for `replace`, `block` (HTTP `403`), and `sinkhole` (`200 OK`) across selectable inputs (`uri` with reconstructed `user:pass@host:port/path?query`, `headers`, `body`, `any`, or comma-separated lists like `uri,body`), while keeping uncompressed SSE/gRPC streaming live via pre-forward chunk inspection when `block`-only rules are active.
+- **In-flight Match & Act (`rewrites.yaml`)**: Plain, Regex, Hex, and Base64 rules for `replace`, `block` (HTTP `403`), `respond` (custom local HTTP status, headers, and body), and legacy `sinkhole` (`200 OK`) across selectable inputs (`uri` with reconstructed `user:pass@host:port/path?query`, `headers`, `body`, `any`, or comma-separated lists like `uri,body`), while keeping uncompressed SSE/gRPC streaming live via pre-forward chunk inspection when `block`-only rules are active.
 - **Hot-reloadable DLP catalog (`dlp_catalog.yaml`)**: Built-in and custom regex secret detectors with validation (minimum length 4, 2 MB DFA bounds, empty-match and benign HTTP sample rejection), deduplication, and automatic quarantine of malformed entries.
 - **Folder-per-dissector core + loadable plugins (`dissectors/<id>/` & `plugins/dissectors/<id>/`)**: Vendor-neutral built-in decoders for Protobuf wire, Connect-RPC/gRPC, LLM APIs + SSE, Google Clearcut, OTLP/Sentry, OAuth/JWT, WebSocket (RFC 6455), MQTT v3.1.1/v5.0, and Yamux tunnels (`dissectors/<id>/manifest.json`), plus optional loadable plugins (`plugins/dissectors/`, e.g. `qoder_cosy` and schema-driven `anticells_runner` gRPC) that can be loaded/unloaded at runtime via CLI (`ggate dissectors install <id>`), Web UI, or `/mcp`, alongside optional `sharkd` Tier-2 deep inspection and rootless `.pcap` session recordings.
 - **100% offline Web Inspector, non-blocking AI queue & `/mcp` server**: Embedded SPA (`rust-embed`) bound to `127.0.0.1:8090` with a 256-bit bearer token, collapsible icon-rail sidebar (`[`), bounded concurrent background AI Decision worker queue (never blocks live proxy traffic), `/llms.txt` + `/skill.md` discovery, and Streamable HTTP `/mcp` JSON-RPC 2.0 with strict CLI boundary isolation.
 
 ---
+
+## Match & Act playground
+
+The Match & Act tab retains existing Replace and Block rules and adds **Respond locally**. Configure HTTP status, headers, and body in the existing editor, or start from captured content. Request-side local responses avoid upstream; response-side actions run after the request reached upstream. Captured bodies can be truncated and decoded previews are not automatically re-encoded. Custom gRPC/WebSocket response generation is not supported.
+
+```bash
+cargo build --locked
+python3 scripts/match-act-playground.py --browser # isolated live proxy + Chromium/Firefox tests
+python3 scripts/match-act-playground.py --serve   # inspector :19090, proxy :19080, upstream :19191
+```
+
+See `docs/match-act-testing.md` for curl examples. No external AI credentials or traffic are required by the playground.
 
 ## Everyday Workflow
 
