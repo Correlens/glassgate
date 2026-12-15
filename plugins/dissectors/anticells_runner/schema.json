@@ -1,0 +1,90 @@
+{
+  "RegisterRequest": {
+    "1": {"name": "runner_version", "type": "string"},
+    "2": {"name": "enrolment_token", "type": "string"},
+    "3": {"name": "csr_pem", "type": "string"}
+  },
+  "RegisterResponse": {
+    "1": {"name": "certificate_chain_pem", "type": "string"},
+    "2": {"name": "certificate_not_after", "type": "varint"},
+    "3": {"name": "min_runner_version", "type": "string"}
+  },
+  "PullJobsRequest": {
+    "1": {"name": "max_in_flight", "type": "varint"}
+  },
+  "PullJobsResponse": {
+    "1": {"name": "job_id", "type": "string"},
+    "2": {"name": "spec", "message": "JobSpec"},
+    "3": {"name": "credentials", "message": "Credentials"}
+  },
+  "JobSpec": {
+    "1": {"name": "target_url", "type": "string"},
+    "2": {"name": "method", "type": "varint", "value_map": {
+      "0": "HTTP_METHOD_UNSPECIFIED",
+      "1": "HTTP_METHOD_GET",
+      "2": "HTTP_METHOD_POST",
+      "3": "HTTP_METHOD_PUT",
+      "4": "HTTP_METHOD_PATCH",
+      "5": "HTTP_METHOD_DELETE",
+      "6": "HTTP_METHOD_HEAD",
+      "7": "HTTP_METHOD_OPTIONS"
+    }},
+    "3": {"name": "headers", "message": "Header"},
+    "4": {"name": "body_template", "type": "string"},
+    "5": {"name": "overall_timeout_ms", "type": "varint"},
+    "6": {"name": "request_timeout_ms", "type": "varint"},
+    "7": {"name": "max_iterations", "type": "varint"},
+    "8": {"name": "max_retries", "type": "varint"},
+    "9": {"name": "retry_delay_floor_ms", "type": "varint"}
+  },
+  "Header": {
+    "1": {"name": "name", "type": "string"},
+    "2": {"name": "value", "type": "string"}
+  },
+  "Credentials": {
+    "1": {"name": "secrets", "message": "SecretsEntry"},
+    "2": {"name": "bearer_token", "type": "string"}
+  },
+  "SecretsEntry": {
+    "1": {"name": "key", "type": "string"},
+    "2": {"name": "value", "type": "string"}
+  },
+  "ReportResultsRequest": {
+    "1": {"name": "job_id", "type": "string"},
+    "2": {"name": "event", "message": "JobEvent"}
+  },
+  "ReportResultsResponse": {
+    "1": {"name": "accepted", "type": "varint"},
+    "2": {"name": "last_seq_committed", "type": "varint"}
+  },
+  "JobEvent": {
+    "1": {"name": "seq", "type": "varint"},
+    "2": {"name": "progress", "message": "JobEventProgress"},
+    "3": {"name": "log", "message": "JobEventLog"},
+    "4": {"name": "result", "message": "JobEventResult"},
+    "5": {"name": "error", "message": "JobEventError"},
+    "6": {"name": "cancel", "message": "JobEventCancel"}
+  },
+  "JobEventProgress": {
+    "1": {"name": "iteration", "type": "varint"},
+    "2": {"name": "total_iterations", "type": "varint"},
+    "3": {"name": "message", "type": "string"}
+  },
+  "JobEventLog": {
+    "1": {"name": "level", "type": "string"},
+    "2": {"name": "message", "type": "string"}
+  },
+  "JobEventResult": {
+    "1": {"name": "status_code", "type": "varint"},
+    "2": {"name": "body", "type": "string"},
+    "3": {"name": "headers", "message": "Header"}
+  },
+  "JobEventError": {
+    "1": {"name": "code", "type": "string"},
+    "2": {"name": "message", "type": "string"},
+    "3": {"name": "retryable", "type": "varint"}
+  },
+  "JobEventCancel": {
+    "1": {"name": "reason", "type": "string"}
+  }
+}

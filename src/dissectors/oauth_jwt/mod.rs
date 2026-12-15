@@ -71,9 +71,9 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
     let mut decoded_req = serde_json::from_slice::<Value>(inp.req_body)
         .ok()
         .unwrap_or(Value::Null);
-    if decoded_req.is_null() && !inp.req_body.is_empty() {
-        if let Ok(s) = std::str::from_utf8(inp.req_body) {
-            if s.contains('=') {
+    if decoded_req.is_null() && !inp.req_body.is_empty()
+        && let Ok(s) = std::str::from_utf8(inp.req_body)
+            && s.contains('=') {
                 let mut form = Map::new();
                 for pair in s.split('&') {
                     if let Some((k, v)) = pair.split_once('=') {
@@ -87,17 +87,14 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
                     decoded_req = Value::Object(form);
                 }
             }
-        }
-    }
 
     let decoded_resp = serde_json::from_slice::<Value>(inp.resp_body)
         .ok()
         .unwrap_or(Value::Null);
-    if let Some(id_tok) = decoded_resp.get("id_token").and_then(|v| v.as_str()) {
-        if let Some(j) = decode_jwt(id_tok) {
+    if let Some(id_tok) = decoded_resp.get("id_token").and_then(|v| v.as_str())
+        && let Some(j) = decode_jwt(id_tok) {
             jwts.push(j);
         }
-    }
     if !jwts.is_empty() {
         fields.insert("jwt_count".into(), json!(jwts.len()));
     }

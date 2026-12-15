@@ -2070,6 +2070,10 @@
         flowId: f.id,
         part: 'req',
       }));
+      if (f.dissection && /gRPC|Connect-RPC/i.test(f.dissection.protocol || '') && f.dissection.decoded_request) {
+        body.appendChild(el('h3', '', 'Decoded gRPC request (rendered)'));
+        body.appendChild(renderJsonTree(f.dissection.decoded_request, q, 0));
+      }
     } else if (state.activeSubtab === 'response') {
       body.appendChild(renderHeadersTable(f.resp_headers, q));
       body.appendChild(renderLinedCodeBlock(f.resp_body_preview, q, {
@@ -2079,6 +2083,10 @@
         flowId: f.id,
         part: 'resp',
       }));
+      if (f.dissection && /gRPC|Connect-RPC/i.test(f.dissection.protocol || '') && f.dissection.decoded_response) {
+        body.appendChild(el('h3', '', 'Decoded gRPC response (rendered)'));
+        body.appendChild(renderJsonTree(f.dissection.decoded_response, q, 0));
+      }
     } else if (state.activeSubtab === 'rewrites') {
       const rws = f.rewrites || [];
       if (!rws.length) {
@@ -2142,11 +2150,16 @@
       lblHdrs.appendChild(taHdrs);
 
       const lblBody = el('label', '', 'Request Body');
+      const origReqPreview = f.req_body_preview || '';
+      const origReqB64 = f.req_body_b64 || '';
       const taBody = document.createElement('textarea');
       taBody.rows = 8;
       taBody.spellcheck = false;
-      taBody.value = f.req_body_preview || '';
+      taBody.value = origReqPreview;
       lblBody.appendChild(taBody);
+      if (origReqB64) {
+        lblBody.appendChild(el('span', 'muted small', 'Binary/gRPC bytes are preserved from the capture while this textarea is unmodified.'));
+      }
 
       const btnRow = el('div', 'btn-row mt-8');
       const sendBtn = el('button', 'btn btn-sm btn-primary', 'Send Replay');
@@ -2164,17 +2177,25 @@
               const idx = l.indexOf(':');
               return idx === -1 ? [l, ''] : [l.slice(0, idx).trim(), l.slice(idx + 1).trim()];
             });
+          const preserveCapturedBytes = !!(origReqB64 && taBody.value === origReqPreview);
+          const reqCt = reqHeaders
+            .filter(([k]) => k.toLowerCase() === 'content-type')
+            .map(([, v]) => v)
+            .join(' ');
+          const replayPayload = {
+            method: inpMethod.value.trim() || 'GET',
+            scheme: selScheme.value,
+            host: inpHost.value.trim(),
+            port: Number(inpPort.value) || 443,
+            path: inpPath.value.trim() || '/',
+            headers: reqHeaders,
+            prefer_h2: (f.proto === 'HTTP/2') || /application\/(grpc|connect\+)/i.test(reqCt),
+          };
+          if (preserveCapturedBytes) replayPayload.body_b64 = origReqB64;
+          else replayPayload.body_text = taBody.value;
           const res = await api('/api/flows/replay', {
             method: 'POST',
-            body: {
-              method: inpMethod.value.trim() || 'GET',
-              scheme: selScheme.value,
-              host: inpHost.value.trim(),
-              port: Number(inpPort.value) || 443,
-              path: inpPath.value.trim() || '/',
-              headers: reqHeaders,
-              body_text: taBody.value,
-            },
+            body: replayPayload,
           });
           const card = el('div', 'panel-card');
           const hd = el('div', 'card-head');
@@ -2185,6 +2206,10 @@
             title: 'Response Body',
             headers: res.headers || [],
           }));
+          if (res.dissection) {
+            card.appendChild(el('h3', '', 'Decoded response (rendered)'));
+            card.appendChild(renderJsonTree(res.dissection, '', 0));
+          }
           resBox.appendChild(card);
         } catch (e) {
           resBox.appendChild(el('div', 'status-banner err', e.message));
@@ -2797,6 +2822,7 @@
     try {
       const res = await api('/api/policy/fixtures');
       state.egressTemplates = res.fixtures || [];
+      state.optionalEgressPlugins = res.optional_plugins || [];
       const sel = $('policy-fixture-select');
       if (sel) {
         const prev = sel.value;
@@ -2805,12 +2831,19 @@
         def.value = '';
         sel.appendChild(def);
         state.egressTemplates.forEach((t) => {
-          const tag = t.builtin ? '' : ' [custom]';
+          const tag = t.builtin ? '' : ' [plugin/custom]';
           const o = el('option', '', `${t.name || t.id}${tag}`);
           o.value = t.id;
           sel.appendChild(o);
         });
-        if (prev && state.egressTemplates.some((t) => t.id === prev)) sel.value = prev;
+        state.optionalEgressPlugins.forEach((p) => {
+          if (!state.egressTemplates.some((t) => t.id === p.id)) {
+            const o = el('option', '', `${p.name || p.id} [load plugin]`);
+            o.value = `plugin:${p.id}`;
+            sel.appendChild(o);
+          }
+        });
+        if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
       }
     } catch {}
   }
@@ -5243,7 +5276,11 @@ Result: ${t.result_preview || ''}`);
     const fPaths = mk('Paths (comma-separated)', '', '/v1/agent/, /telemetry');
     const fPluginLbl = el('label', '', 'Decoder Engine');
     const fPlugin = document.createElement('select');
-    [['generic', 'Generic JSON / Protobuf Wire'], ['llm_api', 'LLM API / SSE'], ['otlp_telemetry', 'OTLP / Telemetry Batch'], ['connect_rpc', 'Connect-RPC / gRPC'], ['clearcut', 'Protobuf Clearcut']].forEach(([v, t]) => {
+    const builtinEngines = (state.dissectors || []).filter((d) => d.builtin);
+    const engineOpts = builtinEngines.length
+      ? builtinEngines.map((d) => [d.id, `${d.name} (${d.id})`])
+      : [['generic', 'Generic JSON / Protobuf Wire'], ['llm_api', 'LLM API / SSE'], ['otlp_telemetry', 'OTLP / Telemetry Batch'], ['connect_rpc', 'Connect-RPC / gRPC'], ['clearcut', 'Protobuf Clearcut']];
+    engineOpts.forEach(([v, t]) => {
       const o = el('option', '', t); o.value = v; fPlugin.appendChild(o);
     });
     fPluginLbl.appendChild(fPlugin);
@@ -5285,13 +5322,16 @@ Result: ${t.result_preview || ''}`);
   async function refreshDissectors() {
     try {
       const res = await api('/api/dissectors');
+      state.dissectors = res.dissectors || [];
+      state.optionalDissectorPlugins = res.optional_plugins || [];
       const box = $('dissector-cards');
       box.textContent = '';
-      (res.dissectors || []).forEach((d) => {
+      state.dissectors.forEach((d) => {
         const item = el('div', 'dissector-item');
         const head = el('div', 'dissector-item-head');
         const badges = el('div', 'btn-row');
         if (d.category) badges.appendChild(el('span', 'badge badge-primary', d.category));
+        if (!d.builtin) badges.appendChild(el('span', 'badge badge-warn', 'plugin'));
         badges.appendChild(el('span', 'badge', `priority ${d.priority ?? '-'}`));
         if (d.folder) badges.appendChild(el('span', 'badge mono', d.folder));
 
@@ -5310,13 +5350,13 @@ Result: ${t.result_preview || ''}`);
         };
         badges.appendChild(toggleBtn);
         if (!d.builtin) {
-          const delBtn = el('button', 'btn btn-xs btn-danger-ghost', 'Delete');
+          const delBtn = el('button', 'btn btn-xs btn-danger-ghost', 'Unload');
           delBtn.type = 'button';
           delBtn.onclick = async () => {
             try {
               await api(`/api/dissectors/folder/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
               await refreshDissectors();
-              toast(`Deleted custom dissector '${d.id}'`);
+              toast(`Unloaded dissector plugin '${d.id}'`);
             } catch (e) { toast(e.message); }
           };
           badges.appendChild(delBtn);
@@ -5325,6 +5365,31 @@ Result: ${t.result_preview || ''}`);
         item.append(head, el('div', 'muted', d.description));
         box.appendChild(item);
       });
+      const uninstalled = state.optionalDissectorPlugins.filter((p) => !p.installed);
+      if (uninstalled.length) {
+        const sep = el('div', 'helper-label mt-12 mb-8', 'Optional Loadable Dissector Plugins (not loaded into core)');
+        box.appendChild(sep);
+        uninstalled.forEach((p) => {
+          const item = el('div', 'dissector-item');
+          const head = el('div', 'dissector-item-head');
+          const badges = el('div', 'btn-row');
+          if (p.category) badges.appendChild(el('span', 'badge', p.category));
+          badges.appendChild(el('span', 'badge', `priority ${p.priority ?? '-'}`));
+          const loadBtn = el('button', 'btn btn-xs btn-primary', 'Load Plugin');
+          loadBtn.type = 'button';
+          loadBtn.onclick = async () => {
+            try {
+              await api('/api/dissectors/plugins', { method: 'POST', body: { id: p.id } });
+              await refreshDissectors();
+              toast(`Loaded dissector plugin '${p.name}'`);
+            } catch (e) { toast(e.message); }
+          };
+          badges.appendChild(loadBtn);
+          head.append(el('strong', '', p.name), badges);
+          item.append(head, el('div', 'muted', p.description));
+          box.appendChild(item);
+        });
+      }
       if ($('dissector-protos-dir') && res.protos_dir) {
         $('dissector-protos-dir').textContent = res.protos_dir;
       }
@@ -6102,9 +6167,19 @@ Result: ${t.result_preview || ''}`);
     $('btn-ep-refresh').onclick = refreshEndpoints;
 
     if ($('btn-policy-fixture-apply')) {
-      $('btn-policy-fixture-apply').onclick = () => {
-        const fid = $('policy-fixture-select') && $('policy-fixture-select').value;
+      $('btn-policy-fixture-apply').onclick = async () => {
+        let fid = $('policy-fixture-select') && $('policy-fixture-select').value;
         if (!fid) { toast('Select an Egress Template first'); return; }
+        if (fid.startsWith('plugin:')) {
+          const pid = fid.slice('plugin:'.length);
+          try {
+            await api('/api/policy/fixtures/import', { method: 'POST', body: { id: pid } });
+            await refreshEgressTemplates();
+            fid = pid;
+            if ($('policy-fixture-select')) $('policy-fixture-select').value = pid;
+            toast(`Loaded template plugin '${pid}'`);
+          } catch (e) { toast(e.message); return; }
+        }
         openTelemetryFixtureModal(fid);
       };
     }

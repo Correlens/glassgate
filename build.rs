@@ -22,6 +22,7 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/schemas");
     println!("cargo:rerun-if-changed=templates/egress");
     println!("cargo:rerun-if-changed=dissectors");
+    println!("cargo:rerun-if-changed=plugins");
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/heads");
 

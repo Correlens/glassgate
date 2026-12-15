@@ -12,6 +12,7 @@ mod proxy;
 mod rewrite;
 mod router;
 mod sharkd;
+mod time_util;
 mod web;
 
 #[cfg(test)]
@@ -614,14 +615,27 @@ enum AiModuleCmd {
 
 #[derive(Subcommand, Debug)]
 enum FixturesCmd {
-    /// List built-in and custom egress telemetry templates
+    /// List built-in and custom/imported egress telemetry templates
     List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List optional loadable egress template plugins (`plugins/templates/egress/`)
+    Plugins {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import an optional egress template plugin by ID or `.yaml` path into `~/.config/glassgate/templates/egress/`
+    #[command(visible_alias = "install", visible_alias = "load")]
+    Import {
+        /// Plugin ID (e.g. `qoder-ide-telemetry`) or path to a `.yaml` template file
+        source: String,
         #[arg(long)]
         json: bool,
     },
     /// Merge an egress telemetry template into egress.yaml (with deduplication & live reload)
     Apply {
-        /// Template ID (e.g. ai-coding-clis | qoder-ide-telemetry | ide-crash-analytics | all-learned-telemetry | custom)
+        /// Template ID (e.g. ai-coding-clis | ide-crash-analytics | all-learned-telemetry | imported plugin)
         fixture_id: String,
         /// Override mode: default (recommended block/sinkhole split) | sinkhole (200 OK) | block (403)
         #[arg(long, default_value = "default")]
@@ -667,8 +681,21 @@ enum FixturesCmd {
 
 #[derive(Subcommand, Debug)]
 enum DissectorsCmd {
-    /// List all modular L7 dissectors (built-in and user folders)
+    /// List all active modular L7 dissectors (core built-ins and installed plugins)
     List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List optional loadable dissector plugins (`plugins/dissectors/`)
+    Plugins {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install (load) an optional dissector plugin by ID or directory path into `~/.config/glassgate/dissectors/`
+    #[command(visible_alias = "load", visible_alias = "import")]
+    Install {
+        /// Plugin ID (e.g. `qoder_cosy`, `anticells_runner`) or directory containing `manifest.json`
+        source: String,
         #[arg(long)]
         json: bool,
     },
@@ -788,6 +815,7 @@ fn main() -> Result<()> {
     crate::host::privilege::ensure_ambient_capabilities();
     #[cfg(unix)]
     raise_nofile_limit();
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1219,7 +1247,7 @@ async fn async_main() -> Result<()> {
             let exe_str = std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| cfg.brand.slug.clone());
-            let now_rfc3339 = chrono::Utc::now().to_rfc3339();
+            let now_rfc3339 = crate::time_util::now_rfc3339();
             let _ = write_instance_lock(
                 &paths,
                 &InstanceInfo {
@@ -1419,8 +1447,8 @@ async fn async_main() -> Result<()> {
                     eff.brand.cli_alias, eff.brand.cli_alias
                 ),
             }
-            if let Some(ref i) = inst {
-                if !i.port_reassignments.is_empty() {
+            if let Some(ref i) = inst
+                && !i.port_reassignments.is_empty() {
                     let summary = i
                         .port_reassignments
                         .iter()
@@ -1429,7 +1457,6 @@ async fn async_main() -> Result<()> {
                         .join(", ");
                     println!("  Auto-Ports  : {summary}");
                 }
-            }
             if !runtime.is_container {
                 println!("  Systemd Svc : {}", svc.summary);
                 if let Some(ref up) = svc.unit_path {
@@ -1589,8 +1616,8 @@ async fn async_main() -> Result<()> {
                 let _ = save_config(&cfg, &paths.config_file);
                 let st = enable_sidecar(&cfg, &paths, prov, false)?;
                 let mut route_note = None;
-                if !no_route && !runtime.is_container {
-                    if let (Ok(ip), Some(iface)) =
+                if !no_route && !runtime.is_container
+                    && let (Ok(ip), Some(iface)) =
                         (cfg.dns_listen_ip.parse(), detect_default_interface())
                     {
                         match execute_privileged(
@@ -1609,7 +1636,6 @@ async fn async_main() -> Result<()> {
                             Err(e) => route_note = Some(format!("Host DNS route skipped: {e}")),
                         }
                     }
-                }
                 let st = sidecar_status(&cfg, Some(&paths));
                 println!("DNS sidecar started: {} ({})", st.container_name, st.detail);
                 println!("  DNS Endpoint   : {}", st.dns_endpoint);
@@ -1633,8 +1659,8 @@ async fn async_main() -> Result<()> {
                 let needs_revert =
                     cur.sinkhole_routed || cur.current_servers.is_empty() || !cur.default_route;
                 let mut revert_note = None;
-                if needs_revert && !runtime.is_container {
-                    if let Some(iface) = detect_default_interface() {
+                if needs_revert && !runtime.is_container
+                    && let Some(iface) = detect_default_interface() {
                         match execute_privileged(
                             &PrivilegedOp::DnsRevert { interface: iface },
                             &cfg,
@@ -1652,7 +1678,6 @@ async fn async_main() -> Result<()> {
                             Err(e) => revert_note = Some(format!("Host DNS revert skipped: {e}")),
                         }
                     }
-                }
                 let st = disable_sidecar(&cfg, Some(&paths))?;
                 println!("DNS sidecar stopped ({}).", st.detail);
                 if let Some(note) = revert_note {
@@ -2273,11 +2298,10 @@ async fn async_main() -> Result<()> {
                         if let Some(ref err) = res.error {
                             println!("  Error    : {err}");
                         }
-                        if verbose || !res.ok {
-                            if let Some(ref raw) = res.raw_response {
+                        if (verbose || !res.ok)
+                            && let Some(ref raw) = res.raw_response {
                                 println!("\n--- Provider Response ---\n{raw}");
                             }
-                        }
                     }
                     if !res.ok {
                         std::process::exit(1);
@@ -2383,11 +2407,10 @@ async fn async_main() -> Result<()> {
                             if let Some(ref err) = res.error {
                                 println!("  Error    : {err}");
                             }
-                            if verbose || !res.ok {
-                                if let Some(ref raw) = res.raw_response {
+                            if (verbose || !res.ok)
+                                && let Some(ref raw) = res.raw_response {
                                     println!("\n--- Provider Response ---\n{raw}");
                                 }
-                            }
                         }
                         if !res.ok {
                             std::process::exit(1);
@@ -2445,11 +2468,10 @@ async fn async_main() -> Result<()> {
                         if let Some(ref err) = r.error {
                             println!("  Error: {err}");
                         }
-                        if verbose || !r.ok {
-                            if let Some(ref raw) = r.raw_response {
+                        if (verbose || !r.ok)
+                            && let Some(ref raw) = r.raw_response {
                                 println!("  Raw:\n{raw}");
                             }
-                        }
                     }
                     if let Some(ref r) = llm_res {
                         println!(
@@ -2465,11 +2487,10 @@ async fn async_main() -> Result<()> {
                         if let Some(ref err) = r.error {
                             println!("  Error: {err}");
                         }
-                        if verbose || !r.ok {
-                            if let Some(ref raw) = r.raw_response {
+                        if (verbose || !r.ok)
+                            && let Some(ref raw) = r.raw_response {
                                 println!("  Raw:\n{raw}");
                             }
-                        }
                     }
                 }
                 if any_fail {
@@ -2716,6 +2737,8 @@ async fn handle_fixtures_cli(
     match action {
         FixturesCmd::List { json } => {
             let fixtures = crate::policy::load_egress_templates(&paths.templates_egress_dir);
+            let optional_plugins =
+                crate::policy::list_optional_egress_template_plugins(&paths.templates_egress_dir);
             if json {
                 println!(
                     "{}",
@@ -2723,6 +2746,7 @@ async fn handle_fixtures_cli(
                         "count": fixtures.len(),
                         "templates_dir": paths.templates_egress_dir.display().to_string(),
                         "fixtures": fixtures,
+                        "optional_plugins": optional_plugins,
                     }))?
                 );
             } else {
@@ -2732,7 +2756,7 @@ async fn handle_fixtures_cli(
                     paths.templates_egress_dir.display()
                 );
                 for f in &fixtures {
-                    let origin = if f.builtin { "builtin" } else { "custom" };
+                    let origin = if f.builtin { "builtin" } else { "plugin/custom" };
                     println!(
                         "  - {:<24} [{}, {}] ({} blocked domains, {} sinkhole domains, {} services)\n      {}\n      {}",
                         f.id,
@@ -2745,6 +2769,49 @@ async fn handle_fixtures_cli(
                         f.description
                     );
                 }
+                if !optional_plugins.is_empty() {
+                    println!("\nOptional Loadable Template Plugins (`ggate templates import <id>`):");
+                    for p in &optional_plugins {
+                        let installed = fixtures.iter().any(|f| f.id == p.id);
+                        println!(
+                            "  - {:<24} [{}] {}",
+                            p.id,
+                            if installed { "installed" } else { "available" },
+                            p.name
+                        );
+                    }
+                }
+            }
+        }
+        FixturesCmd::Plugins { json } => {
+            let optional_plugins =
+                crate::policy::list_optional_egress_template_plugins(&paths.templates_egress_dir);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "count": optional_plugins.len(),
+                        "plugins": optional_plugins,
+                    }))?
+                );
+            } else {
+                println!("Optional Egress Template Plugins ({}):", optional_plugins.len());
+                for p in &optional_plugins {
+                    println!("  - {:<24} {}\n      {}", p.id, p.name, p.description);
+                }
+            }
+        }
+        FixturesCmd::Import { source, json } => {
+            let (saved, _) =
+                crate::policy::import_egress_template_plugin(&paths.templates_egress_dir, &source)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&saved)?);
+            } else {
+                println!(
+                    "Imported egress template plugin '{}' -> {}",
+                    saved.id,
+                    saved.source_path.as_deref().unwrap_or("")
+                );
             }
         }
         FixturesCmd::Apply {
@@ -2886,6 +2953,34 @@ async fn handle_fixtures_cli(
     Ok(())
 }
 
+async fn refresh_daemon_dissector_catalog(cfg: &AppConfig, paths: &AppPaths) -> bool {
+    let Ok(raw_tok) = std::fs::read_to_string(&paths.token_file) else {
+        return false;
+    };
+    let tok = raw_tok.trim();
+    if tok.is_empty() {
+        return false;
+    }
+    let (eff, _) = effective_runtime_config(cfg, paths);
+    let ui_host = if eff.ui_bind == "0.0.0.0" || eff.ui_bind == "::" {
+        "127.0.0.1"
+    } else {
+        eff.ui_bind.as_str()
+    };
+    let url = format!("http://{ui_host}:{}/api/dissectors", eff.ui_port);
+    let headers = vec![("Authorization".to_string(), format!("Bearer {tok}"))];
+    crate::ai::http_request(
+        http::Method::GET,
+        &url,
+        &headers,
+        None,
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    .map(|r| (200..300).contains(&r.status))
+    .unwrap_or(false)
+}
+
 async fn sync_dissector_toggle_to_daemon(
     cfg: &AppConfig,
     paths: &AppPaths,
@@ -2935,6 +3030,8 @@ async fn handle_dissectors_cli(
     match action {
         DissectorsCmd::List { json } => {
             let catalog = crate::dissectors::load_dissector_catalog(&paths.dissectors_dir);
+            let optional_plugins =
+                crate::dissectors::list_optional_dissector_plugins(&paths.dissectors_dir);
             if json {
                 println!(
                     "{}",
@@ -2942,11 +3039,12 @@ async fn handle_dissectors_cli(
                         "count": catalog.len(),
                         "dissectors_dir": paths.dissectors_dir.display().to_string(),
                         "dissectors": catalog,
+                        "optional_plugins": optional_plugins,
                     }))?
                 );
             } else {
                 println!(
-                    "Modular L7 Dissectors ({}, overrides dir: {}):",
+                    "Modular L7 Dissectors ({}, overrides/plugins dir: {}):",
                     catalog.len(),
                     paths.dissectors_dir.display()
                 );
@@ -2961,6 +3059,65 @@ async fn handle_dissectors_cli(
                         d.description
                     );
                 }
+                if !optional_plugins.is_empty() {
+                    println!("\nOptional Loadable Dissector Plugins (`ggate dissectors install <id>`):");
+                    for p in &optional_plugins {
+                        println!(
+                            "  - {:<18} [{}] priority={:<3} {:<13} {}",
+                            p.id,
+                            if p.installed { "INSTALLED" } else { "AVAILABLE" },
+                            p.priority,
+                            p.category,
+                            p.name
+                        );
+                    }
+                }
+            }
+        }
+        DissectorsCmd::Plugins { json } => {
+            let plugins = crate::dissectors::list_optional_dissector_plugins(&paths.dissectors_dir);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "count": plugins.len(),
+                        "plugins": plugins,
+                    }))?
+                );
+            } else {
+                println!("Optional L7 Dissector Plugins ({}):", plugins.len());
+                for p in &plugins {
+                    println!(
+                        "  - {:<18} [{}] priority={:<3} {}\n      {}",
+                        p.id,
+                        if p.installed { "INSTALLED" } else { "AVAILABLE" },
+                        p.priority,
+                        p.name,
+                        p.description
+                    );
+                }
+            }
+        }
+        DissectorsCmd::Install { source, json } => {
+            let (installed, _) =
+                crate::dissectors::install_dissector_plugin(&paths.dissectors_dir, &source)?;
+            let live = refresh_daemon_dissector_catalog(cfg, paths).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "plugin": installed,
+                        "live_reloaded": live,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Installed dissector plugin '{}' -> {}{}",
+                    installed.id,
+                    installed.folder.as_deref().unwrap_or(""),
+                    if live { " (live-reloaded)" } else { "" }
+                );
             }
         }
         DissectorsCmd::Enable { id, json } => {
@@ -3027,23 +3184,26 @@ async fn handle_dissectors_cli(
                 hosts,
                 paths: match_paths,
                 delegate_plugin: Some(plugin),
-                folder: None,
+                ..Default::default()
             };
             let (saved, _) =
                 crate::dissectors::upsert_dissector_folder(&paths.dissectors_dir, entry)?;
+            let live = refresh_daemon_dissector_catalog(cfg, paths).await;
             if json {
                 println!("{}", serde_json::to_string_pretty(&saved)?);
             } else {
                 println!(
-                    "Saved custom dissector '{}' -> {}",
+                    "Saved custom dissector '{}' -> {}{}",
                     saved.id,
-                    saved.folder.as_deref().unwrap_or("")
+                    saved.folder.as_deref().unwrap_or(""),
+                    if live { " (live-reloaded)" } else { "" }
                 );
             }
         }
         DissectorsCmd::Remove { id, json } => {
             let remaining =
                 crate::dissectors::delete_dissector_folder(&paths.dissectors_dir, &id)?;
+            let live = refresh_daemon_dissector_catalog(cfg, paths).await;
             if json {
                 println!(
                     "{}",
@@ -3051,10 +3211,14 @@ async fn handle_dissectors_cli(
                         "ok": true,
                         "deleted": id,
                         "count": remaining.len(),
+                        "live_reloaded": live,
                     }))?
                 );
             } else {
-                println!("Removed user dissector folder '{id}'.");
+                println!(
+                    "Removed user dissector folder '{id}'{}.",
+                    if live { " (live-reloaded)" } else { "" }
+                );
             }
         }
     }
@@ -3223,7 +3387,7 @@ async fn handle_rewrites_cli(
                 ai_generated: false,
                 ai_batch_id: String::new(),
                 ai_topic: String::new(),
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: crate::time_util::now_rfc3339(),
             };
             let norm = normalize_rule(candidate)?;
             let mut rules = load_or_seed_rules(&paths.rewrites_file)?;
@@ -3371,15 +3535,14 @@ async fn handle_rewrites_cli(
         }
         RewritesCmd::Hits { limit, json } => {
             let mut hits = Vec::new();
-            if paths.rewrite_hits_log.is_file() {
-                if let Ok(raw) = std::fs::read_to_string(&paths.rewrite_hits_log) {
+            if paths.rewrite_hits_log.is_file()
+                && let Ok(raw) = std::fs::read_to_string(&paths.rewrite_hits_log) {
                     for line in raw.lines().rev().take(limit.max(1)) {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
                             hits.push(v);
                         }
                     }
                 }
-            }
             if json {
                 println!(
                     "{}",

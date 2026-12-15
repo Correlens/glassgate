@@ -195,7 +195,9 @@ pub fn is_supported_native_binary(bytes: &[u8]) -> bool {
 async fn fetch_github_json(path: &str, token: Option<&str>) -> Result<(u16, String)> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls_cfg = ClientConfig::builder()
+    let tls_cfg = ClientConfig::builder_with_provider(crate::proxy::shared_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .context("TLS protocol versions")?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_cfg));

@@ -3,9 +3,9 @@ use crate::config::{AppPaths, atomic_write_text, chown_to_effective_user, effect
 use crate::host::manifest::{
     AlterationKind, SystemManifest, clear_alteration_kind, record_alteration,
 };
+use crate::time_util::validity_ymd_window;
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use chrono::{Datelike, Duration, Utc};
 use dashmap::DashMap;
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -195,7 +195,7 @@ impl CaAuthority {
         } else {
             let tag = custom_alpn
                 .iter()
-                .map(|p| hex::encode(p))
+                .map(hex::encode)
                 .collect::<Vec<_>>()
                 .join(",");
             format!("{key}#alpn:{tag}")
@@ -214,10 +214,13 @@ impl CaAuthority {
         let chain = vec![leaf_cert.der().clone(), self.ca_der.clone()];
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.leaf_key_der.clone()));
 
-        let mut server_cfg = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(chain, key_der)
-            .with_context(|| format!("build rustls ServerConfig for {key}"))?;
+        let mut server_cfg =
+            ServerConfig::builder_with_provider(crate::proxy::shared_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .context("TLS protocol versions")?
+                .with_no_client_auth()
+                .with_single_cert(chain, key_der)
+                .with_context(|| format!("build rustls ServerConfig for {key}"))?;
         let mut alpn = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         for p in custom_alpn {
             if !alpn.contains(&p) {
@@ -244,11 +247,9 @@ fn random_positive_serial() -> SerialNumber {
 
 fn build_leaf_params(key: &str) -> CertificateParams {
     let mut params = CertificateParams::default();
-    let now = Utc::now().date_naive();
-    let nb = now - Duration::days(1);
-    let na = now + Duration::days(365);
-    params.not_before = date_time_ymd(nb.year(), nb.month() as u8, nb.day() as u8);
-    params.not_after = date_time_ymd(na.year(), na.month() as u8, na.day() as u8);
+    let ((nb_y, nb_m, nb_d), (na_y, na_m, na_d)) = validity_ymd_window(1, 365);
+    params.not_before = date_time_ymd(nb_y, nb_m, nb_d);
+    params.not_after = date_time_ymd(na_y, na_m, na_d);
     // Explicit per-leaf random serial is mandatory because CaAuthority reuses
     // a shared leaf keypair; leaving serial_number=None lets rcgen derive the
     // serial from SHA-256(leaf_key), causing every domain to share one serial
@@ -282,11 +283,9 @@ fn load_existing_ca(cert_path: &Path, key_path: &Path) -> Result<(Certificate, K
 
 fn generate_ca_pair(brand: &Brand) -> Result<(Certificate, KeyPair, String, String)> {
     let mut params = CertificateParams::default();
-    let now = Utc::now().date_naive();
-    let nb = now - Duration::days(1);
-    let na = now + Duration::days(3650);
-    params.not_before = date_time_ymd(nb.year(), nb.month() as u8, nb.day() as u8);
-    params.not_after = date_time_ymd(na.year(), na.month() as u8, na.day() as u8);
+    let ((nb_y, nb_m, nb_d), (na_y, na_m, na_d)) = validity_ymd_window(1, 3650);
+    params.not_before = date_time_ymd(nb_y, nb_m, nb_d);
+    params.not_after = date_time_ymd(na_y, na_m, na_d);
     params.serial_number = Some(random_positive_serial());
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![

@@ -108,11 +108,10 @@ pub fn parse_nmcli_device_dns(stdout: &str) -> (Vec<String>, Vec<String>) {
 
 fn is_sinkhole_addr(server: &str, sinkhole_ip: Option<&str>) -> bool {
     let s = server.trim();
-    if let Some(ip) = sinkhole_ip {
-        if !ip.is_empty() && s.starts_with(ip) {
+    if let Some(ip) = sinkhole_ip
+        && !ip.is_empty() && s.starts_with(ip) {
             return true;
         }
-    }
     s.starts_with("127.0.0.55")
 }
 
@@ -402,9 +401,9 @@ pub fn revert_host_dns_iface_with_cache(dev: &str, cache_dir: Option<&Path>) -> 
     }
 
     // Fallback recovery: pull live DHCP DNS from NetworkManager device metadata or our pre-override snapshot.
-    if nmcli_ok {
-        if let Some((servers, domains)) = read_nmcli_device_dns(&dev) {
-            if apply_resolvectl_recovery(&dev, &servers, &domains).is_ok() {
+    if nmcli_ok
+        && let Some((servers, domains)) = read_nmcli_device_dns(&dev)
+            && apply_resolvectl_recovery(&dev, &servers, &domains).is_ok() {
                 if let Some(dir) = cache_dir {
                     clear_dns_snapshot(dir, &dev);
                 }
@@ -413,11 +412,9 @@ pub fn revert_host_dns_iface_with_cache(dev: &str, cache_dir: Option<&Path>) -> 
                     servers.join(", ")
                 ));
             }
-        }
-    }
 
-    if let Some(dir) = cache_dir {
-        if let Some(snap) = load_dns_snapshot(dir, &dev) {
+    if let Some(dir) = cache_dir
+        && let Some(snap) = load_dns_snapshot(dir, &dev) {
             let clean_servers: Vec<String> = snap
                 .servers
                 .into_iter()
@@ -433,7 +430,6 @@ pub fn revert_host_dns_iface_with_cache(dev: &str, cache_dir: Option<&Path>) -> 
                 ));
             }
         }
-    }
 
     Ok(format!(
         "Reverted DNS on interface '{dev}' back to DHCP / NetworkManager defaults."

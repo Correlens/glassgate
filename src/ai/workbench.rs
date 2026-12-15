@@ -3,8 +3,8 @@ use crate::ai::{LlmApiKind, LlmConfig};
 use crate::collector::{FlowQuery, FlowRecord, mask_flow, mask_json_value, mask_secret_text};
 use crate::policy::simple_unified_diff;
 use crate::rewrite::{RewriteFile, RewriteRule, normalize_rule};
+use crate::time_util::now_rfc3339;
 use anyhow::{Result, anyhow};
-use chrono::Utc;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -128,11 +128,10 @@ pub fn extract_json_value(raw: &str) -> Result<Value> {
     if trimmed.is_empty() {
         anyhow::bail!("LLM returned empty response text");
     }
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-        if v.is_object() || v.is_array() {
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed)
+        && (v.is_object() || v.is_array()) {
             return Ok(v);
         }
-    }
     // Strip ```json ... ``` fenced blocks if present
     if let Some(fence_start) = trimmed.find("```") {
         let after_fence = &trimmed[fence_start + 3..];
@@ -140,21 +139,18 @@ pub fn extract_json_value(raw: &str) -> Result<Value> {
         let after_header = &after_fence[body_start..];
         if let Some(fence_end) = after_header.find("```") {
             let candidate = after_header[..fence_end].trim();
-            if let Ok(v) = serde_json::from_str::<Value>(candidate) {
-                if v.is_object() || v.is_array() {
+            if let Ok(v) = serde_json::from_str::<Value>(candidate)
+                && (v.is_object() || v.is_array()) {
                     return Ok(v);
                 }
-            }
         }
     }
     // Locate outermost '{' ... '}'
-    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        if end >= start {
-            if let Ok(v) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
+    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}'))
+        && end >= start
+            && let Ok(v) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
                 return Ok(v);
             }
-        }
-    }
     anyhow::bail!("Model response did not contain a valid JSON object")
 }
 
@@ -281,7 +277,7 @@ fn rule_from_json_value(
         ai_generated: true,
         ai_batch_id: batch_id.to_string(),
         ai_topic: topic.to_string(),
-        created_at: Utc::now().to_rfc3339(),
+        created_at: now_rfc3339(),
     };
 
     normalize_rule(candidate)
@@ -379,7 +375,7 @@ pub fn synthesize_topic_rules_fallback(
     let tl = topic.to_ascii_lowercase();
     let host = host_hint.unwrap_or("").trim().to_string();
     let proc_s = process_hint.unwrap_or("").trim().to_string();
-    let now = Utc::now().to_rfc3339();
+    let now = now_rfc3339();
     let mut rules = Vec::new();
 
     if tl.contains("telemetry") || tl.contains("beacon") || tl.contains("tracking") || tl.contains("user_id") || tl.contains("device_id") {
@@ -519,14 +515,14 @@ pub fn synthesize_topic_rules_fallback(
 }
 
 pub fn compute_rewrites_diff(existing: &[RewriteRule], staged_additions: &[RewriteRule]) -> String {
-    let before_yaml = serde_yaml::to_string(&RewriteFile {
+    let before_yaml = serde_saphyr::to_string(&RewriteFile {
         version: "1.0".to_string(),
         rules: existing.to_vec(),
     })
     .unwrap_or_default();
     let mut combined = existing.to_vec();
     combined.extend_from_slice(staged_additions);
-    let after_yaml = serde_yaml::to_string(&RewriteFile {
+    let after_yaml = serde_saphyr::to_string(&RewriteFile {
         version: "1.0".to_string(),
         rules: combined,
     })
@@ -666,25 +662,25 @@ impl LiveFilterContract {
 
     pub fn to_api_query_string(&self) -> String {
         let mut parts = Vec::new();
-        if let Some(ref v) = self.q.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(v) = self.q.as_ref().filter(|s| !s.trim().is_empty()) {
             parts.push(format!("q={}", v.trim()));
         }
-        if let Some(ref v) = self.host.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(v) = self.host.as_ref().filter(|s| !s.trim().is_empty()) {
             parts.push(format!("host={}", v.trim()));
         }
-        if let Some(ref v) = self.path.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(v) = self.path.as_ref().filter(|s| !s.trim().is_empty()) {
             parts.push(format!("path={}", v.trim()));
         }
-        if let Some(ref v) = self.process.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(v) = self.process.as_ref().filter(|s| !s.trim().is_empty()) {
             parts.push(format!("process={}", v.trim()));
         }
-        if let Some(ref v) = self.verdict.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(v) = self.verdict.as_ref().filter(|s| !s.trim().is_empty()) {
             parts.push(format!("verdict={}", v.trim()));
         }
-        if let Some(ref v) = self.method.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(v) = self.method.as_ref().filter(|s| !s.trim().is_empty()) {
             parts.push(format!("method={}", v.trim()));
         }
-        if let Some(ref v) = self.dissector.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(v) = self.dissector.as_ref().filter(|s| !s.trim().is_empty()) {
             parts.push(format!("dissector={}", v.trim()));
         }
         if let Some(code) = self.status_code.filter(|&c| c > 0) {
@@ -1350,8 +1346,8 @@ pub fn synthesize_local_flow_analysis(
     }
 
     let mut suggested_rewrites = Vec::new();
-    if preset == "suggest_rules" || is_telemetry || has_dlp || question.to_ascii_lowercase().contains("rule") || question.to_ascii_lowercase().contains("redact") {
-        if let Ok(r) = normalize_rule(RewriteRule {
+    if (preset == "suggest_rules" || is_telemetry || has_dlp || question.to_ascii_lowercase().contains("rule") || question.to_ascii_lowercase().contains("redact"))
+        && let Ok(r) = normalize_rule(RewriteRule {
             id: String::new(),
             name: format!("AI Staged: Redact Identifiers on {}", masked.host),
             description: format!(
@@ -1374,11 +1370,10 @@ pub fn synthesize_local_flow_analysis(
             ai_generated: true,
             ai_batch_id: batch_id.to_string(),
             ai_topic: format!("Flow {} inspection", masked.id),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now_rfc3339(),
         }) {
             suggested_rewrites.push(r);
         }
-    }
 
     let suggested_policy = if is_telemetry {
         Some(SuggestedPolicyAction {

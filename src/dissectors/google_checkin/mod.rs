@@ -38,15 +38,13 @@ fn percent_decode_str(s: &str) -> String {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(hx) = std::str::from_utf8(&b[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hx, 16) {
+        if b[i] == b'%' && i + 2 < b.len()
+            && let Ok(hx) = std::str::from_utf8(&b[i + 1..i + 3])
+                && let Ok(v) = u8::from_str_radix(hx, 16) {
                     out.push(v);
                     i += 3;
                     continue;
                 }
-            }
-        }
         out.push(b[i]);
         i += 1;
     }
@@ -76,22 +74,20 @@ fn decode_url_path_proto(path: &str) -> Option<(String, Value)> {
         let seg = rest.split('/').next().unwrap_or(rest).trim();
         if let Some(raw) = decode_b64_any(seg) {
             let (unpacked, _) = maybe_gunzip(&raw);
-            if looks_like_protobuf(&unpacked) {
-                if let Some(pb) = decode_protobuf_wire(&unpacked, None, None, 0) {
+            if looks_like_protobuf(&unpacked)
+                && let Some(pb) = decode_protobuf_wire(&unpacked, None, None, 0) {
                     return Some((seg.to_string(), pb));
                 }
-            }
         }
     }
     // Generic fallback: check any long base64url path segment (>16 chars)
     for seg in path_only.split('/').filter(|s| s.len() >= 16) {
         if let Some(raw) = decode_b64_any(seg) {
             let (unpacked, _) = maybe_gunzip(&raw);
-            if looks_like_protobuf(&unpacked) {
-                if let Some(pb) = decode_protobuf_wire(&unpacked, None, None, 0) {
+            if looks_like_protobuf(&unpacked)
+                && let Some(pb) = decode_protobuf_wire(&unpacked, None, None, 0) {
                     return Some((seg.to_string(), pb));
                 }
-            }
         }
     }
     None

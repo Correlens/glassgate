@@ -532,14 +532,12 @@ pub fn disable_transparent(
     if let Ok(out) = Command::new("nft")
         .args(["delete", "table", "inet", &cfg.brand.nft_table])
         .output()
-    {
-        if !out.status.success() {
+        && !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if !err.is_empty() && !err.contains("No such file") && !err.contains("does not exist") {
                 hard_err = Some(format!("nft delete table failed (run with sudo): {err}"));
             }
         }
-    }
 
     // 2. Clean iptables nat chain if iptables is installed
     let chain = cfg.brand.nft_table.to_ascii_uppercase();
@@ -576,8 +574,7 @@ pub fn disable_transparent(
     if let Ok(check) = Command::new("iptables")
         .args(["-t", "filter", "-L", &quic_chain, "-n"])
         .output()
-    {
-        if check.status.success() {
+        && check.status.success() {
             for _ in 0..8 {
                 let del = Command::new("iptables")
                     .args(["-t", "filter", "-D", "OUTPUT", "-p", "udp", "--dport", "443", "-j", &quic_chain])
@@ -593,7 +590,6 @@ pub fn disable_transparent(
                 .args(["-t", "filter", "-X", &quic_chain])
                 .output();
         }
-    }
 
     if let Some(err) = hard_err {
         anyhow::bail!(err);

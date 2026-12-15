@@ -97,11 +97,10 @@ pub fn effective_dns_listen_port(cfg: &AppConfig, runtime: Option<&str>) -> u16 
 pub fn detect_container_runtime() -> Option<String> {
     // Prefer rootless Podman on Linux desktop hosts, fallback to Docker
     for bin in ["podman", "docker"] {
-        if let Ok(out) = Command::new(bin).arg("--version").output() {
-            if out.status.success() {
+        if let Ok(out) = Command::new(bin).arg("--version").output()
+            && out.status.success() {
                 return Some(bin.to_string());
             }
-        }
     }
     None
 }
@@ -291,9 +290,9 @@ pub fn enable_sidecar(
         ]),
     );
 
-    if route_host {
-        if let Some(dev) = detect_default_interface() {
-            if route_host_dns_iface_with_cache(
+    if route_host
+        && let Some(dev) = detect_default_interface()
+            && route_host_dns_iface_with_cache(
                 &dev,
                 &cfg.dns_listen_ip,
                 eff_port,
@@ -315,8 +314,6 @@ pub fn enable_sidecar(
                     ]),
                 );
             }
-        }
-    }
 
     let mut next_cfg = cfg.clone();
     next_cfg.dns_provider = provider;
@@ -325,11 +322,10 @@ pub fn enable_sidecar(
 
 pub fn disable_sidecar(cfg: &AppConfig, paths: Option<&AppPaths>) -> Result<DnsSidecarStatus> {
     let cur_host = host_dns_status(&cfg.dns_listen_ip);
-    if cur_host.sinkhole_routed || cur_host.current_servers.is_empty() || !cur_host.default_route {
-        if let Some(dev) = detect_default_interface() {
+    if (cur_host.sinkhole_routed || cur_host.current_servers.is_empty() || !cur_host.default_route)
+        && let Some(dev) = detect_default_interface() {
             let _ = revert_host_dns_iface_with_cache(&dev, paths.map(|p| p.cache_dir.as_path()));
         }
-    }
     if let Some(rt) = detect_container_runtime() {
         for prov in [DnsProvider::Adguard, DnsProvider::Pihole] {
             let cname = container_name(cfg, prov);

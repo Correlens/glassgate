@@ -1,8 +1,8 @@
 use crate::collector::FlowRecord;
 use crate::config::atomic_write_text;
 use crate::policy::{matches_domain, matches_path};
+use crate::time_util::now_rfc3339;
 use anyhow::{Context, Result};
-use chrono::Utc;
 use dashmap::DashMap;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -404,14 +404,14 @@ pub fn compile_dlp_catalog(custom_file: Option<&DlpCatalogFile>) -> DlpCatalogSt
 }
 
 pub fn load_or_seed_dlp_catalog(path: &Path) -> DlpCatalogFile {
-    if path.exists() {
-        if let Ok(raw) = fs::read_to_string(path) {
-            if let Ok(parsed) = serde_yaml::from_str::<DlpCatalogFile>(&raw) {
-                return parsed;
-            }
-            if let Ok(parsed) = serde_json::from_str::<DlpCatalogFile>(&raw) {
-                return parsed;
-            }
+    if path.exists()
+        && let Ok(raw) = fs::read_to_string(path)
+    {
+        if let Ok(parsed) = serde_saphyr::from_str::<DlpCatalogFile>(&raw) {
+            return parsed;
+        }
+        if let Ok(parsed) = serde_json::from_str::<DlpCatalogFile>(&raw) {
+            return parsed;
         }
     }
     DlpCatalogFile {
@@ -424,7 +424,7 @@ pub fn load_or_seed_dlp_catalog(path: &Path) -> DlpCatalogFile {
 pub fn atomic_save_dlp_catalog(doc: &DlpCatalogFile, path: &Path) -> Result<()> {
     let yaml = format!(
         "# Configurable DLP Secret Detection Catalog (built-ins + custom detectors)\n{}",
-        serde_yaml::to_string(doc)?
+        serde_saphyr::to_string(doc)?
     );
     atomic_write_text(path, &yaml, 0o644)
 }
@@ -549,7 +549,7 @@ pub fn normalize_fingerprint_rule(mut r: FingerprintRule) -> Result<FingerprintR
     r.host = r.host.trim().to_string();
     r.path = r.path.trim().to_string();
     if r.created_at.trim().is_empty() {
-        r.created_at = Utc::now().to_rfc3339();
+        r.created_at = now_rfc3339();
     }
     Ok(r)
 }

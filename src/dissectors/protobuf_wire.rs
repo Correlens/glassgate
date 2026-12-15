@@ -230,36 +230,31 @@ fn decode_bytes_heuristically(slice: &[u8], schema: Option<&SchemaMap>, depth: u
             if let Some(sub) = decode_protobuf_wire(&unpacked, schema, None, depth + 1) {
                 return json!({ "_gzip_protobuf": sub });
             }
-            if let Ok(s) = std::str::from_utf8(&unpacked) {
-                if is_mostly_printable(s) {
+            if let Ok(s) = std::str::from_utf8(&unpacked)
+                && is_mostly_printable(s) {
                     if let Ok(j) = serde_json::from_str::<Value>(s.trim()) {
                         return json!({ "_gzip_json": j });
                     }
                     return json!({ "_gzip_text": s });
                 }
-            }
         }
     }
     // Try UTF-8 string / JSON first if cleanly printable
-    if let Ok(s) = std::str::from_utf8(slice) {
-        if is_mostly_printable(s) {
+    if let Ok(s) = std::str::from_utf8(slice)
+        && is_mostly_printable(s) {
             let trimmed = s.trim();
-            if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
-            {
-                if let Ok(j) = serde_json::from_str::<Value>(trimmed) {
+            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+                && let Ok(j) = serde_json::from_str::<Value>(trimmed) {
                     return j;
                 }
-            }
             return json!(s);
         }
-    }
     // Otherwise try nested protobuf wire
-    if depth < 8 && looks_like_protobuf(slice) {
-        if let Some(sub) = decode_protobuf_wire(slice, schema, None, depth + 1) {
+    if depth < 8 && looks_like_protobuf(slice)
+        && let Some(sub) = decode_protobuf_wire(slice, schema, None, depth + 1) {
             return sub;
         }
-    }
     // Binary hex preview
     let preview_len = slice.len().min(64);
     let suffix = if slice.len() > preview_len {
@@ -272,6 +267,53 @@ fn decode_bytes_heuristically(slice: &[u8], schema: Option<&SchemaMap>, depth: u
         hex::encode(&slice[..preview_len]),
         suffix
     ))
+}
+
+/// Recursively parse a protobuf field-map JSON document into a `SchemaMap`.
+pub fn parse_schema_json(raw_json: &str) -> SchemaMap {
+    let mut map: SchemaMap = HashMap::new();
+    let Ok(root) = serde_json::from_str::<Value>(raw_json) else {
+        return map;
+    };
+    let Some(obj) = root.as_object() else {
+        return map;
+    };
+    for (msg_name, fields_val) in obj {
+        let mut f_map: HashMap<u32, FieldMeta> = HashMap::new();
+        if let Some(fobj) = fields_val.as_object() {
+            for (num_str, meta_val) in fobj {
+                if let Ok(num) = num_str.parse::<u32>() {
+                    let name = meta_val
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let message_type = meta_val
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let mut value_map = HashMap::new();
+                    if let Some(vm) = meta_val.get("value_map").and_then(|v| v.as_object()) {
+                        for (k, v) in vm {
+                            if let Some(s) = v.as_str() {
+                                value_map.insert(k.clone(), s.to_string());
+                            }
+                        }
+                    }
+                    f_map.insert(
+                        num,
+                        FieldMeta {
+                            name,
+                            message_type,
+                            value_map,
+                        },
+                    );
+                }
+            }
+        }
+        map.insert(msg_name.clone(), f_map);
+    }
+    map
 }
 
 /// Recursively search a decoded JSON structure for interesting strings/identifiers.

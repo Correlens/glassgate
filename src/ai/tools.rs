@@ -4,17 +4,25 @@ use crate::ai::semantic::{
 };
 use crate::ai::workbench::{LlmTelemetryMeta, PROMPT_INJECTION_GUARD_SYSTEM};
 use crate::collector::{
-    FlowQuery, FlowRecord, mask_json_value, mask_secret_text, synthesize_flow_pcap_bytes,
+    FlowQuery, FlowRecord, mask_json_value, mask_secret_text, scan_dlp, synthesize_flow_pcap_bytes,
 };
 use crate::config::{AppConfig, AppPaths, save_config};
-use crate::dissectors::{CustomRule, CustomRulesFile, registered_dissectors, save_custom_rules};
+use crate::dissectors::{
+    CustomRule, CustomRulesFile, DissectionInput, delete_dissector_folder,
+    install_dissector_plugin, list_optional_dissector_plugins, load_dissector_catalog,
+    save_custom_rules, set_dissector_enabled,
+};
 use crate::fingerprints::{
     FingerprintRule, atomic_save_fingerprints, evaluate_fingerprints, normalize_fingerprint_rule,
 };
-use crate::policy::{EgressPolicy, atomic_save_policy, build_rule_preview};
-use crate::proxy::{MAX_BUFFERED_BODY_BYTES, ProxyContext, send_upstream_request};
+use crate::policy::{EgressPolicy, atomic_save_policy, build_rule_preview, evaluate_policy};
+use crate::proxy::{
+    MAX_BUFFERED_BODY_BYTES, ProxyContext, dissect_with_active_catalog, is_self_proxy_target,
+    reload_dissector_catalog, send_upstream_request,
+};
 use crate::rewrite::{RewriteRule, atomic_save_rules, dry_run_test, normalize_rule};
 use crate::sharkd::SharkdBridge;
+use crate::time_util::{now_rfc3339, now_rfc3339_and_epoch};
 use http_body_util::{BodyExt, Limited};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -406,7 +414,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "apply_telemetry_fixture".into(),
-            description: "Load and merge any built-in or user-created egress telemetry template into egress.yaml with automatic deduplication (call list_telemetry_fixtures to see all available IDs including 'ai-coding-clis', 'qoder-ide-telemetry', 'ide-crash-analytics', 'all-learned-telemetry', and custom templates).".into(),
+            description: "Load and merge any built-in or user-imported egress telemetry template into egress.yaml with automatic deduplication (call list_telemetry_fixtures to see all active & optional plugin IDs including 'ai-coding-clis', 'ide-crash-analytics', 'all-learned-telemetry', and imported plugin templates).".into(),
             parameters: json!({
                 "type": "object",
                 "required": ["fixture_id"],
@@ -419,13 +427,13 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "manage_egress_templates".into(),
-            description: "Unapply a template from egress.yaml, or add/edit/delete custom egress templates in ~/.config/glassgate/templates/egress/.".into(),
+            description: "Import an optional egress template plugin, unapply a template from egress.yaml, or add/edit/delete custom egress templates in ~/.config/glassgate/templates/egress/.".into(),
             parameters: json!({
                 "type": "object",
                 "required": ["operation", "id"],
                 "properties": {
-                    "operation": { "type": "string", "enum": ["unapply", "upsert", "delete"] },
-                    "id": { "type": "string", "description": "Template ID (alphanumeric/hyphen/underscore)" },
+                    "operation": { "type": "string", "enum": ["import_plugin", "unapply", "upsert", "delete"] },
+                    "id": { "type": "string", "description": "Template ID or .yaml path" },
                     "name": { "type": "string" },
                     "category": { "type": "string", "default": "ai_agents" },
                     "recommended_action": { "type": "string", "enum": ["sinkhole", "block", "sinkhole_and_block"], "default": "sinkhole_and_block" },
@@ -439,18 +447,30 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "list_dissectors".into(),
-            description: "List all modular L7 protocol dissectors (built-in dissectors/<id>/ folders and custom user dissectors) with their enabled state, priority, and category.".into(),
+            description: "List all active modular L7 protocol dissectors (core dissectors/<id>/ folders and installed plugins) plus optional loadable plugins in plugins/dissectors/.".into(),
             parameters: json!({ "type": "object", "properties": {} }),
         },
         LlmToolDef {
             name: "toggle_dissector".into(),
-            description: "Enable or disable a built-in or custom L7 protocol dissector at runtime (persists to ~/.config/glassgate/dissectors/<id>/manifest.json).".into(),
+            description: "Enable or disable a built-in or installed plugin L7 protocol dissector at runtime (persists to ~/.config/glassgate/dissectors/<id>/manifest.json).".into(),
             parameters: json!({
                 "type": "object",
                 "required": ["id", "enabled"],
                 "properties": {
-                    "id": { "type": "string", "description": "Dissector ID from list_dissectors (e.g. 'qoder_cosy', 'otlp_telemetry', 'clearcut', 'llm_api')" },
+                    "id": { "type": "string", "description": "Dissector ID from list_dissectors (e.g. 'otlp_telemetry', 'clearcut', 'llm_api', or an installed plugin)" },
                     "enabled": { "type": "boolean" }
+                }
+            }),
+        },
+        LlmToolDef {
+            name: "manage_dissector_plugins".into(),
+            description: "List, install (load), or remove optional L7 dissector plugins (from plugins/dissectors/<id> or a local plugin directory) into ~/.config/glassgate/dissectors/.".into(),
+            parameters: json!({
+                "type": "object",
+                "required": ["operation"],
+                "properties": {
+                    "operation": { "type": "string", "enum": ["list", "install", "remove"] },
+                    "id": { "type": "string", "description": "Plugin ID (e.g. 'qoder_cosy', 'anticells_runner') or path to a plugin directory" }
                 }
             }),
         },
@@ -861,16 +881,93 @@ pub async fn execute_tool(
                     .unwrap_or_default()
             };
             let is_tls = scheme.eq_ignore_ascii_case("https") || port == 443;
+            {
+                let cfg_snap = harness
+                    .config
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if is_self_proxy_target(&cfg_snap, &host, port) {
+                    return Err(format!(
+                        "Refused self-proxy replay loop targeting own proxy listener ({host}:{port})"
+                    ));
+                }
+            }
+            let eval = {
+                let pol = harness.policy.read().unwrap_or_else(|e| e.into_inner());
+                evaluate_policy(
+                    &pol,
+                    &host,
+                    Some("ggate-replay"),
+                    is_tls.then_some(host.as_str()),
+                    Some(&path),
+                )
+            };
+            let req_preview = crate::proxy::preview_bytes(&body_bytes, 65_536);
+            let dlp_alerts = scan_dlp(&headers, &req_preview);
+            if !eval.allowed {
+                let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
+                harness.collector.record(FlowRecord {
+                    id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+                    timestamp,
+                    ts_epoch,
+                    proto: "HTTP/1.1".to_string(),
+                    method: method.clone(),
+                    scheme: scheme.clone(),
+                    host: host.clone(),
+                    sni: if is_tls { host.clone() } else { String::new() },
+                    path: path.clone(),
+                    dst_ip: String::new(),
+                    dst_port: port,
+                    src_port: 0,
+                    process: "ggate-replay".to_string(),
+                    pid: std::process::id(),
+                    uid: None,
+                    container: None,
+                    status_code: 403,
+                    duration_ms: 0,
+                    req_bytes: body_bytes.len(),
+                    resp_bytes: 0,
+                    verdict: "BLOCKED".to_string(),
+                    rule_name: eval.rule_name.clone(),
+                    reason: eval.reason.clone(),
+                    req_headers: headers,
+                    resp_headers: Vec::new(),
+                    req_body_preview: req_preview,
+                    resp_body_preview: String::new(),
+                    req_body_b64: None,
+                    resp_body_b64: None,
+                    dlp_alerts,
+                    rewrites: Vec::new(),
+                    matched_fingerprints: Vec::new(),
+                    dissection: None,
+                    pinned: false,
+                    passthrough: false,
+                });
+                return Err(format!(
+                    "Replay blocked by egress policy ({}): {}",
+                    eval.rule_name, eval.reason
+                ));
+            }
+
+            let req_ct = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            let prefer_h2 = req_ct.to_ascii_lowercase().contains("application/grpc")
+                || req_ct.to_ascii_lowercase().contains("application/connect+");
+            let started = std::time::Instant::now();
             let (resp, dst_ip, h2) = send_upstream_request(
                 &harness.proxy_ctx,
                 is_tls,
-                false,
+                prefer_h2,
                 &host,
                 port,
                 &method,
                 &path,
                 &headers,
-                body_bytes,
+                body_bytes.clone(),
             )
             .await
             .map_err(|e| format!("Replay failed: {e}"))?;
@@ -885,7 +982,70 @@ pub async fn execute_tool(
                 .await
                 .map(|c| c.to_bytes().to_vec())
                 .unwrap_or_default();
+            let resp_ct = r_hdrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            let dissection = {
+                let custom = harness.custom_rules.read().unwrap_or_else(|e| e.into_inner());
+                dissect_with_active_catalog(
+                    &DissectionInput {
+                        method: &method,
+                        host: &host,
+                        path: &path,
+                        req_headers: &headers,
+                        req_content_type: &req_ct,
+                        req_body: &body_bytes,
+                        resp_content_type: &resp_ct,
+                        resp_body: &collected,
+                    },
+                    &custom,
+                )
+            };
             let preview = crate::proxy::preview_bytes(&collected, 8000);
+            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
+            harness.collector.record(FlowRecord {
+                id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+                timestamp,
+                ts_epoch,
+                proto: if h2 { "HTTP/2" } else { "HTTP/1.1" }.to_string(),
+                method: method.clone(),
+                scheme: scheme.clone(),
+                host: host.clone(),
+                sni: if is_tls { host.clone() } else { String::new() },
+                path: path.clone(),
+                dst_ip: dst_ip.clone(),
+                dst_port: port,
+                src_port: 0,
+                process: "ggate-replay".to_string(),
+                pid: std::process::id(),
+                uid: None,
+                container: None,
+                status_code: status,
+                duration_ms: started.elapsed().as_millis() as u64,
+                req_bytes: body_bytes.len(),
+                resp_bytes: collected.len(),
+                verdict: if !dlp_alerts.is_empty() && eval.verdict == "ALLOWED" {
+                    "DLP_ALERT".to_string()
+                } else {
+                    eval.verdict
+                },
+                rule_name: eval.rule_name,
+                reason: "Replayed flow via AI/MCP tool".to_string(),
+                req_headers: headers,
+                resp_headers: r_hdrs.clone(),
+                req_body_preview: req_preview,
+                resp_body_preview: preview.clone(),
+                req_body_b64: None,
+                resp_body_b64: None,
+                dlp_alerts,
+                rewrites: Vec::new(),
+                matched_fingerprints: Vec::new(),
+                dissection: Some(dissection),
+                pinned: false,
+                passthrough: false,
+            });
             let safe_preview = if mask_secrets {
                 mask_secret_text(&preview)
             } else {
@@ -995,7 +1155,7 @@ pub async fn execute_tool(
             let op = opt_str(args, "operation").unwrap_or_else(|| "merge".into());
             let apply_now = args.get("apply_now").and_then(|v| v.as_bool()).unwrap_or(false);
             let raw_yaml = harness.policy_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let mut pol: EgressPolicy = serde_yaml::from_str(&raw_yaml).map_err(|e| e.to_string())?;
+            let mut pol: EgressPolicy = serde_saphyr::from_str(&raw_yaml).map_err(|e| e.to_string())?;
 
             let str_vec = |key: &str| -> Option<Vec<String>> {
                 args.get(key).and_then(|v| v.as_array()).map(|arr| {
@@ -1121,7 +1281,7 @@ pub async fn execute_tool(
             if !errs.is_empty() {
                 return Err(format!("Policy validation failed: {}", errs.join("; ")));
             }
-            let new_yaml = serde_yaml::to_string(&pol).map_err(|e| e.to_string())?;
+            let new_yaml = serde_saphyr::to_string(&pol).map_err(|e| e.to_string())?;
             let diff = crate::policy::simple_unified_diff(&raw_yaml, &new_yaml, "a/egress.yaml", "b/egress.yaml");
 
             if apply_now && auto_execute_mutations {
@@ -1236,7 +1396,7 @@ pub async fn execute_tool(
                 } else {
                     "AI Analyst Rule".into()
                 },
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: now_rfc3339(),
             };
             let norm = normalize_rule(candidate).map_err(|e| e.to_string())?;
             let dry_run = opt_str(args, "sample_flow_id")
@@ -1287,7 +1447,7 @@ pub async fn execute_tool(
                 host: opt_str(args, "host").unwrap_or_default(),
                 path: opt_str(args, "path").unwrap_or_default(),
                 ai_generated: true,
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: now_rfc3339(),
             };
             let norm = normalize_fingerprint_rule(candidate).map_err(|e| e.to_string())?;
             let mut fps = harness.fingerprints.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1321,7 +1481,11 @@ pub async fn execute_tool(
         "create_dissector_rule" => {
             let name = opt_str(args, "name").ok_or_else(|| "name is required".to_string())?;
             let plugin = opt_str(args, "plugin").ok_or_else(|| "plugin is required".to_string())?;
-            let valid_plugins: Vec<String> = registered_dissectors().into_iter().map(|d| d.id).collect();
+            let valid_plugins: Vec<String> =
+                load_dissector_catalog(&harness.paths.dissectors_dir)
+                    .into_iter()
+                    .map(|d| d.id)
+                    .collect();
             if !valid_plugins.iter().any(|p| p == &plugin) {
                 return Err(format!("Unknown dissector plugin '{plugin}'"));
             }
@@ -1366,7 +1530,7 @@ pub async fn execute_tool(
                 action_mode: opt_str(args, "action_mode").unwrap_or_else(|| "suggest".into()),
                 auto_threshold: args.get("auto_threshold").and_then(|v| v.as_f64()).unwrap_or(0.90),
                 enforce_action: opt_str(args, "enforce_action").unwrap_or_else(|| "block_path".into()),
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: now_rfc3339(),
             };
             let mut rules = harness.semantic_rules.read().unwrap_or_else(|e| e.into_inner()).clone();
             let norm = normalize_semantic_rule(candidate).map_err(|e| e.to_string())?;
@@ -1378,10 +1542,13 @@ pub async fn execute_tool(
         }
         "list_telemetry_fixtures" => {
             let fixtures = crate::policy::load_egress_templates(&harness.paths.templates_egress_dir);
+            let optional_plugins =
+                crate::policy::list_optional_egress_template_plugins(&harness.paths.templates_egress_dir);
             Ok(json!({
                 "count": fixtures.len(),
                 "templates_dir": harness.paths.templates_egress_dir.display().to_string(),
                 "fixtures": fixtures,
+                "optional_plugins": optional_plugins,
             }))
         }
         "apply_telemetry_fixture" => {
@@ -1450,6 +1617,15 @@ pub async fn execute_tool(
                     .unwrap_or_default()
             };
             match op.to_ascii_lowercase().as_str() {
+                "import_plugin" | "import" => {
+                    let (saved, all) = crate::policy::import_egress_template_plugin(
+                        &harness.paths.templates_egress_dir,
+                        &id,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    ui_actions.push(json!({ "type": "refresh_rules", "layer": "policy" }));
+                    Ok(json!({ "imported": true, "template": saved, "total_templates": all.len() }))
+                }
                 "unapply" => {
                     let raw_yaml = harness.policy_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
                     let (prev, fixture, removed) = crate::policy::unapply_telemetry_fixture_from(
@@ -1510,25 +1686,63 @@ pub async fn execute_tool(
             }
         }
         "list_dissectors" => {
-            let catalog = crate::dissectors::load_dissector_catalog(&harness.paths.dissectors_dir);
+            let catalog = load_dissector_catalog(&harness.paths.dissectors_dir);
+            let optional_plugins = list_optional_dissector_plugins(&harness.paths.dissectors_dir);
             Ok(json!({
                 "count": catalog.len(),
                 "dissectors_dir": harness.paths.dissectors_dir.display().to_string(),
                 "dissectors": catalog,
+                "optional_plugins": optional_plugins,
             }))
         }
         "toggle_dissector" => {
             let id = opt_str(args, "id").ok_or_else(|| "id is required".to_string())?;
             let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            let (updated, catalog) = crate::dissectors::set_dissector_enabled(
+            let (updated, catalog) = set_dissector_enabled(
                 &harness.paths.dissectors_dir,
                 &id,
                 enabled,
             )
             .map_err(|e| e.to_string())?;
-            crate::proxy::reload_dissector_catalog(catalog.clone());
+            reload_dissector_catalog(catalog.clone());
             ui_actions.push(json!({ "type": "refresh_rules", "layer": "dissectors" }));
             Ok(json!({ "ok": true, "dissector": updated, "count": catalog.len() }))
+        }
+        "manage_dissector_plugins" => {
+            let op = opt_str(args, "operation").unwrap_or_else(|| "list".into());
+            match op.to_ascii_lowercase().as_str() {
+                "list" => {
+                    let plugins = list_optional_dissector_plugins(&harness.paths.dissectors_dir);
+                    Ok(json!({ "count": plugins.len(), "plugins": plugins }))
+                }
+                "install" | "load" => {
+                    let id = opt_str(args, "id")
+                        .ok_or_else(|| "id (or plugin path) is required for install".to_string())?;
+                    let (installed, catalog) =
+                        install_dissector_plugin(&harness.paths.dissectors_dir, &id)
+                            .map_err(|e| e.to_string())?;
+                    reload_dissector_catalog(catalog.clone());
+                    ui_actions.push(json!({ "type": "refresh_rules", "layer": "dissectors" }));
+                    Ok(json!({
+                        "installed": true,
+                        "plugin": installed,
+                        "active_dissectors": catalog.len(),
+                    }))
+                }
+                "remove" | "uninstall" | "delete" => {
+                    let id = opt_str(args, "id")
+                        .ok_or_else(|| "id is required for remove".to_string())?;
+                    let catalog = delete_dissector_folder(&harness.paths.dissectors_dir, &id)
+                        .map_err(|e| e.to_string())?;
+                    reload_dissector_catalog(catalog.clone());
+                    ui_actions.push(json!({ "type": "refresh_rules", "layer": "dissectors" }));
+                    Ok(json!({
+                        "removed": id,
+                        "active_dissectors": catalog.len(),
+                    }))
+                }
+                other => Err(format!("Unknown manage_dissector_plugins operation '{other}'")),
+            }
         }
         "manage_dlp_catalog" => {
             let op = opt_str(args, "operation").unwrap_or_else(|| "list".into());
@@ -1663,8 +1877,10 @@ pub async fn execute_tool(
     }
 }
 
+type EndpointCounter = (usize, usize, usize, usize, usize);
+
 fn summarize_patterns(flows: &[FlowRecord]) -> Value {
-    let mut endpoints: BTreeMap<(String, String), (usize, usize, usize, usize, usize)> = BTreeMap::new();
+    let mut endpoints: BTreeMap<(String, String), EndpointCounter> = BTreeMap::new();
     let mut dissectors: HashMap<String, usize> = HashMap::new();
     let mut header_freq: HashMap<String, usize> = HashMap::new();
     let mut json_keys: HashMap<String, usize> = HashMap::new();
@@ -1721,15 +1937,15 @@ fn summarize_patterns(flows: &[FlowRecord]) -> Value {
             })
         })
         .collect();
-    ep_list.sort_by(|a, b| b["requests"].as_u64().cmp(&a["requests"].as_u64()));
+    ep_list.sort_by_key(|v| std::cmp::Reverse(v["requests"].as_u64()));
     ep_list.truncate(25);
 
     let mut top_headers: Vec<(String, usize)> = header_freq.into_iter().collect();
-    top_headers.sort_by(|a, b| b.1.cmp(&a.1));
+    top_headers.sort_by_key(|b| std::cmp::Reverse(b.1));
     top_headers.truncate(20);
 
     let mut top_keys: Vec<(String, usize)> = json_keys.into_iter().collect();
-    top_keys.sort_by(|a, b| b.1.cmp(&a.1));
+    top_keys.sort_by_key(|b| std::cmp::Reverse(b.1));
     top_keys.truncate(25);
 
     json!({
@@ -1742,6 +1958,7 @@ fn summarize_patterns(flows: &[FlowRecord]) -> Value {
     })
 }
 
+#[allow(clippy::result_large_err)]
 pub async fn run_agent_chat(
     harness: &ToolHarness,
     messages_in: &[ChatMessageInput],
@@ -1788,8 +2005,8 @@ pub async fn run_agent_chat(
         ui_ctx.pcap_filter.as_deref().unwrap_or("none"),
         ui_ctx.selected_pcap_frame.map(|n| n.to_string()).unwrap_or_else(|| "none".into()),
     );
-    if let Some(ref fid) = ui_ctx.selected_flow_id {
-        if let Some(f) = harness.collector.get_flow(fid, mask_secrets) {
+    if let Some(ref fid) = ui_ctx.selected_flow_id
+        && let Some(f) = harness.collector.get_flow(fid, mask_secrets) {
             ctx_summary.push_str(&format!(
                 "\nFocused Flow Summary: {} {}://{}{} (process={}, status={}, verdict={}, dissector={})",
                 f.method,
@@ -1802,7 +2019,6 @@ pub async fn run_agent_chat(
                 f.dissection.as_ref().and_then(|d| d.get("dissector")).and_then(|v| v.as_str()).unwrap_or("none")
             ));
         }
-    }
 
     let sys_prompt = format!(
         "You are the Glassgate AI Analyst & Harness Controller.\n\

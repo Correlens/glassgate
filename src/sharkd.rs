@@ -1,9 +1,10 @@
+use crate::time_util::system_time_to_rfc3339;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
@@ -231,7 +232,7 @@ protobuf.try_dissect_as_string: TRUE
                         let modified = meta
                             .modified()
                             .ok()
-                            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
+                            .map(system_time_to_rfc3339)
                             .unwrap_or_default();
                         let fname = e.file_name().to_string_lossy().into_owned();
                         let rel_name = if folder.is_empty() {
@@ -471,6 +472,7 @@ protobuf.try_dissect_as_string: TRUE
         })?;
         let mut cmd = Command::new(bin);
         cmd.arg("-")
+            .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
@@ -515,25 +517,30 @@ async fn send_rpc_line(proc: &mut SharkdProc, method: &str, params: &Value) -> R
         .map_err(|e| anyhow::anyhow!("sharkd write failed: {e}"))?;
     let _ = proc.stdin.flush().await;
 
-    // Skip non-JSON startup banners or Protobuf warning lines printed by sharkd on stdout
-    for _ in 0..256 {
-        let mut resp_line = String::new();
-        let n = proc.stdout.read_line(&mut resp_line).await?;
-        if n == 0 {
-            anyhow::bail!("sharkd process closed stdout");
+    // Skip non-JSON startup banners or Protobuf warning lines printed by sharkd on stdout,
+    // bounded by a strict 15-second IPC timeout so a wedged sharkd never deadlocks the mutex.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        for _ in 0..256 {
+            let mut resp_line = String::new();
+            let n = proc.stdout.read_line(&mut resp_line).await?;
+            if n == 0 {
+                anyhow::bail!("sharkd process closed stdout");
+            }
+            let trimmed = resp_line.trim();
+            if trimmed.is_empty() || !trimmed.starts_with('{') {
+                continue;
+            }
+            let parsed: Value = serde_json::from_str(trimmed)
+                .with_context(|| format!("invalid sharkd response: {trimmed}"))?;
+            if let Some(err) = parsed.get("error") {
+                anyhow::bail!("sharkd error: {err}");
+            }
+            return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
         }
-        let trimmed = resp_line.trim();
-        if trimmed.is_empty() || !trimmed.starts_with('{') {
-            continue;
-        }
-        let parsed: Value = serde_json::from_str(trimmed)
-            .with_context(|| format!("invalid sharkd response: {trimmed}"))?;
-        if let Some(err) = parsed.get("error") {
-            anyhow::bail!("sharkd error: {err}");
-        }
-        return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
-    }
-    anyhow::bail!("sharkd produced too many non-JSON lines without a JSON-RPC response")
+        anyhow::bail!("sharkd produced too many non-JSON lines without a JSON-RPC response")
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("sharkd JSON-RPC timed out after 15s"))?
 }
 
 fn collect_proto_files_rec(base: &Path, cur: &Path, out: &mut Vec<String>) {
@@ -548,11 +555,9 @@ fn collect_proto_files_rec(base: &Path, cur: &Path, out: &mut Vec<String>) {
             .extension()
             .and_then(|s| s.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("proto"))
-        {
-            if let Ok(rel) = p.strip_prefix(base) {
+            && let Ok(rel) = p.strip_prefix(base) {
                 out.push(rel.display().to_string());
             }
-        }
     }
 }
 

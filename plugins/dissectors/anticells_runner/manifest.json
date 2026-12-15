@@ -1,0 +1,18 @@
+{
+  "id": "anticells_runner",
+  "name": "RunnerService gRPC (Anticells)",
+  "priority": 15,
+  "category": "rpc",
+  "enabled": true,
+  "builtin": false,
+  "protocol": "Connect-RPC / gRPC (Schema)",
+  "description": "Optional loadable schema-driven protobuf gRPC dissector for runner.v1.RunnerService (Register, PullJobs, ReportResults, JobSpec, Credentials, JobEvent).",
+  "paths": ["/runner.v1.RunnerService/"],
+  "delegate_plugin": "connect_rpc",
+  "schema_file": "schema.json",
+  "grpc_methods": {
+    "Register": { "request": "RegisterRequest", "response": "RegisterResponse" },
+    "PullJobs": { "request": "PullJobsRequest", "response": "PullJobsResponse" },
+    "ReportResults": { "request": "ReportResultsRequest", "response": "ReportResultsResponse" }
+  }
+}

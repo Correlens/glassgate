@@ -21,14 +21,15 @@ use crate::ai::{
 };
 use crate::brand::{BuildInfo, CHANGELOG_MD, README_MD, SKILL_MD};
 use crate::collector::{
-    FlowCollector, FlowQuery, current_dlp_catalog_state, mask_secret_text, reload_dlp_engine,
-    synthesize_flow_pcap_bytes, synthesize_http_pcap_bytes,
+    FlowCollector, FlowQuery, FlowRecord, current_dlp_catalog_state, mask_secret_text,
+    reload_dlp_engine, scan_dlp, synthesize_flow_pcap_bytes, synthesize_http_pcap_bytes,
 };
 use crate::config::{
     AppConfig, AppPaths, DnsProvider, LoggingMode, atomic_write_text, save_config,
 };
 use crate::dissectors::{
-    CustomRule, DissectionInput, DissectorMeta, delete_dissector_folder, load_dissector_catalog,
+    CustomRule, DissectionInput, DissectorMeta, delete_dissector_folder,
+    install_dissector_plugin, list_optional_dissector_plugins, load_dissector_catalog,
     registered_dissectors, save_custom_rules, set_dissector_enabled, upsert_dissector_folder,
 };
 use crate::dns::{
@@ -50,21 +51,27 @@ use crate::host::manifest::{RuntimePortsSnapshot, SystemManifest, record_runtime
 use crate::host::privilege::{PrivilegedOp, RuntimeContext, execute_privileged};
 use crate::policy::{
     EgressPolicy, TelemetryFixture, apply_telemetry_fixture_from, atomic_save_policy,
-    build_rule_preview, delete_user_egress_template, evaluate_policy, load_egress_templates,
+    build_rule_preview, delete_user_egress_template, evaluate_policy,
+    import_egress_template_plugin, list_optional_egress_template_plugins, load_egress_templates,
     save_user_egress_template, unapply_telemetry_fixture_from, validate_policy,
 };
 use crate::proxy::ProxyContext;
 use crate::proxy::ProxySupervisor;
 use crate::proxy::ca::CaAuthority;
-use crate::proxy::{dissect_with_active_catalog, reload_dissector_catalog, send_upstream_request};
+use crate::proxy::{
+    dissect_with_active_catalog, is_self_proxy_target, reload_dissector_catalog,
+    send_upstream_request,
+};
 use crate::rewrite::{
     RewriteRule, atomic_save_rules, built_in_templates, dry_run_test, normalize_rule,
 };
 use crate::sharkd::SharkdBridge;
+use crate::time_util::{now_rfc3339, now_rfc3339_and_epoch};
 use anyhow::{Context, Result};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{Path as AxumPath, Query, Request as AxumRequest, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -84,22 +91,19 @@ use std::time::{Duration, Instant};
 static CONTROL_PROBES_CACHE: OnceLock<RwLock<Option<(Instant, Value)>>> = OnceLock::new();
 
 pub fn invalidate_control_status_cache() {
-    if let Some(lock) = CONTROL_PROBES_CACHE.get() {
-        if let Ok(mut g) = lock.write() {
+    if let Some(lock) = CONTROL_PROBES_CACHE.get()
+        && let Ok(mut g) = lock.write() {
             *g = None;
         }
-    }
 }
 
 fn cached_slow_control_probes(state: &AppState, cfg: &AppConfig) -> Value {
     let lock = CONTROL_PROBES_CACHE.get_or_init(|| RwLock::new(None));
-    if let Ok(g) = lock.read() {
-        if let Some((ts, ref val)) = *g {
-            if ts.elapsed() < Duration::from_secs(5) {
+    if let Ok(g) = lock.read()
+        && let Some((ts, ref val)) = *g
+            && ts.elapsed() < Duration::from_secs(5) {
                 return val.clone();
             }
-        }
-    }
     let dns = sidecar_status(cfg, Some(&state.paths));
     let manifest = SystemManifest::load(&state.paths.manifest_file, &cfg.brand.slug);
     let cache = state.paths.cache_stats();
@@ -171,21 +175,16 @@ fn check_auth(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) 
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-    {
-        if let Some(tok) = auth
+        && let Some(tok) = auth
             .strip_prefix("Bearer ")
             .or_else(|| auth.strip_prefix("bearer "))
-        {
-            if constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()) {
+            && constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()) {
                 return true;
             }
-        }
-    }
-    if let Some(tok) = query_token {
-        if constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()) {
+    if let Some(tok) = query_token
+        && constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()) {
             return true;
         }
-    }
     false
 }
 
@@ -200,18 +199,37 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Additional CSRF/Origin guard for state-changing privileged routes:
-/// if a browser sends an `Origin` header, it MUST be loopback (127.0.0.1 / localhost / [::1]).
-fn check_same_origin(headers: &HeaderMap) -> bool {
+/// Additional CSRF/Origin guard for state-changing routes:
+/// if a browser sends an `Origin` header, its parsed host MUST be strictly loopback
+/// (`127.0.0.1`, `localhost`, or `[::1]` / `::1`) — never a prefix match like `localhost.evil.com`.
+pub(crate) fn check_same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
-    let lower = origin.trim().to_ascii_lowercase();
-    lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("http://[::1]")
-        || lower.starts_with("https://127.0.0.1")
-        || lower.starts_with("https://localhost")
+    let trimmed = origin.trim();
+    let Ok(uri) = trimmed.parse::<Uri>() else {
+        return false;
+    };
+    let scheme_ok = matches!(uri.scheme_str(), Some("http" | "https"));
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let clean_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    scheme_ok && matches!(clean_host.as_str(), "127.0.0.1" | "localhost" | "::1")
+}
+
+async fn enforce_loopback_origin_middleware(req: AxumRequest, next: Next) -> Response {
+    if matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    ) && !check_same_origin(req.headers())
+    {
+        return forbidden_origin();
+    }
+    next.run(req).await
 }
 
 fn unauthorized() -> Response {
@@ -328,6 +346,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/policy/fixtures",
             get(api_get_policy_fixtures).post(api_save_policy_fixture),
         )
+        .route(
+            "/api/policy/fixtures/import",
+            post(api_import_policy_fixture_plugin),
+        )
         .route("/api/policy/fixtures/{id}", delete(api_delete_policy_fixture))
         .route(
             "/api/policy/fixtures/apply",
@@ -350,8 +372,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/rewrites/hits",
             get(api_rewrite_hits).delete(api_clear_rewrite_hits),
         )
-        // L7 Dissectors
+        // L7 Dissectors & Loadable Plugins
         .route("/api/dissectors", get(api_get_dissectors))
+        .route(
+            "/api/dissectors/plugins",
+            get(api_get_dissector_plugins).post(api_install_dissector_plugin),
+        )
         .route("/api/dissectors/{id}/toggle", post(api_toggle_dissector))
         .route("/api/dissectors/folder", post(api_save_dissector_folder))
         .route(
@@ -372,6 +398,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Embedded offline SPA assets
         .route("/", get(serve_index))
         .route("/{*path}", get(serve_static))
+        .layer(middleware::from_fn(enforce_loopback_origin_middleware))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(csp),
@@ -542,7 +569,7 @@ fn sync_runtime_ports_after_proxy_change(
 ) {
     let cfg = state.config.read().unwrap().clone();
     let my_pid = std::process::id();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = now_rfc3339();
     let mut merged: Vec<PortReassignment> = Vec::new();
     if let Some(mut inst) = read_running_instance(&state.paths, &cfg) {
         if inst.pid == my_pid {
@@ -736,11 +763,10 @@ async fn api_update_settings(
             .filter(|s| !s.is_empty())
             .collect();
     }
-    if let Some(ref dp) = body.dns_provider {
-        if let Ok(p) = dp.parse::<DnsProvider>() {
+    if let Some(ref dp) = body.dns_provider
+        && let Ok(p) = dp.parse::<DnsProvider>() {
             draft.dns_provider = p;
         }
-    }
     if let Some(p) = body.http_proxy_port {
         if p == 0 {
             return (
@@ -754,19 +780,17 @@ async fn api_update_settings(
             listeners_changed = true;
         }
     }
-    if let Some(p) = body.socks5_port {
-        if draft.socks5_port != p {
+    if let Some(p) = body.socks5_port
+        && draft.socks5_port != p {
             draft.socks5_port = p;
             listeners_changed = true;
         }
-    }
-    if let Some(p) = body.transparent_port {
-        if draft.transparent_port != p {
+    if let Some(p) = body.transparent_port
+        && draft.transparent_port != p {
             draft.transparent_port = p;
             listeners_changed = true;
             firewall_ports_changed = true;
         }
-    }
     if let Some(ports) = body.transparent_ports {
         let mut clean: Vec<u16> = ports.into_iter().filter(|&p| p > 0).collect();
         clean.sort_unstable();
@@ -782,12 +806,11 @@ async fn api_update_settings(
             firewall_ports_changed = true;
         }
     }
-    if let Some(all_p) = body.transparent_all_ports {
-        if draft.transparent_all_ports != all_p {
+    if let Some(all_p) = body.transparent_all_ports
+        && draft.transparent_all_ports != all_p {
             draft.transparent_all_ports = all_p;
             firewall_ports_changed = true;
         }
-    }
     if let Some(ap) = body.auto_passthrough_on_tls_error {
         draft.auto_passthrough_on_tls_error = ap;
     }
@@ -973,11 +996,10 @@ async fn api_control_routing(
         }
         "proxy" => {
             let fw_before = fw_status(&cfg);
-            if fw_before.active {
-                if let Err(e) = run_priv_blocking(PrivilegedOp::FirewallDisable, cfg.clone(), paths.clone()).await {
+            if fw_before.active
+                && let Err(e) = run_priv_blocking(PrivilegedOp::FirewallDisable, cfg.clone(), paths.clone()).await {
                     return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response();
                 }
-            }
             match state.supervisor.start().await {
                 Ok(st) => {
                     sync_runtime_ports_after_proxy_change(&state, &st.port_reassignments);
@@ -1102,11 +1124,10 @@ async fn api_control_dns(
     }
     let snap = {
         let mut cfg = state.config.write().unwrap();
-        if let Some(ref p) = body.provider {
-            if let Ok(prov) = p.parse::<DnsProvider>() {
+        if let Some(ref p) = body.provider
+            && let Ok(prov) = p.parse::<DnsProvider>() {
                 cfg.dns_provider = prov;
             }
-        }
         cfg.clone()
     };
     let _ = save_config(&snap, &state.paths.config_file);
@@ -1133,8 +1154,8 @@ async fn api_control_dns(
                             "{msg} Fresh random Pi-hole admin password provisioned — use Show or Copy below."
                         );
                     }
-                    if body.route_host {
-                        if let (Ok(ip), Some(iface)) =
+                    if body.route_host
+                        && let (Ok(ip), Some(iface)) =
                             (snap.dns_listen_ip.parse(), detect_default_interface())
                         {
                             match run_priv_blocking(
@@ -1152,7 +1173,6 @@ async fn api_control_dns(
                                 Err(e) => msg = format!("{msg} (Host DNS route skipped: {e})"),
                             }
                         }
-                    }
                     Json(json!({ "ok": true, "message": msg, "dns": sidecar_status(&snap, Some(&paths)) })).into_response()
                 }
                 Err(e) => (
@@ -1169,8 +1189,8 @@ async fn api_control_dns(
             let needs_revert = cur_dns.sinkhole_routed
                 || cur_dns.current_servers.is_empty()
                 || !cur_dns.default_route;
-            if needs_revert && !ctx.is_container {
-                if let Some(iface) = detect_default_interface() {
+            if needs_revert && !ctx.is_container
+                && let Some(iface) = detect_default_interface() {
                     match run_priv_blocking(
                         PrivilegedOp::DnsRevert { interface: iface },
                         snap.clone(),
@@ -1190,7 +1210,6 @@ async fn api_control_dns(
                         }
                     }
                 }
-            }
             let snap_c = snap.clone();
             let paths_c = paths.clone();
             let stop_res =
@@ -1812,11 +1831,10 @@ async fn api_ai_decision_enqueue(
             ..Default::default()
         }
     };
-    if let Some(ref q) = payload.custom_question {
-        if !q.trim().is_empty() {
+    if let Some(ref q) = payload.custom_question
+        && !q.trim().is_empty() {
             rule.prompt = q.trim().to_string();
         }
-    }
     if let Some(m) = payload.mask_secrets {
         rule.inputs.mask_secrets = m;
     }
@@ -2235,7 +2253,7 @@ async fn api_ai_rewrite_commit_batch(
     let topic = payload
         .topic
         .unwrap_or_else(|| "AI Staged Rule Batch".to_string());
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = now_rfc3339();
 
     let mut staged_rules = Vec::with_capacity(payload.rules.len());
     let mut rule_ids = Vec::with_capacity(payload.rules.len());
@@ -2683,7 +2701,45 @@ async fn api_flow_detail(
         return unauthorized();
     }
     let mask = state.mask_secrets.load(Ordering::Relaxed);
-    if let Some(flow) = state.collector.get_flow(&id, mask) {
+    if let Some(mut flow) = state.collector.get_flow(&id, mask) {
+        // Recompute dissection with the current dissector catalog/schema so archived or
+        // pre-upgrade flows render with the latest named protocol fields.
+        if !mask {
+            let req_body = flow
+                .req_body_b64
+                .as_deref()
+                .and_then(|b| B64.decode(b).ok())
+                .unwrap_or_else(|| flow.req_body_preview.as_bytes().to_vec());
+            let resp_body = flow
+                .resp_body_b64
+                .as_deref()
+                .and_then(|b| B64.decode(b).ok())
+                .unwrap_or_else(|| flow.resp_body_preview.as_bytes().to_vec());
+            let header_ct = |hdrs: &[(String, String)]| {
+                hdrs.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let req_ct = header_ct(&flow.req_headers);
+            let resp_ct = header_ct(&flow.resp_headers);
+            let custom_rules = state
+                .custom_rules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let inp = DissectionInput {
+                method: &flow.method,
+                host: &flow.host,
+                path: &flow.path,
+                req_headers: &flow.req_headers,
+                req_content_type: &req_ct,
+                req_body: &req_body,
+                resp_content_type: &resp_ct,
+                resp_body: &resp_body,
+            };
+            flow.dissection = Some(dissect_with_active_catalog(&inp, &custom_rules));
+        }
         return Json(json!({ "flow": flow, "source": "snapshot" })).into_response();
     }
     // Fallback: check rewrite hits log for a summary record
@@ -2742,6 +2798,8 @@ struct FlowReplayReq {
     headers: Vec<(String, String)>,
     body_text: Option<String>,
     body_b64: Option<String>,
+    /// Force HTTP/2 upstream negotiation (auto-enabled for gRPC/Connect content types).
+    prefer_h2: Option<bool>,
 }
 
 async fn api_flow_replay(
@@ -2767,8 +2825,94 @@ async fn api_flow_replay(
     let is_tls = body.scheme.eq_ignore_ascii_case("https")
         || body.scheme.eq_ignore_ascii_case("wss")
         || body.port == 443;
-    let prefer_h2 = false;
+    {
+        let cfg_snap = state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if is_self_proxy_target(&cfg_snap, &body.host, body.port) {
+            return (
+                StatusCode::LOOP_DETECTED,
+                Json(json!({
+                    "error": format!("Refused self-proxy replay loop targeting {}:{}", body.host, body.port)
+                })),
+            )
+                .into_response();
+        }
+    }
+    let eval = {
+        let pol = state.policy.read().unwrap_or_else(|e| e.into_inner());
+        evaluate_policy(
+            &pol,
+            &body.host,
+            Some("ggate-replay"),
+            is_tls.then_some(body.host.as_str()),
+            Some(&body.path),
+        )
+    };
+    let req_preview = crate::proxy::preview_bytes(&raw_body, 65_536);
+    let dlp_alerts = scan_dlp(&body.headers, &req_preview);
+    if !eval.allowed {
+        let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
+        state.collector.record(FlowRecord {
+            id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+            timestamp,
+            ts_epoch,
+            proto: "HTTP/1.1".to_string(),
+            method: body.method.clone(),
+            scheme: body.scheme.clone(),
+            host: body.host.clone(),
+            sni: if is_tls { body.host.clone() } else { String::new() },
+            path: body.path.clone(),
+            dst_ip: String::new(),
+            dst_port: body.port,
+            src_port: 0,
+            process: "ggate-replay".to_string(),
+            pid: std::process::id(),
+            uid: None,
+            container: None,
+            status_code: 403,
+            duration_ms: 0,
+            req_bytes: raw_body.len(),
+            resp_bytes: 0,
+            verdict: "BLOCKED".to_string(),
+            rule_name: eval.rule_name.clone(),
+            reason: eval.reason.clone(),
+            req_headers: body.headers,
+            resp_headers: Vec::new(),
+            req_body_preview: req_preview,
+            resp_body_preview: String::new(),
+            req_body_b64: None,
+            resp_body_b64: None,
+            dlp_alerts,
+            rewrites: Vec::new(),
+            matched_fingerprints: Vec::new(),
+            dissection: None,
+            pinned: false,
+            passthrough: false,
+        });
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("Replay blocked by egress policy ({}): {}", eval.rule_name, eval.reason)
+            })),
+        )
+            .into_response();
+    }
 
+    let req_ct = body
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let req_ct_l = req_ct.to_ascii_lowercase();
+    let prefer_h2 = body.prefer_h2.unwrap_or_else(|| {
+        req_ct_l.contains("application/grpc") || req_ct_l.contains("application/connect+")
+    });
+
+    let started = Instant::now();
     let res = send_upstream_request(
         &state.proxy_ctx,
         is_tls,
@@ -2778,7 +2922,7 @@ async fn api_flow_replay(
         &body.method,
         &body.path,
         &body.headers,
-        raw_body,
+        raw_body.clone(),
     )
     .await;
 
@@ -2822,6 +2966,73 @@ async fn api_flow_replay(
                 None
             };
             let body_preview = crate::proxy::preview_bytes(&body_bytes, 65536);
+            let resp_ct = resp_headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            let dissection = {
+                let custom = state
+                    .custom_rules
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
+                dissect_with_active_catalog(
+                    &DissectionInput {
+                        method: &body.method,
+                        host: &body.host,
+                        path: &body.path,
+                        req_headers: &body.headers,
+                        req_content_type: &req_ct,
+                        req_body: &raw_body,
+                        resp_content_type: &resp_ct,
+                        resp_body: &body_bytes,
+                    },
+                    &custom,
+                )
+            };
+
+            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
+            state.collector.record(FlowRecord {
+                id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+                timestamp,
+                ts_epoch,
+                proto: if negotiated_h2 { "HTTP/2" } else { "HTTP/1.1" }.to_string(),
+                method: body.method,
+                scheme: body.scheme,
+                host: body.host,
+                sni: String::new(),
+                path: body.path,
+                dst_ip: dst_ip.clone(),
+                dst_port: body.port,
+                src_port: 0,
+                process: "ggate-replay".to_string(),
+                pid: std::process::id(),
+                uid: None,
+                container: None,
+                status_code: status,
+                duration_ms: started.elapsed().as_millis() as u64,
+                req_bytes: raw_body.len(),
+                resp_bytes: body_bytes.len(),
+                verdict: if !dlp_alerts.is_empty() && eval.verdict == "ALLOWED" {
+                    "DLP_ALERT".to_string()
+                } else {
+                    eval.verdict
+                },
+                rule_name: eval.rule_name,
+                reason: "Replayed flow via Web Inspector".to_string(),
+                req_headers: body.headers,
+                resp_headers: resp_headers.clone(),
+                req_body_preview: req_preview,
+                resp_body_preview: body_preview.clone(),
+                req_body_b64: (raw_body.len() <= 131_072).then(|| B64.encode(&raw_body)),
+                resp_body_b64: (body_bytes.len() <= 131_072).then(|| B64.encode(&body_bytes)),
+                dlp_alerts,
+                rewrites: Vec::new(),
+                matched_fingerprints: Vec::new(),
+                dissection: Some(dissection.clone()),
+                pinned: false,
+                passthrough: false,
+            });
 
             Json(json!({
                 "ok": true,
@@ -2829,6 +3040,7 @@ async fn api_flow_replay(
                 "headers": resp_headers,
                 "body_preview": body_preview,
                 "body_b64": b64_body,
+                "dissection": dissection,
                 "dst_ip": dst_ip,
                 "negotiated_h2": negotiated_h2,
             }))
@@ -2939,7 +3151,7 @@ async fn api_validate_policy(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    match serde_yaml::from_str::<EgressPolicy>(&body.yaml) {
+    match serde_saphyr::from_str::<EgressPolicy>(&body.yaml) {
         Ok(p) => {
             let errors = validate_policy(&p);
             Json(json!({ "valid": errors.is_empty(), "errors": errors })).into_response()
@@ -3047,7 +3259,7 @@ async fn api_get_rewrites(State(state): State<Arc<AppState>>, headers: HeaderMap
         return unauthorized();
     }
     let rules = state.rewrites.read().unwrap().clone();
-    let yaml = serde_yaml::to_string(&crate::rewrite::RewriteFile {
+    let yaml = serde_saphyr::to_string(&crate::rewrite::RewriteFile {
         version: "1.0".to_string(),
         rules: rules.clone(),
     })
@@ -3111,7 +3323,7 @@ async fn api_save_rewrites(
     let parsed_rules = if let Some(list) = body.rules {
         list
     } else if let Some(yaml) = body.yaml {
-        match serde_yaml::from_str::<crate::rewrite::RewriteFile>(&yaml) {
+        match serde_saphyr::from_str::<crate::rewrite::RewriteFile>(&yaml) {
             Ok(rf) => rf.rules,
             Err(e) => {
                 return (
@@ -3230,10 +3442,12 @@ async fn api_get_dissectors(State(state): State<Arc<AppState>>, headers: HeaderM
     }
     let plugins = load_dissector_catalog(&state.paths.dissectors_dir);
     reload_dissector_catalog(plugins.clone());
+    let optional_plugins = list_optional_dissector_plugins(&state.paths.dissectors_dir);
     let custom_raw = state.custom_rules_raw.read().unwrap().clone();
     let custom = state.custom_rules.read().unwrap().clone();
     Json(json!({
         "dissectors": plugins,
+        "optional_plugins": optional_plugins,
         "dissectors_dir": state.paths.dissectors_dir.display().to_string(),
         "custom_rules": custom,
         "custom_rules_json": custom_raw,
@@ -3242,6 +3456,54 @@ async fn api_get_dissectors(State(state): State<Arc<AppState>>, headers: HeaderM
         "proto_files": state.sharkd.list_proto_files(),
     }))
     .into_response()
+}
+
+async fn api_get_dissector_plugins(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    let optional_plugins = list_optional_dissector_plugins(&state.paths.dissectors_dir);
+    Json(json!({
+        "plugins": optional_plugins,
+        "dissectors_dir": state.paths.dissectors_dir.display().to_string(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct InstallPluginReq {
+    id: String,
+}
+
+async fn api_install_dissector_plugin(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<InstallPluginReq>,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    match install_dissector_plugin(&state.paths.dissectors_dir, &body.id) {
+        Ok((installed, catalog)) => {
+            reload_dissector_catalog(catalog.clone());
+            let optional_plugins = list_optional_dissector_plugins(&state.paths.dissectors_dir);
+            Json(json!({
+                "ok": true,
+                "plugin": installed,
+                "dissectors": catalog,
+                "optional_plugins": optional_plugins,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -3936,8 +4198,33 @@ async fn api_get_policy_fixtures(
     Json(json!({
         "templates_dir": state.paths.templates_egress_dir.display().to_string(),
         "fixtures": load_egress_templates(&state.paths.templates_egress_dir),
+        "optional_plugins": list_optional_egress_template_plugins(&state.paths.templates_egress_dir),
     }))
     .into_response()
+}
+
+async fn api_import_policy_fixture_plugin(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<InstallPluginReq>,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    match import_egress_template_plugin(&state.paths.templates_egress_dir, &body.id) {
+        Ok((saved, all)) => Json(json!({
+            "ok": true,
+            "template": saved,
+            "fixtures": all,
+            "optional_plugins": list_optional_egress_template_plugins(&state.paths.templates_egress_dir),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_save_policy_fixture(
@@ -4590,7 +4877,7 @@ async fn api_mcp_jsonrpc(
                 }
                 "rules/rewrites.yaml" => {
                     let rules = state.rewrites.read().unwrap().clone();
-                    let txt = serde_yaml::to_string(&rules).unwrap_or_default();
+                    let txt = serde_saphyr::to_string(&rules).unwrap_or_default();
                     ok_resp(json!({
                         "contents": [{ "uri": uri, "mimeType": "text/yaml", "text": txt }]
                     }))

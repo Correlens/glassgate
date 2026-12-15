@@ -829,11 +829,10 @@ pub fn execute_privileged(
             "DBUS_SESSION_BUS_ADDRESS",
             "LANG",
         ] {
-            if let Ok(v) = std::env::var(k) {
-                if !v.contains('\0') {
+            if let Ok(v) = std::env::var(k)
+                && !v.contains('\0') {
                     cmd.env(k, v);
                 }
-            }
         }
         cmd.arg(&exe)
             .arg("--no-banner")

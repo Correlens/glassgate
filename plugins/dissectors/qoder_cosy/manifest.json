@@ -1,0 +1,63 @@
+{
+  "id": "qoder_cosy",
+  "name": "Qoder Cosy (Encode=1)",
+  "priority": 28,
+  "category": "ai_inference",
+  "enabled": true,
+  "builtin": false,
+  "protocol": "Qoder Cosy (Encode=1)",
+  "description": "Optional loadable plugin for Qoder IDE/CLI Cosy-gateway traffic: custom base64 substitution + thirds rotation + zstd request bodies, COSY auth token envelopes, cosy-* transport headers, and JSON-wrapped SSE chat/tool-call/thinking reassembly.",
+  "hosts": ["*.qoder.sh", "*.qoder.com"],
+  "paths": ["/algo/api/"],
+  "exclude_paths": ["/apm/"],
+  "match_headers": [
+    { "name_prefix": "cosy-" },
+    { "name": "authorization", "value_prefix": "bearer cosy." }
+  ],
+  "match_encoded_body": true,
+  "request_codec": {
+    "kind": "custom_b64_thirds_rotation",
+    "alphabet": "_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!",
+    "padding_char": "$",
+    "encoding_label": "base64x (Encode=1)",
+    "unwrap_json_field": "payload"
+  },
+  "auth_token_spec": {
+    "header": "authorization",
+    "prefix": "Bearer COSY.",
+    "redact_encrypted_field": "info",
+    "redact_note": "AES-128-CBC, key in RSA-wrapped transport header",
+    "field_key": "cosy_token",
+    "extract_claims": {
+      "cosyVersion": "cosy_version",
+      "ideVersion": "ide_version",
+      "requestId": "cosy_request_id",
+      "version": "cosy_payload_version"
+    }
+  },
+  "extract_headers": {
+    "cosy-version": "cosy_version",
+    "cosy-user": "cosy_user",
+    "cosy-machineid": "cosy_machine_id",
+    "cosy-machinetoken": "cosy_machine_token",
+    "cosy-machinecode": "cosy_machine_code",
+    "cosy-machinehostname": "cosy_machine_hostname",
+    "cosy-machineos": "cosy_machine_os",
+    "cosy-machinetype": "cosy_machine_type",
+    "cosy-clienttype": "cosy_client_type",
+    "cosy-clientip": "cosy_client_ip",
+    "cosy-data-policy": "cosy_data_policy",
+    "cosy-organization-id": "cosy_organization_id",
+    "x-model-key": "model",
+    "x-model-source": "model_source"
+  },
+  "response_codec": {
+    "kind": "sse_json_envelope",
+    "body_field": "body",
+    "status_field": "statusCodeValue",
+    "sse_format_label": "cosy_envelope"
+  },
+  "default_fields": {
+    "provider": "qoder"
+  }
+}

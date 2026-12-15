@@ -393,11 +393,10 @@ async fn resolve_llm_auth(
                 "Authorization".into(),
                 format!("Bearer {}", tok.access_token),
             ));
-            if let Some(ref proj) = gcp_project {
-                if !proj.is_empty() {
+            if let Some(ref proj) = gcp_project
+                && !proj.is_empty() {
                     headers.push(("x-goog-user-project".into(), proj.clone()));
                 }
-            }
             Ok(ResolvedAuth {
                 headers,
                 secret_to_redact: tok.access_token,
@@ -764,11 +763,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
             }
             let url = Self::chat_url(cfg, &auth)?;
             let mut msgs = Vec::new();
-            if let Some(ref sys) = req.system {
-                if !sys.trim().is_empty() {
+            if let Some(ref sys) = req.system
+                && !sys.trim().is_empty() {
                     msgs.push(json!({ "role": "system", "content": sys }));
                 }
-            }
             for m in &req.messages {
                 if m.role == "tool" {
                     let mut obj = Map::new();
@@ -777,11 +775,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
                         "tool_call_id".into(),
                         Value::String(m.tool_call_id.clone().unwrap_or_default()),
                     );
-                    if let Some(ref name) = m.name {
-                        if !name.is_empty() {
+                    if let Some(ref name) = m.name
+                        && !name.is_empty() {
                             obj.insert("name".into(), Value::String(name.clone()));
                         }
-                    }
                     obj.insert("content".into(), Value::String(m.content.clone()));
                     msgs.push(Value::Object(obj));
                 } else if m.role == "assistant" && !m.tool_calls.is_empty() {
@@ -838,11 +835,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     };
                     payload.insert(key.into(), json!(mt));
                 }
-                if !omit_temp {
-                    if let Some(temp) = req.temperature.or(cfg.temperature) {
+                if !omit_temp
+                    && let Some(temp) = req.temperature.or(cfg.temperature) {
                         payload.insert("temperature".into(), json!(temp));
                     }
-                }
                 if req.thinking_enabled && req.thinking_effort != ThinkingEffort::None {
                     payload.insert(
                         "reasoning_effort".into(),
@@ -1179,15 +1175,14 @@ impl LlmProvider for AnthropicCompatibleProvider {
                         };
                     }
                     let mut models = Vec::new();
-                    if let Ok(v) = serde_json::from_str::<Value>(&raw_text) {
-                        if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw_text)
+                        && let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
                             for item in arr {
                                 if let Some(m) = parse_model_entry(item) {
                                     models.push(m);
                                 }
                             }
                         }
-                    }
                     models.sort_by(|a, b| a.id.cmp(&b.id));
                     LlmModelListResult {
                         ok: true,
@@ -1245,11 +1240,10 @@ impl LlmProvider for AnthropicCompatibleProvider {
             }
             let (url, is_vertex_raw) = Self::messages_url(cfg, &auth, model)?;
             let mut system_parts = Vec::new();
-            if let Some(ref sys) = req.system {
-                if !sys.trim().is_empty() {
+            if let Some(ref sys) = req.system
+                && !sys.trim().is_empty() {
                     system_parts.push(sys.clone());
                 }
-            }
             let mut msgs: Vec<Value> = Vec::new();
             let mut idx = 0usize;
             while idx < req.messages.len() {

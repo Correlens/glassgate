@@ -1,3 +1,5 @@
+#![allow(deprecated, clippy::field_reassign_with_default)]
+
 use crate::brand::Brand;
 use crate::collector::{FlowCollector, FlowQuery, mask_secret_text, scan_dlp};
 use crate::config::{AppConfig, AppPaths, LoggingMode};
@@ -244,7 +246,7 @@ fn test_policy_domain_and_path_matching() {
         ".*/exa\\.product_analytics_pb.*"
     ));
 
-    let pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     // agy -> Clearcut blocked
     let r1 = evaluate_policy(&pol, "play.googleapis.com", Some("agy"), None, Some("/log"));
     assert!(!r1.allowed);
@@ -303,7 +305,7 @@ fn test_policy_preview_block_path_diff() {
     )
     .unwrap();
     assert_eq!(global_prev.service, "global");
-    let global_pol: EgressPolicy = serde_yaml::from_str(&global_prev.new_yaml).unwrap();
+    let global_pol: EgressPolicy = serde_saphyr::from_str(&global_prev.new_yaml).unwrap();
     let ev_qa = evaluate_policy(
         &global_pol,
         "us-west.metrics.momentic.ai",
@@ -339,7 +341,7 @@ fn test_policy_preview_block_path_diff() {
     )
     .unwrap();
     assert_eq!(qa_prev.service, "qa");
-    let qa_pol: EgressPolicy = serde_yaml::from_str(&qa_prev.new_yaml).unwrap();
+    let qa_pol: EgressPolicy = serde_saphyr::from_str(&qa_prev.new_yaml).unwrap();
     assert!(qa_pol.services.iter().any(|s| s.name == "qa" && s.matcher.processes.contains(&"qa".to_string())));
 }
 
@@ -550,7 +552,7 @@ async fn test_live_http_proxy_rewrite_and_web_api() {
     cfg.transparent_port = 0;
     cfg.logging_mode = LoggingMode::Flagged;
 
-    let mut pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let mut pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     pol.mitigations.block_direct_ip = false; // allow 127.0.0.1 upstream in test
 
     let rewrite_rule = RewriteRule {
@@ -849,7 +851,7 @@ async fn test_live_https_mitm_find_and_block_and_alt_svc_strip() {
     cfg.socket_mark = 0;
     cfg.logging_mode = LoggingMode::Full;
 
-    let mut pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let mut pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     pol.mitigations.block_direct_ip = false;
 
     let rules = vec![
@@ -1042,7 +1044,7 @@ async fn test_auto_port_fallback_and_manifest_sync() {
     let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
     let collector = FlowCollector::new(paths.clone(), 50, 50, LoggingMode::Memory);
     let config_lock = Arc::new(RwLock::new(cfg.clone()));
-    let pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let ctx = Arc::new(ProxyContext {
         config: config_lock.clone(),
         policy: Arc::new(RwLock::new(pol)),
@@ -1441,7 +1443,7 @@ async fn test_websocket_101_mitm_and_passthrough_resilience() {
     let http_port = cfg.http_proxy_port;
     let socks_port = cfg.socks5_port;
 
-    let pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
     let collector = FlowCollector::new(paths.clone(), 100, 100, LoggingMode::Memory);
     let ctx = Arc::new(ProxyContext {
@@ -1590,7 +1592,7 @@ async fn test_http2_h2c_with_grpc_trailers_end_to_end() {
     cfg.transparent_port = 0;
     let http_port = cfg.http_proxy_port;
 
-    let pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
     let collector = FlowCollector::new(paths.clone(), 100, 100, LoggingMode::Memory);
     let ctx = Arc::new(ProxyContext {
@@ -1733,7 +1735,7 @@ async fn test_http2_large_response_headers_exceeding_16kib() {
     cfg.transparent_port = 0;
     let http_port = cfg.http_proxy_port;
 
-    let pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
     let collector = FlowCollector::new(paths.clone(), 100, 100, LoggingMode::Memory);
     let ctx = Arc::new(ProxyContext {
@@ -2352,7 +2354,7 @@ async fn test_ai_web_api_secret_preservation_and_doctor_probe() {
     cfg.ai.llm.api_key = "sk-stored-llm-secret".into();
     cfg.ai.llm.default_model = "mock-llm-1".into();
 
-    let pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
     let collector = FlowCollector::new(paths.clone(), 50, 50, LoggingMode::Memory);
     let config_lock = Arc::new(RwLock::new(cfg.clone()));
@@ -2748,7 +2750,7 @@ async fn test_match_and_replace_url_headers_req_body_and_gzip_resp_body_e2e() {
     cfg.transparent_port = 0;
     cfg.socket_mark = 0;
 
-    let mut pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let mut pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     pol.mitigations.block_direct_ip = false;
 
     let rules = vec![
@@ -3034,7 +3036,7 @@ async fn test_ai_decision_queue_and_rewrite_suggester_redact_all_secrets() {
     let secret_gh = format!("{}{}", "ghp_", "0".repeat(28));
     collector.record(FlowRecord {
         id: "fl-secret-1".into(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::time_util::now_rfc3339(),
         ts_epoch: 1700000000.0,
         proto: "HTTP/2".into(),
         method: "POST".into(),
@@ -3440,7 +3442,7 @@ async fn test_phase1_ai_workbench_endpoints_end_to_end() {
 
     let config_lock = Arc::new(RwLock::new(cfg));
     let policy_lock = Arc::new(RwLock::new(
-        serde_yaml::from_str::<EgressPolicy>(DEFAULT_POLICY_YAML).unwrap(),
+        serde_saphyr::from_str::<EgressPolicy>(DEFAULT_POLICY_YAML).unwrap(),
     ));
     let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
     let custom_lock = Arc::new(RwLock::new(Vec::new()));
@@ -4006,9 +4008,6 @@ fn test_phase2_tier1_dissectors_fixtures_sub_ms_and_fuzz_safety() {
     );
     assert_eq!(d_anth["decoded_response"]["finish_reason"], "tool_use");
 
-    // --- Priority 2.5: qoder_cosy (Qoder IDE Cosy gateway, Encode=1) ---
-    test_qoder_cosy_dissector();
-
     // --- Priority 3: google_checkin ---
     // Protobuf message: field 1 (string) = "chrome-autofill", field 2 (varint) = 42
     let sample_pb: Vec<u8> = [
@@ -4244,40 +4243,94 @@ fn qoder_encode(plain: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn test_qoder_cosy_dissector() {
-    use crate::dissectors::qoder_cosy;
+fn test_qoder_cosy_loadable_plugin_and_zstd_bomb_guard() {
+    use crate::dissectors::codec_plugin::{
+        MAX_CODEC_DECOMPRESSED_BYTES, build_b64_reverse_table, decode_custom_b64_thirds_body,
+        looks_custom_b64_encoded,
+    };
+    use crate::dissectors::{
+        dissect_flow_with_catalog, install_dissector_plugin, list_optional_dissector_plugins,
+        load_dissector_catalog, registered_dissectors,
+    };
     use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
-    // --- 1. Reference decode vectors (from the qoder-cpa Qoder client reimplementation) ---
-    assert_eq!(qoder_cosy::decode_qoder_body(b"q$FruHPH").unwrap(), b"hello");
+    const QODER_ALPHABET: &[u8; 64] =
+        b"_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!";
+    let tbl = build_b64_reverse_table(QODER_ALPHABET, b'$').unwrap();
+
+    // 0. Core binary must NOT compile `qoder_cosy` or `anticells_runner` as built-in dissectors!
+    let core_builtins = registered_dissectors();
+    assert!(
+        !core_builtins.iter().any(|d| d.id == "qoder_cosy"),
+        "qoder_cosy must be an optional plugin, not a core built-in"
+    );
+    assert!(
+        !core_builtins.iter().any(|d| d.id == "anticells_runner"),
+        "anticells_runner must be an optional plugin, not a core built-in"
+    );
+
+    // 1. Reference decode vectors via generic codec primitives
     assert_eq!(
-        qoder_cosy::decode_qoder_body(b"L#Sw*lECYJSFWOg.JHq*GoK^JZKmYKtu(CLuoByB").unwrap(),
+        decode_custom_b64_thirds_body(b"q$FruHPH", QODER_ALPHABET, b'$').unwrap(),
+        b"hello"
+    );
+    assert_eq!(
+        decode_custom_b64_thirds_body(
+            b"L#Sw*lECYJSFWOg.JHq*GoK^JZKmYKtu(CLuoByB",
+            QODER_ALPHABET,
+            b'$'
+        )
+        .unwrap(),
         br#"{"model":"auto","stream":true}"#
     );
     assert_eq!(
-        qoder_cosy::decode_qoder_body(b"R_wlRf$$d&NBopnG__To_fpg").unwrap(),
+        decode_custom_b64_thirds_body(b"R_wlRf$$d&NBopnG__To_fpg", QODER_ALPHABET, b'$').unwrap(),
         (0u8..=15).collect::<Vec<u8>>()
     );
-    // Round-trips across sizes that stress the thirds split and base64 padding.
     for size in [1usize, 3, 5, 16, 100, 1000, 65537] {
         let plain: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         assert_eq!(
-            qoder_cosy::decode_qoder_body(&qoder_encode(&plain)).unwrap(),
+            decode_custom_b64_thirds_body(&qoder_encode(&plain), QODER_ALPHABET, b'$').unwrap(),
             plain,
             "roundtrip size {size}"
         );
     }
-    // zstd-compressed payload inside the Encode=1 stage (some Qoder builds).
     let zjson = br#"{"model":"auto","messages":[{"role":"user","content":"zstd hello"}]}"#;
     let zcompressed = zstd::stream::encode_all(zjson[..].as_ref(), 3).unwrap();
     assert_eq!(
-        qoder_cosy::decode_qoder_body(&qoder_encode(&zcompressed)).unwrap(),
+        decode_custom_b64_thirds_body(&qoder_encode(&zcompressed), QODER_ALPHABET, b'$').unwrap(),
         zjson
     );
-    // Garbage is reported, not panicked on.
-    assert!(qoder_cosy::decode_qoder_body(&[0xff, 0x00, 0x13, 0x37]).is_err());
-    assert!(qoder_cosy::looks_qoder_encoded(b"q$FruHPH"));
-    assert!(!qoder_cosy::looks_qoder_encoded(br#"{"plain":"json"}"#));
+    // Regression guard (F-01): zstd decompression bomb (>16 MiB) must be rejected without OOM!
+    let huge_zeros = vec![0u8; MAX_CODEC_DECOMPRESSED_BYTES + 64 * 1024];
+    let zstd_bomb = zstd::stream::encode_all(huge_zeros.as_slice(), 1).unwrap();
+    assert!(
+        zstd_bomb.len() < 16 * 1024,
+        "zstd bomb compressed frame should be tiny"
+    );
+    let bomb_err =
+        decode_custom_b64_thirds_body(&qoder_encode(&zstd_bomb), QODER_ALPHABET, b'$').unwrap_err();
+    assert!(
+        bomb_err.contains("exceeds"),
+        "expected zstd cap rejection, got: {bomb_err}"
+    );
+
+    assert!(decode_custom_b64_thirds_body(&[0xff, 0x00, 0x13, 0x37], QODER_ALPHABET, b'$').is_err());
+    assert!(looks_custom_b64_encoded(b"q$FruHPH", &tbl));
+    assert!(!looks_custom_b64_encoded(br#"{"plain":"json"}"#, &tbl));
+
+    // Install optional `qoder_cosy` plugin into temp dissectors_dir
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let opt_before = list_optional_dissector_plugins(&paths.dissectors_dir);
+    assert!(opt_before.iter().any(|p| p.id == "qoder_cosy" && !p.installed));
+    let (installed, catalog_with_qoder) =
+        install_dissector_plugin(&paths.dissectors_dir, "qoder_cosy").unwrap();
+    assert_eq!(installed.id, "qoder_cosy");
+    assert!(!installed.builtin);
+    assert!(load_dissector_catalog(&paths.dissectors_dir)
+        .iter()
+        .any(|d| d.id == "qoder_cosy" && d.enabled));
 
     // --- 2. Full agent_chat_generation flow (mirrors a real captured Qoder IDE request) ---
     let req_payload = serde_json::json!({
@@ -4393,7 +4446,7 @@ fn test_qoder_cosy_dissector() {
         "data:{\"headers\":{\"Content-Type\":[\"application/json\"]},\"body\":\"[DONE]\",\"statusCodeValue\":200,\"statusCode\":\"OK\"}\n\n",
     );
 
-    let d_qoder = dissect_flow(
+    let d_qoder = dissect_flow_with_catalog(
         &DissectionInput {
             method: "POST",
             host: "api1.qoder.sh",
@@ -4405,6 +4458,7 @@ fn test_qoder_cosy_dissector() {
             resp_body: qoder_sse.as_bytes(),
         },
         &[],
+        &catalog_with_qoder,
     );
     assert_eq!(d_qoder["dissector"], "qoder_cosy");
     assert_eq!(d_qoder["category"], "ai_inference");
@@ -4424,7 +4478,7 @@ fn test_qoder_cosy_dissector() {
     assert_eq!(d_qoder["fields"]["cosy_machine_id"], "11111111-2222-3333-4444-555555555555");
     assert_eq!(d_qoder["fields"]["cosy_machine_hostname"], "deadbeefcafe");
     assert_eq!(d_qoder["fields"]["cosy_data_policy"], "DISAGREE");
-    assert_eq!(d_qoder["fields"]["body_encoding"], "qoder_base64x (Encode=1)");
+    assert_eq!(d_qoder["fields"]["body_encoding"], "base64x (Encode=1)");
     assert_eq!(d_qoder["fields"]["cosy_token"]["requestId"], "12345678-abcd-ef01-2345-6789abcdef01");
     assert_eq!(d_qoder["fields"]["cosy_token"]["info"]["encrypted"], true);
     // Request payload semantics
@@ -4441,7 +4495,7 @@ fn test_qoder_cosy_dissector() {
     assert_eq!(d_qoder["fields"]["aliyun_user_type"], "personal_lite");
     assert_eq!(d_qoder["fields"]["user_prompt"], "list the files in this repo");
     // SSE envelope reassembly
-    assert_eq!(d_qoder["decoded_response"]["sse_format"], "qoder_cosy_envelope");
+    assert_eq!(d_qoder["decoded_response"]["sse_format"], "cosy_envelope");
     assert_eq!(d_qoder["decoded_response"]["sse_events"], 7);
     assert_eq!(d_qoder["decoded_response"]["stream_complete"], true);
     assert_eq!(d_qoder["decoded_response"]["assistant_text"], "Hello Qoder!");
@@ -4466,7 +4520,7 @@ fn test_qoder_cosy_dissector() {
         d_qoder["summary"]
             .as_str()
             .unwrap()
-            .starts_with("Qoder Cosy Agent Chat")
+            .starts_with("Qoder Cosy (Encode=1)")
     );
 
     // --- 3. business/finish telemetry endpoint (nested payload wrapper) ---
@@ -4478,7 +4532,7 @@ fn test_qoder_cosy_dissector() {
         "payload": finish_inner.to_string(),
         "encodeVersion": "1"
     });
-    let d_finish = dissect_flow(
+    let d_finish = dissect_flow_with_catalog(
         &DissectionInput {
             method: "POST",
             host: "api1.qoder.sh",
@@ -4490,6 +4544,7 @@ fn test_qoder_cosy_dissector() {
             resp_body: b"success",
         },
         &[],
+        &catalog_with_qoder,
     );
     assert_eq!(d_finish["dissector"], "qoder_cosy");
     assert_eq!(d_finish["decoded_request"]["encode_version"], "1");
@@ -4511,7 +4566,7 @@ fn test_qoder_cosy_dissector() {
         &[0x10, 0x2a][..],
     ]
     .concat();
-    let d_arms = dissect_flow(
+    let d_arms = dissect_flow_with_catalog(
         &DissectionInput {
             method: "POST",
             host: "api1.qoder.sh",
@@ -4523,10 +4578,11 @@ fn test_qoder_cosy_dissector() {
             resp_body: &sample_pb,
         },
         &[],
+        &catalog_with_qoder,
     );
     assert_ne!(d_arms["dissector"], "qoder_cosy");
     // Plain OpenAI traffic is untouched.
-    let d_oai = dissect_flow(
+    let d_oai = dissect_flow_with_catalog(
         &DissectionInput {
             method: "POST",
             host: "api.openai.com",
@@ -4538,10 +4594,11 @@ fn test_qoder_cosy_dissector() {
             resp_body: b"{}",
         },
         &[],
+        &catalog_with_qoder,
     );
     assert_eq!(d_oai["dissector"], "llm_api");
     // Qoder static/CDN hosts without Cosy markers stay generic.
-    let d_static = dissect_flow(
+    let d_static = dissect_flow_with_catalog(
         &DissectionInput {
             method: "GET",
             host: "center.qoder.sh",
@@ -4553,8 +4610,10 @@ fn test_qoder_cosy_dissector() {
             resp_body: b"<html>ok</html>",
         },
         &[],
+        &catalog_with_qoder,
     );
     assert_ne!(d_static["dissector"], "qoder_cosy");
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
 #[tokio::test]
@@ -4685,7 +4744,7 @@ async fn test_agent_tool_protocol_chat_loop_openai_and_anthropic() {
     cfg.ai.llm.api_key = "sk-test-agent".into();
     cfg.ai.llm.base_url = format!("{base_url}/v1");
     let config_lock = Arc::new(RwLock::new(cfg.clone()));
-    let policy: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let policy: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let policy_lock = Arc::new(RwLock::new(policy));
     let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
     let custom_lock = Arc::new(RwLock::new(Vec::new()));
@@ -4694,7 +4753,7 @@ async fn test_agent_tool_protocol_chat_loop_openai_and_anthropic() {
     let collector = FlowCollector::new(paths.clone(), 200, 100, LoggingMode::Memory);
     collector.record(FlowRecord {
         id: "flw-agent-1".into(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::time_util::now_rfc3339(),
         ts_epoch: 1730000000.0,
         process: "telemetry-agent".into(),
         pid: 4242,
@@ -4813,10 +4872,11 @@ async fn test_agent_tool_protocol_chat_loop_openai_and_anthropic() {
     assert!(ui_actions.iter().any(|a| a["type"] == "highlight_flows"));
     assert!(ui_actions.iter().any(|a| a["type"] == "refresh_rules" && a["layer"] == "rewrites"));
     assert_eq!(fp_lock.read().unwrap().len(), 1);
-    let rw_rules = rewrites_lock.read().unwrap();
-    assert_eq!(rw_rules.len(), 1);
-    assert!(!rw_rules[0].enabled, "AI rewrite rules must be staged disabled");
-    drop(rw_rules);
+    {
+        let rw_rules = rewrites_lock.read().unwrap();
+        assert_eq!(rw_rules.len(), 1);
+        assert!(!rw_rules[0].enabled, "AI rewrite rules must be staged disabled");
+    }
 
     // 3. Switch provider to Anthropic Messages and verify tool_use / tool_result loop
     {
@@ -4905,10 +4965,10 @@ async fn test_semantic_decision_rules_compaction_masking_and_auto_enforce() {
     use crate::collector::FlowRecord;
     let paths = temp_paths();
     let cfg = AppConfig::default();
-    let policy: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let policy: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let flow = FlowRecord {
         id: "flw-sem-1".into(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::time_util::now_rfc3339(),
         ts_epoch: 1730000001.0,
         process: "telemetry-app".into(),
         pid: 1001,
@@ -5057,7 +5117,7 @@ fn test_fingerprints_templates_cleanup_and_source_port_policy() {
     collector.set_fingerprint_rules(vec![fp.clone()]);
     let sample = FlowRecord {
         id: "flw-fp-1".into(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::time_util::now_rfc3339(),
         ts_epoch: 1730000002.0,
         process: "app".into(),
         pid: 0,
@@ -5112,7 +5172,7 @@ services:
     allowed_domains:
       - "allowed.example.com"
 "#;
-    let pol: EgressPolicy = serde_yaml::from_str(yaml).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(yaml).unwrap();
     let d_match = evaluate_policy_with_port(&pol, "blocked.example.com", Some("other"), Some("blocked.example.com"), Some("/"), Some(8443));
     assert_eq!(d_match.verdict, "BLOCKED");
     let d_other = evaluate_policy_with_port(&pol, "blocked.example.com", Some("other"), Some("blocked.example.com"), Some("/"), Some(9000));
@@ -5190,6 +5250,7 @@ fn test_router_cli_args_and_env_parsing() {
         "GLASSGATE_CA_DIR",
         "GLASSGATE_FLOWS_JSONL",
         "GLASSGATE_IGNORE_HOSTS",
+        "GLASSGATE_UPSTREAM_CLIENT_CERTS",
         "GLASSGATE_TLS_FAIL_THRESHOLD",
         "GLASSGATE_DNS_LISTEN",
         "GLASSGATE_UPSTREAM_INSECURE",
@@ -5208,6 +5269,7 @@ fn test_router_cli_args_and_env_parsing() {
     assert_eq!(cfg_default.ca_dir, PathBuf::from("/glassgate-ca"));
     assert_eq!(cfg_default.flows_jsonl, PathBuf::from("/captures/flows.jsonl"));
     assert!(cfg_default.ignore_hosts.is_empty());
+    assert!(cfg_default.upstream_client_certs.is_empty());
     assert_eq!(cfg_default.tls_fail_threshold, 3);
     assert_eq!(cfg_default.dns_listen, None);
     assert!(!cfg_default.upstream_insecure);
@@ -5225,6 +5287,8 @@ fn test_router_cli_args_and_env_parsing() {
         "/tmp/custom/flows.jsonl",
         "--ignore-hosts",
         "pinned.example.com, *.corp.local",
+        "--upstream-client-cert",
+        "runner.example.com=/tmp/client.crt.pem:/tmp/client.key.pem",
         "--tls-fail-threshold",
         "5",
         "--dns-listen",
@@ -5242,6 +5306,14 @@ fn test_router_cli_args_and_env_parsing() {
         vec!["pinned.example.com", "*.corp.local"]
     );
     assert_eq!(cfg_cli.tls_fail_threshold, 5);
+    assert_eq!(
+        cfg_cli.upstream_client_certs,
+        vec![crate::config::UpstreamClientCertConfig {
+            host: "runner.example.com".into(),
+            cert_file: "/tmp/client.crt.pem".into(),
+            key_file: "/tmp/client.key.pem".into(),
+        }]
+    );
     assert_eq!(cfg_cli.dns_listen, Some("127.0.0.1:5353".parse().unwrap()));
     assert!(cfg_cli.upstream_insecure);
     assert_eq!(cfg_cli.capture_mode, TransparentCaptureMode::HttpOnly);
@@ -5252,6 +5324,10 @@ fn test_router_cli_args_and_env_parsing() {
         std::env::set_var("GLASSGATE_CA_DIR", "/var/lib/glassgate-ca");
         std::env::set_var("GLASSGATE_FLOWS_JSONL", "/var/captures/flows.jsonl");
         std::env::set_var("GLASSGATE_IGNORE_HOSTS", "alpha.local,beta.local");
+        std::env::set_var(
+            "GLASSGATE_UPSTREAM_CLIENT_CERTS",
+            "*.internal.example=/certs/client.crt.pem:/certs/client.key.pem",
+        );
         std::env::set_var("GLASSGATE_TLS_FAIL_THRESHOLD", "7");
         std::env::set_var("GLASSGATE_DNS_LISTEN", "0.0.0.0:53");
         std::env::set_var("GLASSGATE_UPSTREAM_INSECURE", "1");
@@ -5264,6 +5340,14 @@ fn test_router_cli_args_and_env_parsing() {
     assert_eq!(cfg_env.ca_dir, PathBuf::from("/var/lib/glassgate-ca"));
     assert_eq!(cfg_env.flows_jsonl, PathBuf::from("/var/captures/flows.jsonl"));
     assert_eq!(cfg_env.ignore_hosts, vec!["alpha.local", "beta.local"]);
+    assert_eq!(
+        cfg_env.upstream_client_certs,
+        vec![crate::config::UpstreamClientCertConfig {
+            host: "*.internal.example".into(),
+            cert_file: "/certs/client.crt.pem".into(),
+            key_file: "/certs/client.key.pem".into(),
+        }]
+    );
     assert_eq!(cfg_env.tls_fail_threshold, 7);
     assert_eq!(cfg_env.dns_listen, Some("0.0.0.0:53".parse().unwrap()));
     assert!(cfg_env.upstream_insecure);
@@ -5583,6 +5667,82 @@ async fn test_router_ignore_hosts_tls_fail_threshold_and_upstream_insecure() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[tokio::test]
+async fn test_upstream_mtls_client_cert_connector_presents_configured_identity() {
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+        KeyUsagePurpose,
+    };
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+    use rustls::server::WebPkiClientVerifier;
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let base = std::env::temp_dir().join(format!("gg-mtls-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&base).unwrap();
+
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    let mut client_params = CertificateParams::default();
+    client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    let client_key = KeyPair::generate().unwrap();
+    let client_cert = client_params
+        .signed_by(&client_key, &ca_cert, &ca_key)
+        .unwrap();
+    let cert_path = base.join("client.crt.pem");
+    let key_path = base.join("client.key.pem");
+    std::fs::write(&cert_path, client_cert.pem()).unwrap();
+    std::fs::write(&key_path, client_key.serialize_pem()).unwrap();
+
+    let server = rcgen::generate_simple_self_signed(vec!["mtls-test.local".to_string()]).unwrap();
+    let srv_der = CertificateDer::from(server.cert.der().to_vec());
+    let srv_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        server.key_pair.serialize_der(),
+    ));
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(ca_cert.der().to_vec()))
+        .unwrap();
+    let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build().unwrap();
+    let srv_cfg = rustls::ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(vec![srv_der], srv_key)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(srv_cfg));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv_task = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        acceptor.accept(stream).await.unwrap();
+    });
+
+    let connector = ProxyContext::build_tls_connector_with_alpn_and_insecure_and_client_cert(
+        vec![b"http/1.1".to_vec()],
+        true,
+        &cert_path,
+        &key_path,
+    )
+    .unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let sn = ServerName::try_from("mtls-test.local".to_string()).unwrap();
+    let tls = connector.connect(sn, tcp).await;
+    assert!(
+        tls.is_ok(),
+        "configured mTLS connector should complete client-cert handshake"
+    );
+    srv_task.await.unwrap();
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn test_router_resolv_conf_parser_filters_self_loops_and_falls_back() {
     use crate::router::parse_resolv_conf_str;
@@ -5819,7 +5979,7 @@ async fn test_self_proxy_loop_guard_unit_and_e2e() {
     run_cfg.transparent_port = 0;
     run_cfg.ui_port = 8585;
 
-    let pol: EgressPolicy = serde_yaml::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
     let ca = CaAuthority::load_or_generate(&paths, &run_cfg.brand).unwrap();
     let collector = FlowCollector::new(paths.clone(), 50, 50, LoggingMode::Memory);
     let ctx = Arc::new(ProxyContext {
@@ -5903,7 +6063,7 @@ services:
     sinkhole_domains:
       - "play.googleapis.com"
 "#;
-    let pol: EgressPolicy = serde_yaml::from_str(yaml).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(yaml).unwrap();
 
     // 1. Service with empty allowed_domains acts as blocklist-only (allows example.com, blocks collector.github.com)
     let ev_brave_ok = evaluate_policy(&pol, "example.com", Some("brave"), Some("example.com"), Some("/"));
@@ -6116,13 +6276,18 @@ fn test_vendored_telemetry_fixtures_merge_and_dedup() {
     use crate::policy::{DEFAULT_POLICY_YAML, apply_telemetry_fixture, vendored_telemetry_fixtures};
 
     let fixtures = vendored_telemetry_fixtures();
-    assert!(fixtures.len() >= 4);
+    assert_eq!(
+        fixtures.len(),
+        3,
+        "core binary should embed only the 3 vendor-neutral templates"
+    );
+    assert!(!fixtures.iter().any(|f| f.id == "qoder-ide-telemetry"));
 
     // 1. Apply all-learned-telemetry with default recommended split
     let (prev1, fx, added1) =
         apply_telemetry_fixture(DEFAULT_POLICY_YAML, "all-learned-telemetry", None).unwrap();
     assert_eq!(fx.id, "all-learned-telemetry");
-    assert!(added1 >= 20);
+    assert!(added1 >= 15);
     assert!(prev1.changed);
     assert!(prev1.new_yaml.contains("us-west.metrics.momentic.ai"));
     assert!(prev1.new_yaml.contains("ab.chatgpt.com"));
@@ -6136,7 +6301,7 @@ fn test_vendored_telemetry_fixtures_merge_and_dedup() {
     // 3. Mode override 'sinkhole' puts blocked_domains into sinkhole_domains
     let (prev_sink, _, _) =
         apply_telemetry_fixture(DEFAULT_POLICY_YAML, "ai-coding-clis", Some("sinkhole")).unwrap();
-    let parsed: EgressPolicy = serde_yaml::from_str(&prev_sink.new_yaml).unwrap();
+    let parsed: EgressPolicy = serde_saphyr::from_str(&prev_sink.new_yaml).unwrap();
     assert!(
         parsed
             .sinkhole_domains
@@ -6146,24 +6311,39 @@ fn test_vendored_telemetry_fixtures_merge_and_dedup() {
 }
 
 #[test]
-fn test_qoder_ide_telemetry_fixture() {
+fn test_qoder_ide_telemetry_optional_plugin_template() {
     use crate::policy::{
-        DEFAULT_POLICY_YAML, apply_telemetry_fixture, evaluate_policy, matches_path,
+        DEFAULT_POLICY_YAML, apply_telemetry_fixture_from, evaluate_policy,
+        import_egress_template_plugin, list_optional_egress_template_plugins, matches_path,
         vendored_telemetry_fixtures,
     };
 
-    let fixtures = vendored_telemetry_fixtures();
+    // Must NOT be in core vendored templates; must be in optional loadable plugins!
     assert!(
-        fixtures.iter().any(|f| f.id == "qoder-ide-telemetry"),
-        "qoder-ide-telemetry pack missing"
+        !vendored_telemetry_fixtures()
+            .iter()
+            .any(|f| f.id == "qoder-ide-telemetry")
+    );
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let opt = list_optional_egress_template_plugins(&paths.templates_egress_dir);
+    assert!(
+        opt.iter().any(|f| f.id == "qoder-ide-telemetry"),
+        "qoder-ide-telemetry plugin missing from optional plugins"
     );
 
+    let (imported, templates) =
+        import_egress_template_plugin(&paths.templates_egress_dir, "qoder-ide-telemetry").unwrap();
+    assert_eq!(imported.id, "qoder-ide-telemetry");
+    assert!(!imported.builtin);
+
     let (prev, fx, added) =
-        apply_telemetry_fixture(DEFAULT_POLICY_YAML, "qoder-ide-telemetry", None).unwrap();
+        apply_telemetry_fixture_from(&templates, DEFAULT_POLICY_YAML, "qoder-ide-telemetry", None)
+            .unwrap();
     assert_eq!(fx.id, "qoder-ide-telemetry");
     assert!(added >= 14, "expected Qoder telemetry rules to be added");
     assert!(prev.changed);
-    let pol: EgressPolicy = serde_yaml::from_str(&prev.new_yaml).unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(&prev.new_yaml).unwrap();
 
     // 1. Learned telemetry endpoints are sinkholed (globally by path)
     let telemetry_paths = [
@@ -6246,10 +6426,8 @@ fn test_qoder_ide_telemetry_fixture() {
             "{d} must be sinkholed (200 OK, not 403 retry storm) for Qoder"
         );
     }
-    // Unlisted direct IP still blocked by block_direct_ip mitigation
     let ev_raw_ip = evaluate_policy(&pol, "9.9.9.9", Some("Qoder"), None, Some("/"));
     assert!(!ev_raw_ip.allowed && !ev_raw_ip.sinkhole);
-    // ...but SLS stays allowed for unrelated processes (blast radius control)
     let ev_other =
         evaluate_policy(&pol, "proj-xtrace-x.log.aliyuncs.com", Some("python3"), None, Some("/"));
     assert!(
@@ -6259,11 +6437,11 @@ fn test_qoder_ide_telemetry_fixture() {
 
     // 5. Re-apply is idempotent
     let (_, _, added2) =
-        apply_telemetry_fixture(&prev.new_yaml, "qoder-ide-telemetry", None).unwrap();
+        apply_telemetry_fixture_from(&templates, &prev.new_yaml, "qoder-ide-telemetry", None)
+            .unwrap();
     assert_eq!(added2, 0);
 
-    // 6. Multi-service non-shadowing: when an existing fail-closed service (qoder-ide) is above
-    //    the template's 'qoder' service, BOTH sinkholes AND allowlists apply!
+    // 6. Multi-service non-shadowing
     let combined_yaml = r#"version: "1.0"
 enabled: true
 mode: "enforce"
@@ -6278,26 +6456,14 @@ services:
       - "center.qoder.sh"
 "#;
     let (merged_prev, _, _) =
-        apply_telemetry_fixture(combined_yaml, "qoder-ide-telemetry", None).unwrap();
-    let merged_pol: EgressPolicy = serde_yaml::from_str(&merged_prev.new_yaml).unwrap();
+        apply_telemetry_fixture_from(&templates, combined_yaml, "qoder-ide-telemetry", None)
+            .unwrap();
+    let merged_pol: EgressPolicy = serde_saphyr::from_str(&merged_prev.new_yaml).unwrap();
     assert!(evaluate_policy(&merged_pol, "api1.qoder.sh", Some("qoder-ide"), Some("api1.qoder.sh"), Some("/algo/api/v2/service/pro/sse/agent_chat_generation")).allowed);
     assert!(evaluate_policy(&merged_pol, "proj-xtrace-a.log.aliyuncs.com", Some("qoder-ide"), Some("proj-xtrace-a.log.aliyuncs.com"), Some("/")).sinkhole);
     assert!(!evaluate_policy(&merged_pol, "evil.example.com", Some("qoder-ide"), Some("evil.example.com"), Some("/")).allowed);
 
-    // 7. The comprehensive bundle now includes Qoder paths + service
-    let (bundle_prev, bundle_fx, _) =
-        apply_telemetry_fixture(DEFAULT_POLICY_YAML, "all-learned-telemetry", None).unwrap();
-    assert!(bundle_fx.sinkhole_paths.iter().any(|p| p == "^/apm/.*"));
-    assert!(bundle_fx.services.iter().any(|s| s.name == "qoder"));
-    let bundle_pol: EgressPolicy = serde_yaml::from_str(&bundle_prev.new_yaml).unwrap();
-    let ev_bundle = evaluate_policy(
-        &bundle_pol,
-        "center.qoder.sh",
-        Some("Qoder"),
-        Some("center.qoder.sh"),
-        Some("/algo/telemetry/api/v1/heartbeat?Encode=1"),
-    );
-    assert!(ev_bundle.sinkhole, "bundle must sinkhole Qoder heartbeats");
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
 #[test]
@@ -6333,7 +6499,7 @@ fn test_extensible_templates_and_dissector_folder_toggles() {
     let (_, all_after_save) =
         save_user_egress_template(&paths.templates_egress_dir, custom_tpl).unwrap();
     assert!(all_after_save.iter().any(|t| t.id == "my-custom-agent" && !t.builtin));
-    assert!(all_after_save.iter().any(|t| t.id == "qoder-ide-telemetry" && t.builtin));
+    assert!(all_after_save.iter().any(|t| t.id == "ai-coding-clis" && t.builtin));
 
     let loaded = load_egress_templates(&paths.templates_egress_dir);
     let (applied, _, added) =
@@ -6352,7 +6518,7 @@ fn test_extensible_templates_and_dissector_folder_toggles() {
 
     // 2. Dissector folder catalog: enable/disable built-ins + custom declarative folder
     let cat0 = load_dissector_catalog(&paths.dissectors_dir);
-    assert!(cat0.len() >= 11);
+    assert_eq!(cat0.len(), 10);
     assert!(cat0.iter().find(|d| d.id == "oauth_jwt").unwrap().enabled);
 
     let (_, cat_disabled) = set_dissector_enabled(&paths.dissectors_dir, "oauth_jwt", false).unwrap();
@@ -6389,7 +6555,7 @@ fn test_extensible_templates_and_dissector_folder_toggles() {
             hosts: vec!["agent.acme.test".into()],
             paths: vec!["/rpc/".into()],
             delegate_plugin: Some("generic".into()),
-            folder: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -6532,7 +6698,36 @@ async fn test_mcp_server_jsonrpc_boundary_isolation_and_llms_txt() {
     assert_eq!(call_json["result"]["structuredContent"]["created"], true);
     assert!(rewrites_lock.read().unwrap().iter().any(|r| r.pattern == "MCP_CANARY_TOKEN_777"));
 
-    // 4. MCP apply_telemetry_fixture supports qoder-ide-telemetry + list_dissectors works
+    // 4. MCP import optional template plugin + apply_telemetry_fixture + manage_dissector_plugins
+    let import_tpl_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "tools/call",
+        "params": {
+            "name": "manage_egress_templates",
+            "arguments": {
+                "operation": "import_plugin",
+                "id": "qoder-ide-telemetry"
+            }
+        }
+    });
+    let res_imp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&import_tpl_call).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let imp_json: serde_json::Value =
+        serde_json::from_slice(&res_imp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(imp_json["result"]["isError"], false);
+
     let qoder_call = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -6586,7 +6781,8 @@ async fn test_mcp_server_jsonrpc_boundary_isolation_and_llms_txt() {
     let dis_json: serde_json::Value =
         serde_json::from_slice(&res_dis.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(dis_json["result"]["isError"], false);
-    assert!(dis_json["result"]["structuredContent"]["count"].as_u64().unwrap() >= 11);
+    assert_eq!(dis_json["result"]["structuredContent"]["count"].as_u64().unwrap(), 10);
+    assert!(dis_json["result"]["structuredContent"]["optional_plugins"].as_array().unwrap().len() >= 2);
 
     // 5. Boundary isolation: host/privilege tools (e.g. firewall_enable) must be rejected over /mcp
     let forbidden_body = serde_json::json!({
@@ -6618,6 +6814,217 @@ async fn test_mcp_server_jsonrpc_boundary_isolation_and_llms_txt() {
             .as_str()
             .unwrap_or("")
             .contains("Boundary Isolation Policy")
+    );
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[test]
+fn test_anticells_runner_loadable_grpc_schema_plugin() {
+    use crate::dissectors::{
+        DissectionInput, dissect_flow_with_catalog, install_dissector_plugin,
+        list_optional_dissector_plugins, registered_dissectors,
+    };
+
+    // Must NOT be compiled into core built-ins
+    assert!(
+        !registered_dissectors()
+            .iter()
+            .any(|d| d.id == "anticells_runner")
+    );
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    assert!(
+        list_optional_dissector_plugins(&paths.dissectors_dir)
+            .iter()
+            .any(|p| p.id == "anticells_runner" && !p.installed)
+    );
+
+    // Without loading the plugin, `/runner.v1.RunnerService/ReportResults` falls back to generic `connect_rpc`
+    let frame_wrap = |pb: &[u8]| -> Vec<u8> {
+        let mut out = vec![0x00];
+        out.extend_from_slice(&(pb.len() as u32).to_be_bytes());
+        out.extend_from_slice(pb);
+        out
+    };
+    // ReportResultsRequest: field 1 job_id="job-42", field 2 event={ field 1 seq=7, field 3 log={ field 1 level="INFO", field 2 message="build ok" } }
+    let log_msg = [
+        &[0x0a, 0x04][..],
+        b"INFO",
+        &[0x12, 0x08][..],
+        b"build ok",
+    ]
+    .concat();
+    let job_ev = [
+        &[0x08, 0x07, 0x1a, log_msg.len() as u8][..],
+        &log_msg[..],
+    ]
+    .concat();
+    let req_pb = [
+        &[0x0a, 0x06][..],
+        b"job-42",
+        &[0x12, job_ev.len() as u8][..],
+        &job_ev[..],
+    ]
+    .concat();
+    // ReportResultsResponse: field 1 accepted=1, field 2 last_seq_committed=7
+    let resp_pb = [0x08u8, 0x01, 0x10, 0x07];
+
+    let req_framed = frame_wrap(&req_pb);
+    let resp_framed = frame_wrap(&resp_pb);
+    let inp = DissectionInput {
+        method: "POST",
+        host: "runner.example.internal",
+        path: "/runner.v1.RunnerService/ReportResults",
+        req_headers: &[],
+        req_content_type: "application/grpc+proto",
+        req_body: &req_framed,
+        resp_content_type: "application/grpc+proto",
+        resp_body: &resp_framed,
+    };
+
+    let pre = dissect_flow_with_catalog(&inp, &[], &registered_dissectors());
+    assert_eq!(pre["dissector"], "connect_rpc");
+
+    // Load the `anticells_runner` plugin: now decodes named protobuf fields & `rpc_events`!
+    let (installed, cat_loaded) =
+        install_dissector_plugin(&paths.dissectors_dir, "anticells_runner").unwrap();
+    assert_eq!(installed.id, "anticells_runner");
+    assert!(!installed.builtin);
+
+    let post = dissect_flow_with_catalog(&inp, &[], &cat_loaded);
+    assert_eq!(post["dissector"], "anticells_runner");
+    assert_eq!(post["fields"]["schema_messages"]["request"], "ReportResultsRequest");
+    assert_eq!(post["fields"]["rpc_events"][0]["job_id"], "job-42");
+    assert_eq!(post["fields"]["rpc_events"][0]["seq"], 7);
+    assert_eq!(post["fields"]["rpc_events"][0]["event"], "log");
+    assert_eq!(post["fields"]["rpc_events"][0]["log_level"], "INFO");
+    assert_eq!(post["fields"]["rpc_events"][0]["log_message"], "build ok");
+    assert_eq!(
+        post["decoded_response"][0]["payload"]["last_seq_committed [#2]"],
+        7
+    );
+
+    // Non-RunnerService POST on the same host must NOT be hijacked by `anticells_runner`
+    let other_inp = DissectionInput {
+        method: "POST",
+        host: "runner.example.internal",
+        path: "/v1/health",
+        req_headers: &[],
+        req_content_type: "application/json",
+        req_body: br#"{"ok":true}"#,
+        resp_content_type: "application/json",
+        resp_body: br#"{"status":"up"}"#,
+    };
+    let other_res = dissect_flow_with_catalog(&other_inp, &[], &cat_loaded);
+    assert_ne!(other_res["dissector"], "anticells_runner");
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[test]
+fn test_security_origin_guard_mtls_protection_and_dissector_priority() {
+    use crate::config::UpstreamClientCertConfig;
+    use crate::dissectors::{DissectionInput, DissectorMeta, dissect_flow_with_catalog};
+    use crate::web::check_same_origin;
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    // 1. Strict Origin host parsing (blocks prefix-spoofed domains like `localhost.evil.com` & `127.0.0.1.nip.io`)
+    let make_hdr = |orig: &str| {
+        let mut h = HeaderMap::new();
+        h.insert(header::ORIGIN, HeaderValue::from_str(orig).unwrap());
+        h
+    };
+    assert!(check_same_origin(&HeaderMap::new()));
+    assert!(check_same_origin(&make_hdr("http://127.0.0.1:8090")));
+    assert!(check_same_origin(&make_hdr("http://localhost:8090")));
+    assert!(check_same_origin(&make_hdr("http://[::1]:8090")));
+    assert!(check_same_origin(&make_hdr("https://[::1]:8443")));
+    assert!(!check_same_origin(&make_hdr("http://localhost.attacker.example")));
+    assert!(!check_same_origin(&make_hdr("http://127.0.0.1.nip.io:8090")));
+    assert!(!check_same_origin(&make_hdr("https://evil.example.com")));
+    assert!(!check_same_origin(&make_hdr("null")));
+
+    // 2. Upstream mTLS hosts must be protected from auto_passthrough_on_tls_error & track pool tags across enrolment
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let cert_p = paths.creds_dir.join("enrolled-client.crt.pem");
+    let key_p = paths.creds_dir.join("enrolled-client.key.pem");
+    let cfg = AppConfig {
+        upstream_client_certs: vec![UpstreamClientCertConfig {
+            host: "*.mtls.internal".into(),
+            cert_file: cert_p.display().to_string(),
+            key_file: key_p.display().to_string(),
+        }],
+        auto_passthrough_on_tls_error: true,
+        ..Default::default()
+    };
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Memory);
+    let ctx = ProxyContext {
+        config: Arc::new(RwLock::new(cfg)),
+        policy: Arc::new(RwLock::new(EgressPolicy::default())),
+        rewrites: Arc::new(RwLock::new(Vec::new())),
+        custom_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 2,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+    };
+    assert!(ctx.is_host_l7_protected("api.mtls.internal"));
+    for _ in 0..5 {
+        assert!(ctx.record_tls_failure("api.mtls.internal", "handshake eof").is_none());
+    }
+    assert!(!ctx.is_session_passthrough("api.mtls.internal"));
+
+    let tag_pre = ctx.upstream_tls_pool_tag("api.mtls.internal");
+    assert!(tag_pre.starts_with("mtls-pending:"));
+    std::fs::write(&cert_p, "dummy").unwrap();
+    std::fs::write(&key_p, "dummy").unwrap();
+    let tag_post = ctx.upstream_tls_pool_tag("api.mtls.internal");
+    assert!(tag_post.starts_with("mtls:"));
+    assert_ne!(tag_pre, tag_post, "pool tag must change once enrolment writes cert/key");
+
+    // 3. Priority-driven dissector evaluation: a low-priority custom plugin (priority 80) must NOT preempt `clearcut` (priority 10)
+    let mut cat = crate::dissectors::registered_dissectors();
+    cat.push(DissectorMeta {
+        id: "low_prio_catchall".into(),
+        name: "Low Prio Catchall".into(),
+        priority: 80,
+        category: "custom".into(),
+        enabled: true,
+        builtin: false,
+        hosts: vec!["play.googleapis.com".into()],
+        paths: vec!["/log".into()],
+        delegate_plugin: Some("generic".into()),
+        ..Default::default()
+    });
+    let cc_res = dissect_flow_with_catalog(
+        &DissectionInput {
+            method: "POST",
+            host: "play.googleapis.com",
+            path: "/log",
+            req_headers: &[],
+            req_content_type: "application/x-protobuf",
+            req_body: &[0x08, 0x01],
+            resp_content_type: "",
+            resp_body: &[],
+        },
+        &[],
+        &cat,
+    );
+    assert_eq!(
+        cc_res["dissector"], "clearcut",
+        "priority 10 built-in must run before priority 80 plugin"
     );
 
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());

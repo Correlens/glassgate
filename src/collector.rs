@@ -5,12 +5,13 @@ use crate::fingerprints::{
 };
 use crate::policy::{EgressPolicy, evaluate_policy};
 use crate::rewrite::RewriteHit;
+use crate::time_util::{now_compact_local, now_rfc3339, now_unix_secs_u32};
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -203,7 +204,7 @@ fn format_http_url(scheme: &str, host: &str, port: u16, path: &str) -> String {
 /// Degrades gracefully by logging a warning to stderr if the target path is unwritable.
 pub struct FlowsJsonlWriter {
     path: PathBuf,
-    file: Mutex<Option<File>>,
+    file: Mutex<Option<BufWriter<File>>>,
     warned: AtomicBool,
 }
 
@@ -211,7 +212,7 @@ impl FlowsJsonlWriter {
     pub fn new(path: PathBuf) -> Arc<Self> {
         let mut warned = false;
         let file = match open_flows_append(&path) {
-            Ok(f) => Some(f),
+            Ok(f) => Some(BufWriter::new(f)),
             Err(e) => {
                 eprintln!("[warn] flows.jsonl unwritable ({}): {e}", path.display());
                 warned = true;
@@ -237,7 +238,7 @@ impl FlowsJsonlWriter {
         if guard.is_none() {
             match open_flows_append(&self.path) {
                 Ok(f) => {
-                    *guard = Some(f);
+                    *guard = Some(BufWriter::new(f));
                     self.warned.store(false, Ordering::Relaxed);
                 }
                 Err(e) => {
@@ -251,28 +252,54 @@ impl FlowsJsonlWriter {
                 }
             }
         }
-        if let Some(ref mut f) = *guard {
-            if let Err(e) = writeln!(f, "{line}").and_then(|()| f.flush()) {
-                if !self.warned.swap(true, Ordering::Relaxed) {
-                    eprintln!(
-                        "[warn] flows.jsonl write failed ({}): {e}",
-                        self.path.display()
-                    );
-                }
-                *guard = None;
+        if let Some(ref mut f) = *guard
+            && let Err(e) = writeln!(f, "{line}").and_then(|()| f.flush())
+        {
+            if !self.warned.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "[warn] flows.jsonl write failed ({}): {e}",
+                    self.path.display()
+                );
             }
+            *guard = None;
         }
     }
 }
 
-fn open_flows_append(path: &Path) -> std::io::Result<File> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+fn open_private_append(path: &Path) -> std::io::Result<File> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
-    // `OpenOptions::append(true)` opens with `O_APPEND` on Unix.
-    OpenOptions::new().create(true).append(true).open(path)
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn open_flows_append(path: &Path) -> std::io::Result<File> {
+    open_private_append(path)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -428,7 +455,7 @@ struct ActivePcapRecorder {
     rel_path: String,
     full_path: PathBuf,
     started_at: String,
-    writer: File,
+    writer: BufWriter<File>,
     packet_count: u64,
     bytes_written: u64,
 }
@@ -447,8 +474,8 @@ pub struct FlowCollector {
 const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 pub fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len() >= max_bytes {
+    if let Ok(meta) = fs::metadata(path)
+        && meta.len() >= max_bytes {
             let rotated = path.with_extension(
                 path.extension()
                     .and_then(|e| e.to_str())
@@ -457,7 +484,6 @@ pub fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
             );
             let _ = fs::rename(path, rotated);
         }
-    }
 }
 
 fn init_archived_files_queue(dir: &Path) -> VecDeque<PathBuf> {
@@ -683,9 +709,11 @@ impl FlowCollector {
     /// append-only `flows.jsonl` writer, with zero XDG/disk history reads.
     pub fn new_router(flows_jsonl: Arc<FlowsJsonlWriter>, ring_capacity: usize) -> Arc<Self> {
         let (tx, _) = broadcast::channel(256);
-        let mut cfg = AppConfig::default();
-        cfg.config_dir = Some("/nonexistent-router-cfg".to_string());
-        cfg.cache_dir = Some("/nonexistent-router-cache".to_string());
+        let cfg = AppConfig {
+            config_dir: Some("/nonexistent-router-cfg".to_string()),
+            cache_dir: Some("/nonexistent-router-cache".to_string()),
+            ..Default::default()
+        };
         let paths = AppPaths::resolve(&cfg);
         Arc::new(Self {
             inner: RwLock::new(Inner {
@@ -782,7 +810,7 @@ impl FlowCollector {
         let rec_dir = self.recordings_dir();
         fs::create_dir_all(&rec_dir)?;
         let host = detect_hostname();
-        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let ts = now_compact_local();
         let clean_label: String = label
             .unwrap_or("")
             .trim()
@@ -806,7 +834,7 @@ impl FlowCollector {
         };
         let full_path = rec_dir.join(&file_name);
         let rel_path = format!("recordings/{file_name}");
-        let mut writer = File::create(&full_path)?;
+        let mut writer = BufWriter::new(create_private_file(&full_path)?);
         // Standard little-endian libpcap global header (v2.4, snaplen 65535, LINKTYPE_ETHERNET=1)
         let mut hdr = Vec::with_capacity(24);
         hdr.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
@@ -818,7 +846,7 @@ impl FlowCollector {
         hdr.extend_from_slice(&1u32.to_le_bytes());
         writer.write_all(&hdr)?;
         writer.flush()?;
-        let started_at = chrono::Utc::now().to_rfc3339();
+        let started_at = now_rfc3339();
         let status = PcapRecordingStatus {
             active: true,
             file: Some(file_name.clone()),
@@ -945,7 +973,8 @@ impl FlowCollector {
         // Write TCP handshake + PSH/ACK request + PSH/ACK response chunks (max 1400 B per segment)
         let mut c_seq: u32 = 1000;
         let mut s_seq: u32 = 5000;
-        let frames: Vec<(Ipv4Addr, u16, Ipv4Addr, u16, u32, u32, u8, &[u8])> = {
+        type TcpSegment<'a> = (Ipv4Addr, u16, Ipv4Addr, u16, u32, u32, u8, &'a [u8]);
+        let frames: Vec<TcpSegment<'_>> = {
             let mut f = vec![
                 (src_ip, src_port, dst_ip, dst_port, c_seq, 0, 0x02, &[][..]), // SYN
                 (
@@ -1050,14 +1079,13 @@ impl FlowCollector {
     }
 
     pub fn record(&self, mut flow: FlowRecord) {
-        if let Ok(fp_rules) = self.fingerprint_rules.read() {
-            if !fp_rules.is_empty() {
+        if let Ok(fp_rules) = self.fingerprint_rules.read()
+            && !fp_rules.is_empty() {
                 let fp_hits = evaluate_fingerprints(&fp_rules, &flow);
                 if !fp_hits.is_empty() {
                     flow.matched_fingerprints = fp_hits;
                 }
             }
-        }
         let is_blocked = flow.verdict == "BLOCKED" || flow.verdict == "AUDIT_VIOLATION";
         let is_rewritten = !flow.rewrites.is_empty();
         let is_dlp = !flow.dlp_alerts.is_empty();
@@ -1131,27 +1159,27 @@ impl FlowCollector {
         self.write_flow_to_pcap(&flow);
 
         // Append to headless router NDJSON ledger if attached
-        if let Ok(fj) = self.flows_jsonl.read() {
-            if let Some(ref writer) = *fj {
+        if let Ok(fj) = self.flows_jsonl.read()
+            && let Some(ref writer) = *fj {
                 let entry = RouterFlowEntry::from_flow_record(&flow);
                 writer.write_entry(&entry);
             }
-        }
 
         // Non-blocking enqueue to offline background Semantic Decision Engine (if wired)
-        if let Ok(bg) = self.bg_eval_tx.read() {
-            if let Some(ref sender) = *bg {
+        if let Ok(bg) = self.bg_eval_tx.read()
+            && let Some(ref sender) = *bg {
                 let _ = sender.try_send(flow.clone());
             }
-        }
 
-        // Broadcast compact live event + stats over WebSocket (zero extra /api/stats HTTP roundtrip)
-        let summary = flow_to_summary_json(&flow);
-        let _ = self.tx.send(serde_json::json!({
-            "type": "flow",
-            "flow": summary,
-            "stats": live_stats,
-        }));
+        // Broadcast compact live event + stats over WebSocket only when at least one subscriber is connected
+        if self.tx.receiver_count() > 0 {
+            let summary = flow_to_summary_json(&flow);
+            let _ = self.tx.send(serde_json::json!({
+                "type": "flow",
+                "flow": summary,
+                "stats": live_stats,
+            }));
+        }
     }
 
     pub fn pin_flow(&self, id: &str, pinned: bool) -> Option<FlowRecord> {
@@ -1168,11 +1196,10 @@ impl FlowCollector {
                 }
             }
         }
-        if let Some(ref f) = found {
-            if pinned {
+        if let Some(ref f) = found
+            && pinned {
                 let _ = self.archive_flow(f, max_arch);
             }
-        }
         found
     }
 
@@ -1206,11 +1233,7 @@ impl FlowCollector {
     fn append_violation_log(&self, flow: &FlowRecord) {
         let _ = fs::create_dir_all(&self.paths.logs_dir);
         rotate_log_if_needed(&self.paths.violations_log, MAX_LOG_FILE_BYTES);
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.paths.violations_log)
-        {
+        if let Ok(mut f) = open_private_append(&self.paths.violations_log) {
             let _ = writeln!(
                 f,
                 "{} [{}] {}:{} -> {}{} ({}: {})",
@@ -1229,11 +1252,7 @@ impl FlowCollector {
     fn append_rewrite_hits(&self, hits: &[RewriteHit]) {
         let _ = fs::create_dir_all(&self.paths.logs_dir);
         rotate_log_if_needed(&self.paths.rewrite_hits_log, MAX_LOG_FILE_BYTES);
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.paths.rewrite_hits_log)
-        {
+        if let Ok(mut f) = open_private_append(&self.paths.rewrite_hits_log) {
             for hit in hits {
                 if let Ok(line) = serde_json::to_string(hit) {
                     let _ = writeln!(f, "{line}");
@@ -1303,11 +1322,10 @@ impl FlowCollector {
                     }
                 }
             }
-            if let Some(code) = q.status_code {
-                if code > 0 && f.status_code != code {
+            if let Some(code) = q.status_code
+                && code > 0 && f.status_code != code {
                     return false;
                 }
-            }
             if let Some(ref p) = q.process {
                 let p_trim = p.trim();
                 if !p_trim.is_empty()
@@ -1320,8 +1338,8 @@ impl FlowCollector {
                     return false;
                 }
             }
-            if let Some(ref v) = q.verdict {
-                if !v.is_empty() {
+            if let Some(ref v) = q.verdict
+                && !v.is_empty() {
                     if v.eq_ignore_ascii_case("REWRITTEN") {
                         if f.rewrites.is_empty() {
                             return false;
@@ -1334,14 +1352,12 @@ impl FlowCollector {
                         return false;
                     }
                 }
-            }
-            if let Some(ref m) = q.method {
-                if !m.is_empty() && !f.method.eq_ignore_ascii_case(m) {
+            if let Some(ref m) = q.method
+                && !m.is_empty() && !f.method.eq_ignore_ascii_case(m) {
                     return false;
                 }
-            }
-            if let Some(ref d) = q.dissector {
-                if !d.is_empty() {
+            if let Some(ref d) = q.dissector
+                && !d.is_empty() {
                     let fd = f
                         .dissection
                         .as_ref()
@@ -1352,18 +1368,16 @@ impl FlowCollector {
                         return false;
                     }
                 }
-            }
             if q.rewritten_only && f.rewrites.is_empty() {
                 return false;
             }
             if q.min_up > 0 && f.req_bytes < q.min_up {
                 return false;
             }
-            if let Some(ref ql) = q_lower {
-                if !flow_matches_deep_search(f, ql, q_regex.as_ref()) {
+            if let Some(ref ql) = q_lower
+                && !flow_matches_deep_search(f, ql, q_regex.as_ref()) {
                     return false;
                 }
-            }
             true
         };
 
@@ -1398,8 +1412,8 @@ impl FlowCollector {
             || q.rewritten_only
             || q.min_up > 0;
 
-        if has_filter && out.len() < limit {
-            if let Ok(entries) = fs::read_dir(&self.paths.archive_flows_dir) {
+        if has_filter && out.len() < limit
+            && let Ok(entries) = fs::read_dir(&self.paths.archive_flows_dir) {
                 let mut files: Vec<_> = entries
                     .flatten()
                     .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
@@ -1408,7 +1422,7 @@ impl FlowCollector {
                         Some((mtime, e.path()))
                     })
                     .collect();
-                files.sort_by(|a, b| b.0.cmp(&a.0));
+                files.sort_by_key(|b| std::cmp::Reverse(b.0));
                 for (_, path) in files {
                     if out.len() >= limit {
                         break;
@@ -1437,7 +1451,6 @@ impl FlowCollector {
                     out.push(item);
                 }
             }
-        }
         out
     }
 
@@ -1459,7 +1472,7 @@ impl FlowCollector {
         g.rewrite_hits
             .iter()
             .rev()
-            .take(limit.max(1).min(500))
+            .take(limit.clamp(1, 500))
             .cloned()
             .collect()
     }
@@ -1492,17 +1505,19 @@ impl FlowCollector {
         if mode != LoggingMode::Memory && (item.status == "completed" || item.status == "failed") {
             let _ = fs::create_dir_all(&self.paths.logs_dir);
             let ai_log = self.paths.logs_dir.join("ai-decisions.jsonl");
-            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&ai_log)
+            if let Ok(mut f) = open_private_append(&ai_log)
                 && let Ok(line) = serde_json::to_string(&item)
             {
                 let _ = writeln!(f, "{line}");
             }
         }
 
-        let _ = self.tx.send(serde_json::json!({
-            "type": "ai_decision",
-            "item": item,
-        }));
+        if self.tx.receiver_count() > 0 {
+            let _ = self.tx.send(serde_json::json!({
+                "type": "ai_decision",
+                "item": item,
+            }));
+        }
     }
 
     pub fn ai_decisions(&self, limit: usize) -> Vec<AiDecisionItem> {
@@ -1661,13 +1676,11 @@ fn flow_matches_deep_search(f: &FlowRecord, q_lower: &str, rx: Option<&Regex>) -
             return true;
         }
     }
-    if let Some(ref dis) = f.dissection {
-        if let Ok(s) = serde_json::to_string(dis) {
-            if hit(&s) {
+    if let Some(ref dis) = f.dissection
+        && let Ok(s) = serde_json::to_string(dis)
+            && hit(&s) {
                 return true;
             }
-        }
-    }
     for fp in &f.matched_fingerprints {
         if hit(&fp.rule_name) || hit(&fp.excerpt) {
             return true;
@@ -1766,6 +1779,7 @@ fn ipv4_checksum(header: &[u8]) -> u16 {
     !(sum as u16)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_eth_ipv4_tcp_frame(
     src_ip: Ipv4Addr,
     src_port: u16,
@@ -1831,6 +1845,7 @@ fn pcap_global_header() -> [u8; 24] {
     hdr
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_tcp_exchange_pcap(
     src_ip: Ipv4Addr,
     src_port: u16,
@@ -1996,13 +2011,12 @@ pub fn synthesize_http_pcap_bytes(
     let _ = write!(req_wire, "Content-Length: {}\r\n\r\n", req_body.len());
     req_wire.extend_from_slice(req_body);
 
-    let now = chrono::Utc::now();
     write_tcp_exchange_pcap(
         Ipv4Addr::new(127, 0, 0, 1),
         50000,
         Ipv4Addr::new(198, 18, 0, 1),
         80,
-        now.timestamp().max(0) as u32,
+        now_unix_secs_u32(),
         0,
         &req_wire,
         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",

@@ -10,11 +10,10 @@ fn decode_body(raw: &[u8]) -> Value {
     if let Ok(j) = serde_json::from_slice::<Value>(&buf) {
         return if was_gz { json!({"_gunzipped": j}) } else { j };
     }
-    if looks_like_protobuf(&buf) {
-        if let Some(pb) = decode_protobuf_wire(&buf, None, None, 0) {
+    if looks_like_protobuf(&buf)
+        && let Some(pb) = decode_protobuf_wire(&buf, None, None, 0) {
             return json!({ "_protobuf_wire": pb });
         }
-    }
     if let Ok(s) = std::str::from_utf8(&buf) {
         let preview: String = s.chars().take(4000).collect();
         return json!(preview);

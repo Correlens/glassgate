@@ -1,7 +1,7 @@
 use crate::config::{AppConfig, AppPaths, atomic_write_text, effective_user_home};
 pub use crate::host::manifest::PortReassignment;
+use crate::time_util::now_rfc3339;
 use anyhow::{Context, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -88,8 +88,7 @@ fn pid_matches_instance(pid: u32, expected_exe: &str, slug: &str, alias: &str) -
     if let Ok(out) = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()
-    {
-        if out.status.success() {
+        && out.status.success() {
             let comm = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
             if !comm.trim().is_empty() {
                 return comm.contains(&slug.to_ascii_lowercase())
@@ -97,7 +96,6 @@ fn pid_matches_instance(pid: u32, expected_exe: &str, slug: &str, alias: &str) -
                     || expected_exe.to_ascii_lowercase().contains(comm.trim());
             }
         }
-    }
     pid_is_alive(pid)
 }
 
@@ -482,8 +480,8 @@ Refusing to start a conflicting inline instance. Use `{alias} service status`, `
         } else {
             &cfg.ui_bind
         };
-        if let Ok(addr) = format!("{probe_host}:{}", cfg.ui_port).parse() {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
+        if let Ok(addr) = format!("{probe_host}:{}", cfg.ui_port).parse()
+            && TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
                 anyhow::bail!(
                     "Port {}:{} is already in use (--strict-ports enabled).\n\
 Check with `ss -tlnp 'sport = :{}'` or omit `--strict-ports` to auto-select an available port.",
@@ -492,7 +490,6 @@ Check with `ss -tlnp 'sport = :{}'` or omit `--strict-ports` to auto-select an a
                     cfg.ui_port,
                 );
             }
-        }
     }
     Ok(())
 }
@@ -681,9 +678,14 @@ pub fn spawn_background_daemon(
     check_start_conflict(cfg, paths, strict_ports)?;
     paths.ensure_dirs()?;
     let exe = std::env::current_exe().context("locate current executable")?;
-    let log_file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut log_opts = fs::OpenOptions::new();
+    log_opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_opts.mode(0o600);
+    }
+    let log_file = log_opts
         .open(&paths.daemon_log)
         .with_context(|| format!("open daemon log {}", paths.daemon_log.display()))?;
     let log_err = log_file.try_clone()?;
@@ -710,11 +712,10 @@ pub fn spawn_background_daemon(
 
     // Wait up to 4s for daemon to write its lockfile and bind UI port
     for _ in 0..40 {
-        if let Some(inst) = read_running_instance(paths, cfg) {
-            if inst.pid == child_pid {
+        if let Some(inst) = read_running_instance(paths, cfg)
+            && inst.pid == child_pid {
                 return Ok(inst);
             }
-        }
         if !pid_is_alive(child_pid) {
             let tail = read_tail_lines(&paths.daemon_log, 20).unwrap_or_default();
             anyhow::bail!(
@@ -737,7 +738,7 @@ pub fn spawn_background_daemon(
         transparent_port: Some(cfg.transparent_port),
         port_reassignments: Vec::new(),
         log_file: paths.daemon_log.display().to_string(),
-        started_at: Utc::now().to_rfc3339(),
+        started_at: now_rfc3339(),
     })
 }
 
@@ -843,20 +844,17 @@ pub fn show_logs(
         if meta.len() < offset {
             offset = 0;
         }
-        if meta.len() > offset {
-            if let Ok(mut f) = File::open(log_path) {
-                if f.seek(SeekFrom::Start(offset)).is_ok() {
+        if meta.len() > offset
+            && let Ok(mut f) = File::open(log_path)
+                && f.seek(SeekFrom::Start(offset)).is_ok() {
                     let mut buf = String::new();
-                    if let Ok(n) = f.read_to_string(&mut buf) {
-                        if n > 0 {
+                    if let Ok(n) = f.read_to_string(&mut buf)
+                        && n > 0 {
                             print!("{buf}");
                             let _ = std::io::stdout().flush();
                             offset += n as u64;
                         }
-                    }
                 }
-            }
-        }
     }
 }
 
@@ -875,11 +873,10 @@ fn stdio_points_to_same_file(file: &File) -> bool {
     };
     let target = (f_meta.dev(), f_meta.ino());
     for fd_path in ["/proc/self/fd/1", "/proc/self/fd/2"] {
-        if let Ok(m) = fs::metadata(fd_path) {
-            if (m.dev(), m.ino()) == target {
+        if let Ok(m) = fs::metadata(fd_path)
+            && (m.dev(), m.ino()) == target {
                 return true;
             }
-        }
     }
     false
 }
@@ -895,16 +892,18 @@ impl TeeLogWriter {
             let _ = fs::create_dir_all(parent);
         }
         crate::collector::rotate_log_if_needed(log_path, 10 * 1024 * 1024);
-        let opened = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)
-            .ok();
-        if let Some(ref f) = opened {
-            if stdio_points_to_same_file(f) {
+        let mut log_opts = fs::OpenOptions::new();
+        log_opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            log_opts.mode(0o600);
+        }
+        let opened = log_opts.open(log_path).ok();
+        if let Some(ref f) = opened
+            && stdio_points_to_same_file(f) {
                 mirror_stderr = false;
             }
-        }
         let file = opened.map(|f| Arc::new(Mutex::new(f)));
         Self {
             file,
@@ -933,11 +932,10 @@ impl Write for TeeWriterGuard {
         if self.mirror_stderr {
             let _ = std::io::stderr().write_all(buf);
         }
-        if let Some(ref f) = self.file {
-            if let Ok(mut guard) = f.lock() {
+        if let Some(ref f) = self.file
+            && let Ok(mut guard) = f.lock() {
                 let _ = guard.write_all(buf);
             }
-        }
         Ok(buf.len())
     }
 
@@ -945,11 +943,10 @@ impl Write for TeeWriterGuard {
         if self.mirror_stderr {
             let _ = std::io::stderr().flush();
         }
-        if let Some(ref f) = self.file {
-            if let Ok(mut guard) = f.lock() {
+        if let Some(ref f) = self.file
+            && let Ok(mut guard) = f.lock() {
                 let _ = guard.flush();
             }
-        }
         Ok(())
     }
 }

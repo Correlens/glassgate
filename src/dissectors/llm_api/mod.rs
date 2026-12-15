@@ -87,18 +87,16 @@ pub fn matches(inp: &DissectionInput<'_>) -> bool {
     }
 
     // Only claim generic text/event-stream if payload actually contains LLM SSE signatures
-    if rct.contains("text/event-stream") {
-        if let Ok(s) = std::str::from_utf8(&inp.resp_body[..inp.resp_body.len().min(4096)]) {
-            if s.contains("\"choices\"")
+    if rct.contains("text/event-stream")
+        && let Ok(s) = std::str::from_utf8(&inp.resp_body[..inp.resp_body.len().min(4096)])
+            && (s.contains("\"choices\"")
                 || s.contains("content_block_delta")
                 || s.contains("response.output_text.delta")
                 || s.contains("\"candidates\"")
-                || s.contains("message_start")
+                || s.contains("message_start"))
             {
                 return true;
             }
-        }
-    }
     false
 }
 
@@ -167,11 +165,10 @@ fn reassemble_sse(raw: &[u8]) -> Option<Value> {
             "message_start" => {
                 sse_format = "anthropic";
                 if let Some(msg) = j.get("message") {
-                    if let Some(m) = msg.get("model").and_then(|v| v.as_str()) {
-                        if model.is_empty() {
+                    if let Some(m) = msg.get("model").and_then(|v| v.as_str())
+                        && model.is_empty() {
                             model = m.to_string();
                         }
-                    }
                     if let Some(u) = msg.get("usage").and_then(|v| v.as_object()) {
                         for (k, v) in u {
                             anthropic_usage.insert(k.clone(), v.clone());
@@ -208,11 +205,10 @@ fn reassemble_sse(raw: &[u8]) -> Option<Value> {
                         if let Some(t) = cb.get("text").and_then(|v| v.as_str()) {
                             assistant_text.push_str(t);
                         }
-                    } else if cb_type == "thinking" {
-                        if let Some(t) = cb.get("thinking").and_then(|v| v.as_str()) {
+                    } else if cb_type == "thinking"
+                        && let Some(t) = cb.get("thinking").and_then(|v| v.as_str()) {
                             thinking_text.push_str(t);
                         }
-                    }
                 }
                 continue;
             }
@@ -300,11 +296,9 @@ fn reassemble_sse(raw: &[u8]) -> Option<Value> {
                         .get("response")
                         .and_then(|r| r.get("model"))
                         .and_then(|v| v.as_str())
-                    {
-                        if model.is_empty() {
+                        && model.is_empty() {
                             model = m.to_string();
                         }
-                    }
                 }
                 "response.output_text.delta" => {
                     if let Some(d) = j.get("delta").and_then(|v| v.as_str()) {
@@ -384,11 +378,10 @@ fn reassemble_sse(raw: &[u8]) -> Option<Value> {
                 }
                 "response.completed" | "response.incomplete" | "response.failed" => {
                     if let Some(resp) = j.get("response") {
-                        if let Some(m) = resp.get("model").and_then(|v| v.as_str()) {
-                            if model.is_empty() {
+                        if let Some(m) = resp.get("model").and_then(|v| v.as_str())
+                            && model.is_empty() {
                                 model = m.to_string();
                             }
-                        }
                         if let Some(st) = resp.get("status").and_then(|v| v.as_str()) {
                             finish_reason = st.to_string();
                         }
@@ -403,11 +396,10 @@ fn reassemble_sse(raw: &[u8]) -> Option<Value> {
         }
 
         // --- 3. OpenAI / Mistral / Kimi / xAI / TokenHarbor / OpenRouter Chat Completions SSE ---
-        if let Some(m) = j.get("model").and_then(|v| v.as_str()) {
-            if model.is_empty() {
+        if let Some(m) = j.get("model").and_then(|v| v.as_str())
+            && model.is_empty() {
                 model = m.to_string();
             }
-        }
         if let Some(u) = j.get("usage").filter(|v| !v.is_null()) {
             usage = Some(u.clone());
         }
@@ -431,17 +423,15 @@ fn reassemble_sse(raw: &[u8]) -> Option<Value> {
                         for tc in tc_arr {
                             let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                             let entry = openai_tools.entry(idx).or_default();
-                            if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
-                                if !id.is_empty() {
+                            if let Some(id) = tc.get("id").and_then(|v| v.as_str())
+                                && !id.is_empty() {
                                     entry.id = id.to_string();
                                 }
-                            }
                             if let Some(func) = tc.get("function") {
-                                if let Some(n) = func.get("name").and_then(|v| v.as_str()) {
-                                    if !n.is_empty() {
+                                if let Some(n) = func.get("name").and_then(|v| v.as_str())
+                                    && !n.is_empty() {
                                         entry.name.push_str(n);
                                     }
-                                }
                                 if let Some(a) = func.get("arguments").and_then(|v| v.as_str()) {
                                     entry.args_buf.push_str(a);
                                 }
@@ -610,16 +600,14 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
         if let Some(n) = s.get("sse_events") {
             fields.insert("sse_events".into(), n.clone());
         }
-        if let Some(tc) = s.get("tool_calls").and_then(|v| v.as_array()) {
-            if !tc.is_empty() {
+        if let Some(tc) = s.get("tool_calls").and_then(|v| v.as_array())
+            && !tc.is_empty() {
                 fields.insert("tool_calls_count".into(), json!(tc.len()));
             }
-        }
-        if let Some(th) = s.get("thinking").and_then(|v| v.as_str()) {
-            if !th.is_empty() {
+        if let Some(th) = s.get("thinking").and_then(|v| v.as_str())
+            && !th.is_empty() {
                 fields.insert("has_thinking".into(), json!(true));
             }
-        }
         if let Some(fr) = s
             .get("finish_reason")
             .and_then(|v| v.as_str())
@@ -630,15 +618,14 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
         if let Some(u) = s.get("usage").filter(|v| !v.is_null()) {
             fields.insert("usage".into(), u.clone());
         }
-    } else if let Some(ref rj) = resp_json {
-        if let Some(u) = rj
+    } else if let Some(ref rj) = resp_json
+        && let Some(u) = rj
             .get("usage")
             .or_else(|| rj.get("usageMetadata"))
             .filter(|v| !v.is_null())
         {
             fields.insert("usage".into(), u.clone());
         }
-    }
 
     let summary = if !model.is_empty() && sse.is_some() {
         let ev = sse

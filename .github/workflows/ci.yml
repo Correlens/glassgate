@@ -11,17 +11,19 @@ permissions:
 
 jobs:
   validate:
-    name: Rust Tests, Syntax & Repo Hygiene
+    name: Rust Tests, Clippy, Syntax & Repo Hygiene
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
 
       - name: Cache Cargo registry & target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/bin/
@@ -38,6 +40,9 @@ jobs:
             bash -n "$f"
           done
           node --check assets/static/app.js docs/site/site.js docs/site/tui.js docs/site/preview-demo/demo.js
+
+      - name: Rust Clippy lints
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Rust unit & integration tests
         run: cargo test --locked

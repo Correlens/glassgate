@@ -1,12 +1,12 @@
 use crate::brand::Brand;
 use crate::collector::{FlowCollector, FlowRecord, FlowsJsonlWriter, unix_epoch_secs_f64};
-use crate::config::{AppConfig, LoggingMode};
+use crate::config::{AppConfig, LoggingMode, UpstreamClientCertConfig};
 use crate::policy::EgressPolicy;
 use crate::proc_map::ProcessMapper;
 use crate::proxy::ca::CaAuthority;
 use crate::proxy::{ProxyContext, TransparentCaptureMode, serve_transparent_listener};
+use crate::time_util::now_rfc3339;
 use anyhow::{Context, Result};
-use chrono::Utc;
 use clap::Args;
 use dashmap::{DashMap, DashSet};
 use std::collections::HashSet;
@@ -50,6 +50,16 @@ pub struct RouterArgs {
     /// Comma-separated hostnames/patterns to splice without TLS termination (SNI passthrough)
     #[arg(long, env = "GLASSGATE_IGNORE_HOSTS")]
     pub ignore_hosts: Option<String>,
+
+    /// Per-host upstream mTLS client identity: HOST=CERT_PEM:KEY_PEM. Repeatable;
+    /// env var accepts `;`-separated specs.
+    #[arg(
+        long = "upstream-client-cert",
+        env = "GLASSGATE_UPSTREAM_CLIENT_CERTS",
+        value_delimiter = ';',
+        action = clap::ArgAction::Append
+    )]
+    pub upstream_client_certs: Vec<String>,
 
     /// Number of TLS interception failures before auto-promoting host to session_passthrough
     #[arg(long, env = "GLASSGATE_TLS_FAIL_THRESHOLD", default_value_t = 3)]
@@ -96,6 +106,7 @@ pub struct RouterConfig {
     pub ca_dir: PathBuf,
     pub flows_jsonl: PathBuf,
     pub ignore_hosts: Vec<String>,
+    pub upstream_client_certs: Vec<UpstreamClientCertConfig>,
     pub tls_fail_threshold: u32,
     pub dns_listen: Option<SocketAddr>,
     pub upstream_insecure: bool,
@@ -138,12 +149,51 @@ impl RouterConfig {
             ca_dir: args.ca_dir,
             flows_jsonl: args.flows_jsonl,
             ignore_hosts: parse_ignore_hosts_csv(args.ignore_hosts.as_deref().unwrap_or("")),
+            upstream_client_certs: parse_upstream_client_cert_specs(&args.upstream_client_certs)?,
             tls_fail_threshold: args.tls_fail_threshold,
             dns_listen,
             upstream_insecure: args.upstream_insecure,
             capture_mode,
         })
     }
+}
+
+/// Parse `HOST=CERT_PEM:KEY_PEM` specs into per-host upstream mTLS client identities.
+/// Colons are intentionally only treated as the cert/key separator (paths may contain `/`, `.`, `-`).
+pub fn parse_upstream_client_cert_specs(specs: &[String]) -> Result<Vec<UpstreamClientCertConfig>> {
+    let mut out: Vec<UpstreamClientCertConfig> = Vec::new();
+    for raw in specs {
+        let spec = raw.trim();
+        if spec.is_empty() {
+            continue;
+        }
+        let (host, rest) = spec
+            .split_once('=')
+            .with_context(|| format!("invalid --upstream-client-cert '{spec}' (expected HOST=CERT:KEY)"))?;
+        let host = host.trim();
+        if host.is_empty() {
+            anyhow::bail!("invalid --upstream-client-cert '{spec}': empty host pattern");
+        }
+        let (cert_file, key_file) = rest
+            .split_once(':')
+            .with_context(|| format!("invalid --upstream-client-cert '{spec}' (expected HOST=CERT:KEY)"))?;
+        let cert_file = cert_file.trim();
+        let key_file = key_file.trim();
+        if cert_file.is_empty() || key_file.is_empty() {
+            anyhow::bail!("invalid --upstream-client-cert '{spec}': cert and key paths are required");
+        }
+        if let Some(existing) = out.iter_mut().find(|e| e.host.eq_ignore_ascii_case(host)) {
+            existing.cert_file = cert_file.to_string();
+            existing.key_file = key_file.to_string();
+        } else {
+            out.push(UpstreamClientCertConfig {
+                host: host.to_string(),
+                cert_file: cert_file.to_string(),
+                key_file: key_file.to_string(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub fn parse_ignore_hosts_csv(csv: &str) -> Vec<String> {
@@ -284,10 +334,10 @@ fn record_dns_flow(
     let host = qname
         .filter(|q| !q.is_empty())
         .unwrap_or_else(|| dest_ip.clone());
-    let now = Utc::now();
+    let timestamp = now_rfc3339();
     collector.record(FlowRecord {
         id: format!("fl-{}", &Uuid::new_v4().simple().to_string()[..12]),
-        timestamp: now.to_rfc3339(),
+        timestamp,
         ts_epoch: unix_epoch_secs_f64(),
         proto: "DNS".to_string(),
         method: "DNS".to_string(),
@@ -548,15 +598,21 @@ pub async fn run_router(args: RouterArgs) -> Result<()> {
     let flows_writer = FlowsJsonlWriter::new(rcfg.flows_jsonl.clone());
     let collector = FlowCollector::new_router(flows_writer.clone(), 256);
 
-    let mut cfg = AppConfig::default();
-    cfg.brand = brand;
-    cfg.ignore_hosts = rcfg.ignore_hosts.clone();
-    cfg.auto_passthrough_on_tls_error = rcfg.tls_fail_threshold > 0;
-    cfg.logging_mode = LoggingMode::Memory;
-    cfg.socket_mark = 0;
+    let cfg = AppConfig {
+        brand,
+        ignore_hosts: rcfg.ignore_hosts.clone(),
+        upstream_client_certs: rcfg.upstream_client_certs.clone(),
+        upstream_insecure: rcfg.upstream_insecure,
+        auto_passthrough_on_tls_error: rcfg.tls_fail_threshold > 0,
+        logging_mode: LoggingMode::Memory,
+        socket_mark: 0,
+        ..Default::default()
+    };
 
-    let mut pol = EgressPolicy::default();
-    pol.enabled = false;
+    let pol = EgressPolicy {
+        enabled: false,
+        ..Default::default()
+    };
 
     let proxy_ctx = Arc::new(ProxyContext {
         config: Arc::new(RwLock::new(cfg)),

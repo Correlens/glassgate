@@ -1,6 +1,6 @@
 use crate::config::atomic_write_text;
+use crate::time_util::now_compact_utc;
 use anyhow::{Context, Result};
-use chrono::Utc;
 use dashmap::DashMap;
 use regex::Regex;
 use rust_embed::RustEmbed;
@@ -14,6 +14,10 @@ use std::sync::OnceLock;
 #[derive(RustEmbed)]
 #[folder = "templates/egress"]
 struct EmbeddedEgressTemplates;
+
+#[derive(RustEmbed)]
+#[folder = "plugins/templates/egress"]
+struct EmbeddedOptionalEgressTemplates;
 
 static PATH_REGEX_CACHE: OnceLock<DashMap<String, Option<Regex>>> = OnceLock::new();
 
@@ -285,9 +289,8 @@ pub fn sanitize_template_id(raw: &str) -> Result<String> {
 fn fixture_sort_key(id: &str) -> (u8, String) {
     let rank = match id {
         "ai-coding-clis" => 0,
-        "qoder-ide-telemetry" => 1,
-        "ide-crash-analytics" => 2,
-        "all-learned-telemetry" => 3,
+        "ide-crash-analytics" => 1,
+        "all-learned-telemetry" => 2,
         _ => 10,
     };
     (rank, id.to_string())
@@ -299,16 +302,76 @@ pub fn vendored_telemetry_fixtures() -> Vec<TelemetryFixture> {
         if !path.ends_with(".yaml") && !path.ends_with(".yml") {
             continue;
         }
-        if let Some(file) = EmbeddedEgressTemplates::get(&path) {
-            if let Ok(mut fx) = serde_yaml::from_slice::<TelemetryFixture>(&file.data) {
-                fx.builtin = true;
-                fx.source_path = Some(format!("templates/egress/{path}"));
-                list.push(fx);
-            }
+        if let Some(file) = EmbeddedEgressTemplates::get(&path)
+            && let Ok(mut fx) = serde_saphyr::from_slice::<TelemetryFixture>(&file.data)
+        {
+            fx.builtin = true;
+            fx.source_path = Some(format!("templates/egress/{path}"));
+            list.push(fx);
         }
     }
     list.sort_by_key(|f| fixture_sort_key(&f.id));
     list
+}
+
+/// Lists optional vendor/ecosystem egress template plugins shipped in `plugins/templates/egress/*.yaml`
+/// (not active in core until imported into `~/.config/glassgate/templates/egress/`).
+pub fn list_optional_egress_template_plugins(user_dir: &Path) -> Vec<TelemetryFixture> {
+    let installed = load_egress_templates(user_dir);
+    let mut list = Vec::new();
+    for path in EmbeddedOptionalEgressTemplates::iter() {
+        if !path.ends_with(".yaml") && !path.ends_with(".yml") {
+            continue;
+        }
+        if let Some(file) = EmbeddedOptionalEgressTemplates::get(&path)
+            && let Ok(mut fx) = serde_saphyr::from_slice::<TelemetryFixture>(&file.data)
+        {
+            fx.builtin = false;
+            fx.source_path = installed
+                .iter()
+                .find(|t| t.id == fx.id)
+                .and_then(|t| t.source_path.clone())
+                .or_else(|| Some(format!("plugins/templates/egress/{path}")));
+            list.push(fx);
+        }
+    }
+    list.sort_by_key(|f| fixture_sort_key(&f.id));
+    list
+}
+
+/// Imports an optional egress template plugin by ID (from `plugins/templates/egress/`) or
+/// from a local `.yaml` file path into `user_dir`.
+pub fn import_egress_template_plugin(
+    user_dir: &Path,
+    source_or_id: &str,
+) -> Result<(TelemetryFixture, Vec<TelemetryFixture>)> {
+    let trimmed = source_or_id.trim();
+    let candidate = Path::new(trimmed);
+    if candidate.is_file() {
+        let raw = fs::read_to_string(candidate)
+            .with_context(|| format!("read template file {}", candidate.display()))?;
+        let mut tpl: TelemetryFixture = serde_saphyr::from_str(&raw)
+            .with_context(|| format!("parse template YAML {}", candidate.display()))?;
+        if tpl.id.trim().is_empty()
+            && let Some(stem) = candidate.file_stem().and_then(|s| s.to_str())
+        {
+            tpl.id = stem.to_string();
+        }
+        return save_user_egress_template(user_dir, tpl);
+    }
+
+    let clean_id = sanitize_template_id(trimmed)?;
+    for ext in ["yaml", "yml"] {
+        let rel = format!("{clean_id}.{ext}");
+        if let Some(asset) = EmbeddedOptionalEgressTemplates::get(&rel) {
+            let tpl: TelemetryFixture = serde_saphyr::from_slice(&asset.data)
+                .with_context(|| format!("parse optional template plugin {rel}"))?;
+            return save_user_egress_template(user_dir, tpl);
+        }
+    }
+    anyhow::bail!(
+        "Egress template plugin '{trimmed}' not found (pass a plugin ID from `ggate templates plugins` or a path to a .yaml file)"
+    )
 }
 
 /// Loads built-in templates from `templates/egress/*.yaml` layered with user-created or
@@ -332,13 +395,13 @@ pub fn load_egress_templates(user_dir: &Path) -> Vec<TelemetryFixture> {
             let Ok(raw) = fs::read_to_string(&p) else {
                 continue;
             };
-            let Ok(mut fx) = serde_yaml::from_str::<TelemetryFixture>(&raw) else {
+            let Ok(mut fx) = serde_saphyr::from_str::<TelemetryFixture>(&raw) else {
                 continue;
             };
-            if fx.id.trim().is_empty() {
-                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    fx.id = stem.to_string();
-                }
+            if fx.id.trim().is_empty()
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                fx.id = stem.to_string();
             }
             let Ok(clean_id) = sanitize_template_id(&fx.id) else {
                 continue;
@@ -371,7 +434,7 @@ pub fn save_user_egress_template(
     tpl.source_path = Some(dst.display().to_string());
     let mut serializable = tpl.clone();
     serializable.source_path = None;
-    let yaml = serde_yaml::to_string(&serializable)?;
+    let yaml = serde_saphyr::to_string(&serializable)?;
     atomic_write_text(&dst, &yaml, 0o644)?;
     let all = load_egress_templates(user_dir);
     Ok((tpl, all))
@@ -418,7 +481,7 @@ pub fn apply_telemetry_fixture_from(
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("Unknown telemetry template '{fixture_id}'"))?;
 
-    let mut updated: EgressPolicy = serde_yaml::from_str(raw_yaml)?;
+    let mut updated: EgressPolicy = serde_saphyr::from_str(raw_yaml)?;
     let mut added_count = 0usize;
     let force_sinkhole = mode_override.is_some_and(|m| m.eq_ignore_ascii_case("sinkhole"));
     let force_block = mode_override.is_some_and(|m| m.eq_ignore_ascii_case("block"));
@@ -511,7 +574,7 @@ pub fn apply_telemetry_fixture_from(
     if !errs.is_empty() {
         anyhow::bail!("Template merge produced invalid policy: {}", errs.join("; "));
     }
-    let new_yaml = serde_yaml::to_string(&updated)?;
+    let new_yaml = serde_saphyr::to_string(&updated)?;
     let diff = simple_unified_diff(raw_yaml, &new_yaml, "a/egress.yaml", "b/egress.yaml");
     let changed = !diff.is_empty();
     let preview = RulePreview {
@@ -545,7 +608,7 @@ pub fn unapply_telemetry_fixture_from(
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("Unknown telemetry template '{fixture_id}'"))?;
 
-    let mut updated: EgressPolicy = serde_yaml::from_str(raw_yaml)?;
+    let mut updated: EgressPolicy = serde_saphyr::from_str(raw_yaml)?;
     let mut removed_count = 0usize;
 
     let remove_items = |list: &mut Vec<String>, items: &[String], cnt: &mut usize| {
@@ -594,7 +657,7 @@ pub fn unapply_telemetry_fixture_from(
     if !errs.is_empty() {
         anyhow::bail!("Template removal produced invalid policy: {}", errs.join("; "));
     }
-    let new_yaml = serde_yaml::to_string(&updated)?;
+    let new_yaml = serde_saphyr::to_string(&updated)?;
     let diff = simple_unified_diff(raw_yaml, &new_yaml, "a/egress.yaml", "b/egress.yaml");
     let changed = !diff.is_empty();
     let preview = RulePreview {
@@ -883,8 +946,8 @@ pub fn evaluate_policy_with_port(
     }
 
     // Direct IP mitigation (blocks unlisted direct-IP connections)
-    if policy.mitigations.block_direct_ip && !host_clean.is_empty() {
-        if host_clean.parse::<IpAddr>().is_ok() {
+    if policy.mitigations.block_direct_ip && !host_clean.is_empty()
+        && host_clean.parse::<IpAddr>().is_ok() {
             let managed = !matched_services.is_empty() || policy.default_action == "block";
             if managed {
                 return EvalResult {
@@ -902,15 +965,13 @@ pub fn evaluate_policy_with_port(
                 };
             }
         }
-    }
 
     // Domain fronting (SNI vs Host) mitigation
-    if policy.mitigations.enforce_sni_host_match {
-        if let Some(sni_val) = sni
+    if policy.mitigations.enforce_sni_host_match
+        && let Some(sni_val) = sni
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
-        {
-            if !host_clean.is_empty()
+            && !host_clean.is_empty()
                 && sni_val != host_clean
                 && !matches_domain(&host_clean, &sni_val)
             {
@@ -928,8 +989,6 @@ pub fn evaluate_policy_with_port(
                     sinkhole: false,
                 };
             }
-        }
-    }
 
     // Global / generic policy rules (evaluated across all processes before per-service rules)
     for sh in &policy.sinkhole_domains {
@@ -1381,7 +1440,7 @@ pub fn load_or_seed_policy(path: &Path) -> Result<(EgressPolicy, String)> {
         atomic_write_text(path, DEFAULT_POLICY_YAML, 0o644)?;
     }
     let raw = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let parsed: EgressPolicy = serde_yaml::from_str(&raw)
+    let parsed: EgressPolicy = serde_saphyr::from_str(&raw)
         .with_context(|| format!("parse policy YAML {}", path.display()))?;
     Ok((parsed, raw))
 }
@@ -1392,7 +1451,7 @@ pub fn atomic_save_policy(
     backup_dir: &Path,
 ) -> Result<(EgressPolicy, String)> {
     let parsed: EgressPolicy =
-        serde_yaml::from_str(raw_yaml).map_err(|e| anyhow::anyhow!("Invalid YAML syntax: {e}"))?;
+        serde_saphyr::from_str(raw_yaml).map_err(|e| anyhow::anyhow!("Invalid YAML syntax: {e}"))?;
     let errs = validate_policy(&parsed);
     if !errs.is_empty() {
         anyhow::bail!("Policy schema validation failed: {}", errs.join("; "));
@@ -1400,7 +1459,7 @@ pub fn atomic_save_policy(
     let mut backup_path = String::new();
     if path.exists() {
         fs::create_dir_all(backup_dir)?;
-        let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let ts = now_compact_utc();
         let dst = backup_dir.join(format!("egress.{ts}.yaml"));
         fs::copy(path, &dst)?;
         backup_path = dst.display().to_string();
@@ -1414,6 +1473,7 @@ pub fn atomic_save_policy(
     Ok((parsed, backup_path))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_rule_preview(
     raw_yaml: &str,
     service: &str,
@@ -1462,7 +1522,7 @@ pub fn build_rule_preview(
         anyhow::bail!("invalid domain pattern: '{domain_clean}'");
     }
 
-    let mut updated: EgressPolicy = serde_yaml::from_str(raw_yaml)?;
+    let mut updated: EgressPolicy = serde_saphyr::from_str(raw_yaml)?;
     let is_global = is_global_scope_name(service_clean)
         && raw_proc.is_none_or(is_global_scope_name);
 
@@ -1564,8 +1624,8 @@ pub fn build_rule_preview(
         };
 
         let svc = &mut updated.services[idx];
-        if let Some(pn) = raw_proc.filter(|p| !is_global_scope_name(p)) {
-            if !svc
+        if let Some(pn) = raw_proc.filter(|p| !is_global_scope_name(p))
+            && !svc
                 .matcher
                 .processes
                 .iter()
@@ -1573,7 +1633,6 @@ pub fn build_rule_preview(
             {
                 svc.matcher.processes.push(pn.to_string());
             }
-        }
         match action {
             "allow" => {
                 if !svc.allowed_domains.iter().any(|d| d == &domain_clean) {
@@ -1624,7 +1683,7 @@ pub fn build_rule_preview(
         anyhow::bail!("Resulting policy invalid: {}", errs.join("; "));
     }
 
-    let new_yaml = serde_yaml::to_string(&updated)?;
+    let new_yaml = serde_saphyr::to_string(&updated)?;
     let diff = simple_unified_diff(raw_yaml, &new_yaml, "a/egress.yaml", "b/egress.yaml");
     let changed = !diff.is_empty();
     let snippets = generate_snippets(

@@ -67,11 +67,10 @@ impl ProcessMapper {
             return ProcessInfo::default();
         }
         let now = Instant::now();
-        if let Some(entry) = self.cache.get(&port) {
-            if now.duration_since(entry.0) < self.ttl {
+        if let Some(entry) = self.cache.get(&port)
+            && now.duration_since(entry.0) < self.ttl {
                 return entry.1.clone();
             }
-        }
         let resolved = resolve_port_from_proc(port).unwrap_or_else(|| {
             // If client came from a non-loopback bridge IP (e.g. Docker/Podman container),
             // label it cleanly even when /proc belongs to another namespace.
@@ -171,11 +170,10 @@ fn check_pid_inodes(pid: u32, inodes: &HashSet<String>, uids: &HashSet<u32>) -> 
     let proc_dir_buf = std::path::PathBuf::from(format!("/proc/{pid}"));
     let proc_dir = proc_dir_buf.as_path();
     let (p_uid, p_gid) = proc_uid_gid(proc_dir);
-    if let Some(u) = p_uid {
-        if !uids.is_empty() && !uids.contains(&u) {
+    if let Some(u) = p_uid
+        && !uids.is_empty() && !uids.contains(&u) {
             return None;
         }
-    }
 
     let fd_dir = proc_dir.join("fd");
     let matched = {
@@ -184,14 +182,12 @@ fn check_pid_inodes(pid: u32, inodes: &HashSet<String>, uids: &HashSet<u32>) -> 
         let fds = fs::read_dir(&fd_dir).ok()?;
         let mut hit = false;
         for fd in fds.flatten() {
-            if let Ok(target) = fs::read_link(fd.path()) {
-                if let Some(t) = target.to_str() {
-                    if inodes.contains(t) {
+            if let Ok(target) = fs::read_link(fd.path())
+                && let Some(t) = target.to_str()
+                    && inodes.contains(t) {
                         hit = true;
                         break;
                     }
-                }
-            }
         }
         hit
     };

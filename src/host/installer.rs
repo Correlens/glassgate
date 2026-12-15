@@ -587,8 +587,8 @@ pub fn rollback_runtime_alterations(
         let needs_dns_rescue = hdns.sinkhole_routed
             || has_snap
             || (hdns.default_interface.is_some() && !hdns.default_route);
-        if needs_dns_rescue {
-            if let Some(iface) = hdns.default_interface {
+        if needs_dns_rescue
+            && let Some(iface) = hdns.default_interface {
                 match crate::host::dns::revert_host_dns_iface_with_cache(
                     &iface,
                     Some(&paths.cache_dir),
@@ -597,7 +597,6 @@ pub fn rollback_runtime_alterations(
                     Err(e) => pending_privileged.push(format!("dns_route ({iface}): {e}")),
                 }
             }
-        }
     }
 
     // Emergency live-state rescue 3: Stop untracked DNS sidecar containers if still running.
@@ -607,17 +606,13 @@ pub fn rollback_runtime_alterations(
             if let Ok(out) = Command::new(rt)
                 .args(["ps", "-q", "--filter", &format!("name=^{cname}$")])
                 .output()
-            {
-                if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
-                    if let Ok(rm) = Command::new(rt).args(["rm", "-f", &cname]).output() {
-                        if rm.status.success() {
+                && out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+                    && let Ok(rm) = Command::new(rt).args(["rm", "-f", &cname]).output()
+                        && rm.status.success() {
                             reverted.push(format!(
                                 "Emergency rescue: stopped untracked DNS container {cname} ({rt})"
                             ));
                         }
-                    }
-                }
-            }
         }
     }
 

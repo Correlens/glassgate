@@ -158,8 +158,8 @@ fn parse_otlp_json(root: &Value) -> Option<(String, Vec<String>, Map<String, Val
             );
             if let Some(sm_arr) = rm.get("scopeMetrics").and_then(|v| v.as_array()) {
                 for sm in sm_arr.iter().take(32) {
-                    if sdk.is_none() {
-                        if let Some(sc) = sm.get("scope") {
+                    if sdk.is_none()
+                        && let Some(sc) = sm.get("scope") {
                             let sn = sc.get("name").and_then(|v| v.as_str()).unwrap_or("");
                             let sv = sc.get("version").and_then(|v| v.as_str()).unwrap_or("");
                             if !sn.is_empty() {
@@ -170,16 +170,14 @@ fn parse_otlp_json(root: &Value) -> Option<(String, Vec<String>, Map<String, Val
                                 });
                             }
                         }
-                    }
                     if let Some(metrics) = sm.get("metrics").and_then(|v| v.as_array()) {
                         total_items += metrics.len();
                         for m in metrics.iter().take(64) {
-                            if let Some(name) = m.get("name").and_then(|v| v.as_str()) {
-                                if event_names.len() < 32 && !event_names.iter().any(|e| e == name)
+                            if let Some(name) = m.get("name").and_then(|v| v.as_str())
+                                && event_names.len() < 32 && !event_names.iter().any(|e| e == name)
                                 {
                                     event_names.push(name.to_string());
                                 }
-                            }
                         }
                     }
                 }
@@ -201,12 +199,11 @@ fn parse_otlp_json(root: &Value) -> Option<(String, Vec<String>, Map<String, Val
                     if let Some(spans) = ss.get("spans").and_then(|v| v.as_array()) {
                         total_items += spans.len();
                         for sp in spans.iter().take(64) {
-                            if let Some(name) = sp.get("name").and_then(|v| v.as_str()) {
-                                if event_names.len() < 32 && !event_names.iter().any(|e| e == name)
+                            if let Some(name) = sp.get("name").and_then(|v| v.as_str())
+                                && event_names.len() < 32 && !event_names.iter().any(|e| e == name)
                                 {
                                     event_names.push(name.to_string());
                                 }
-                            }
                             collect_otlp_attributes(
                                 sp.get("attributes"),
                                 &mut service_name,
@@ -430,11 +427,10 @@ fn parse_analytics_batch(root: &Value, host: &str) -> (Map<String, Value>, Strin
                 .or_else(|| obj.get("type"))
                 .or_else(|| obj.get("action"))
                 .and_then(|v| v.as_str());
-            if let Some(n) = ename {
-                if event_names.len() < 32 && !event_names.iter().any(|e| e == n) {
+            if let Some(n) = ename
+                && event_names.len() < 32 && !event_names.iter().any(|e| e == n) {
                     event_names.push(n.to_string());
                 }
-            }
             for key in [
                 "distinct_id",
                 "userId",
@@ -446,11 +442,10 @@ fn parse_analytics_batch(root: &Value, host: &str) -> (Map<String, Value>, Strin
                 "session_id",
                 "client_id",
             ] {
-                if let Some(v) = obj.get(key).and_then(|x| x.as_str()) {
-                    if identifiers.len() < 24 && !v.is_empty() {
+                if let Some(v) = obj.get(key).and_then(|x| x.as_str())
+                    && identifiers.len() < 24 && !v.is_empty() {
                         identifiers.insert(key.to_string(), json!(v));
                     }
-                }
             }
             if let Some(props) = obj.get("properties").and_then(|v| v.as_object()) {
                 if sdk.is_none() {
@@ -468,11 +463,10 @@ fn parse_analytics_batch(root: &Value, host: &str) -> (Map<String, Value>, Strin
                     }
                 }
                 for key in ["distinct_id", "user_id", "$device_id", "$session_id", "os", "$os"] {
-                    if let Some(v) = props.get(key).and_then(|x| x.as_str()) {
-                        if identifiers.len() < 24 && !v.is_empty() {
+                    if let Some(v) = props.get(key).and_then(|x| x.as_str())
+                        && identifiers.len() < 24 && !v.is_empty() {
                             identifiers.insert(key.to_string(), json!(v));
                         }
-                    }
                 }
             }
         }
@@ -566,8 +560,8 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
     }
 
     // 3. Try OTLP / Telemetry Protobuf wire decoding
-    if looks_like_protobuf(&raw_req) {
-        if let Some(pb) = decode_protobuf_wire(&raw_req, None, None, 0) {
+    if looks_like_protobuf(&raw_req)
+        && let Some(pb) = decode_protobuf_wire(&raw_req, None, None, 0) {
             let mut fields = Map::new();
             fields.insert("format".into(), json!("otlp_protobuf"));
             fields.insert("gzip_compressed".into(), json!(was_gz));
@@ -588,7 +582,6 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
                 "decoded_response": decoded_resp,
             });
         }
-    }
 
     // 4. Fallback NDJSON telemetry lines
     let mut lines_json = Vec::new();

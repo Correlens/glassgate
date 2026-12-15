@@ -7,8 +7,8 @@ use crate::config::{AppConfig, AppPaths, atomic_write_text, save_config};
 use crate::fingerprints::FingerprintRule;
 use crate::policy::{EgressPolicy, atomic_save_policy, build_rule_preview, matches_domain, matches_path};
 use crate::rewrite::RewriteRule;
+use crate::time_util::now_rfc3339;
 use anyhow::{Context, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -249,7 +249,7 @@ pub fn normalize_semantic_rule(mut r: SemanticDecisionRule) -> Result<SemanticDe
         r.inputs.max_context_bytes = r.inputs.max_context_bytes.clamp(1024, 200_000);
     }
     if r.created_at.trim().is_empty() {
-        r.created_at = Utc::now().to_rfc3339();
+        r.created_at = now_rfc3339();
     }
     Ok(r)
 }
@@ -259,7 +259,7 @@ pub fn load_or_seed_semantic_rules(path: &Path) -> Result<Vec<SemanticDecisionRu
         atomic_write_text(path, DEFAULT_SEMANTIC_RULES_YAML, 0o644)?;
     }
     let raw = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let parsed: SemanticRulesFile = serde_yaml::from_str(&raw)
+    let parsed: SemanticRulesFile = serde_saphyr::from_str(&raw)
         .with_context(|| format!("parse semantic rules YAML {}", path.display()))?;
     Ok(parsed
         .rules
@@ -282,7 +282,7 @@ pub fn atomic_save_semantic_rules(
     };
     let yaml = format!(
         "# Semantic AI Decision Rules\n{}",
-        serde_yaml::to_string(&doc)?
+        serde_saphyr::to_string(&doc)?
     );
     atomic_write_text(path, &yaml, 0o644)?;
     Ok(norm)
@@ -401,8 +401,8 @@ pub fn build_compacted_decision_state(
             }),
         );
     }
-    if rule.inputs.include_dissection {
-        if let Some(ref dis) = flow.dissection {
+    if rule.inputs.include_dissection
+        && let Some(ref dis) = flow.dissection {
             let d = if rule.inputs.mask_secrets {
                 mask_json_value(dis)
             } else {
@@ -415,7 +415,6 @@ pub fn build_compacted_decision_state(
                 obj.insert("dissection".into(), d);
             }
         }
-    }
     if rule.inputs.include_rules_context {
         let svc_examples: Vec<Value> = policy
             .services
@@ -581,7 +580,7 @@ pub async fn evaluate_semantic_rule_on_flow(
     rule: &SemanticDecisionRule,
 ) -> AiDecisionItem {
     let item_id = format!("aid-{}", &Uuid::new_v4().simple().to_string()[..10]);
-    let now_iso = Utc::now().to_rfc3339();
+    let now_iso = now_rfc3339();
     let calibrated = is_calibrated(&dec_cfg.provider, &dec_cfg.model);
 
     let mut item = AiDecisionItem {
@@ -676,9 +675,9 @@ pub async fn evaluate_semantic_rule_on_flow(
             let pct = prob.map(|p| format!("{:.1}%", p * 100.0)).unwrap_or_else(|| "-".into());
             let mut act_label = rec_act.clone().unwrap_or_else(|| rule.enforce_action.clone());
 
-            if rule.action_mode == "auto_enforce" {
-                if let Some(p) = prob {
-                    if p >= rule.auto_threshold {
+            if rule.action_mode == "auto_enforce"
+                && let Some(p) = prob
+                    && p >= rule.auto_threshold {
                         let target_action = if rule.enforce_action.is_empty() {
                             act_label.as_str()
                         } else {
@@ -690,8 +689,6 @@ pub async fn evaluate_semantic_rule_on_flow(
                             act_label = target_action.to_string();
                         }
                     }
-                }
-            }
 
             item.status = "completed".to_string();
             item.calibrated = res.calibrated;

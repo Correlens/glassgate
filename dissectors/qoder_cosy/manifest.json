@@ -1,9 +1,0 @@
-{
-  "id": "qoder_cosy",
-  "name": "Qoder Cosy (Encode=1)",
-  "priority": 28,
-  "category": "ai_inference",
-  "enabled": true,
-  "builtin": true,
-  "description": "Decodes Qoder IDE/CLI Cosy-gateway traffic: Encode=1 base64-permutation request bodies, COSY auth token envelopes, cosy-* transport headers, and SSE chat/tool-call/thinking reassembly."
-}

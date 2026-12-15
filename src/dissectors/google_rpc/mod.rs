@@ -6,14 +6,13 @@ pub fn matches(inp: &DissectionInput<'_>) -> bool {
     if p.contains("batchexecute") || p.contains("/graphql") || p.contains("/$rpc/") {
         return true;
     }
-    if let Ok(s) = std::str::from_utf8(inp.req_body) {
-        if s.contains("f.req=")
+    if let Ok(s) = std::str::from_utf8(inp.req_body)
+        && (s.contains("f.req=")
             || s.contains("\"jsonrpc\"")
-            || s.contains("\"query\"") && s.contains("operationName")
+            || s.contains("\"query\"") && s.contains("operationName"))
         {
             return true;
         }
-    }
     false
 }
 
@@ -26,13 +25,12 @@ fn percent_decode(s: &str) -> String {
             out.push(b' ');
             i += 1;
         } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(b) = u8::from_str_radix(hex_str, 16) {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(b) = u8::from_str_radix(hex_str, 16) {
                     out.push(b);
                     i += 3;
                     continue;
                 }
-            }
             out.push(bytes[i]);
             i += 1;
         } else {
@@ -51,11 +49,10 @@ fn parse_batchexecute_resp(raw: &[u8]) -> Option<Value> {
     let mut chunks = Vec::new();
     for line in body.lines() {
         let l = line.trim();
-        if l.starts_with('[') || l.starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<Value>(l) {
+        if (l.starts_with('[') || l.starts_with('{'))
+            && let Ok(v) = serde_json::from_str::<Value>(l) {
                 chunks.push(v);
             }
-        }
     }
     if chunks.is_empty() {
         None
@@ -83,13 +80,12 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
         }
         if let Some(q) = inp.path.split_once('?').map(|x| x.1) {
             for pair in q.split('&') {
-                if let Some((k, v)) = pair.split_once('=') {
-                    if k == "rpcids" {
+                if let Some((k, v)) = pair.split_once('=')
+                    && k == "rpcids" {
                         let rpcids = percent_decode(v);
                         fields.insert("rpcids".into(), json!(rpcids));
                         summary = format!("BatchExecute · rpcids={rpcids}");
                     }
-                }
             }
         }
         decoded_req = Value::Object(form);

@@ -1,9 +1,8 @@
 use crate::dissectors::DissectionInput;
 use crate::dissectors::protobuf_wire::{
-    FieldMeta, SchemaMap, decode_protobuf_wire, extract_highlights, maybe_gunzip,
+    SchemaMap, decode_protobuf_wire, extract_highlights, maybe_gunzip, parse_schema_json,
 };
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const CLEARCUT_SCHEMA_JSON: &str = include_str!("../../../assets/schemas/clearcut_fields.json");
@@ -11,42 +10,7 @@ const CLEARCUT_SCHEMA_JSON: &str = include_str!("../../../assets/schemas/clearcu
 static SCHEMA: OnceLock<SchemaMap> = OnceLock::new();
 
 fn load_schema() -> &'static SchemaMap {
-    SCHEMA.get_or_init(|| {
-        let mut map: SchemaMap = HashMap::new();
-        let Ok(root) = serde_json::from_str::<Value>(CLEARCUT_SCHEMA_JSON) else {
-            return map;
-        };
-        if let Some(obj) = root.as_object() {
-            for (msg_name, fields_val) in obj {
-                let mut f_map: HashMap<u32, FieldMeta> = HashMap::new();
-                if let Some(fobj) = fields_val.as_object() {
-                    for (num_str, meta_val) in fobj {
-                        if let Ok(num) = num_str.parse::<u32>() {
-                            let name = meta_val
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("unknown")
-                                .to_string();
-                            let message_type = meta_val
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
-                            f_map.insert(
-                                num,
-                                FieldMeta {
-                                    name,
-                                    message_type,
-                                    value_map: HashMap::new(),
-                                },
-                            );
-                        }
-                    }
-                }
-                map.insert(msg_name.clone(), f_map);
-            }
-        }
-        map
-    })
+    SCHEMA.get_or_init(|| parse_schema_json(CLEARCUT_SCHEMA_JSON))
 }
 
 pub fn matches(inp: &DissectionInput<'_>) -> bool {

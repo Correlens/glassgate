@@ -29,16 +29,13 @@ const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(Default)]
 pub enum LlmApiKind {
+    #[default]
     OpenaiCompletions,
     AnthropicMessages,
 }
 
-impl Default for LlmApiKind {
-    fn default() -> Self {
-        Self::OpenaiCompletions
-    }
-}
 
 impl std::fmt::Display for LlmApiKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,16 +48,13 @@ impl std::fmt::Display for LlmApiKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum AuthMode {
+    #[default]
     ApiKey,
     GoogleCredentials,
 }
 
-impl Default for AuthMode {
-    fn default() -> Self {
-        Self::ApiKey
-    }
-}
 
 impl std::fmt::Display for AuthMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,7 +67,9 @@ impl std::fmt::Display for AuthMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum ThinkingEffort {
+    #[default]
     None,
     Minimal,
     Low,
@@ -82,11 +78,6 @@ pub enum ThinkingEffort {
     Max,
 }
 
-impl Default for ThinkingEffort {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 impl ThinkingEffort {
     pub fn as_str(&self) -> &'static str {
@@ -418,11 +409,10 @@ pub fn sanitize_diagnostic(text: &str, secret: Option<&str>, max_len: usize) -> 
 /// Expand `~` or `$ENV_VAR` into a filesystem path.
 pub fn resolve_credentials_path(raw: &str) -> Option<PathBuf> {
     let val = resolve_value_or_env(raw, Some("GOOGLE_APPLICATION_CREDENTIALS"))?;
-    if let Some(rest) = val.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
+    if let Some(rest) = val.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME") {
             return Some(PathBuf::from(home).join(rest));
         }
-    }
     Some(PathBuf::from(val))
 }
 
@@ -548,14 +538,13 @@ pub async fn get_google_access_token(
         let guard = google_token_cache()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = guard.get(&cache_key) {
-            if Instant::now() < entry.expires_at {
+        if let Some(entry) = guard.get(&cache_key)
+            && Instant::now() < entry.expires_at {
                 return Ok(GoogleAccessToken {
                     access_token: entry.access_token.clone(),
                     quota_project: entry.quota_project.clone(),
                 });
             }
-        }
     }
 
     let raw = fs::read_to_string(creds_path)
@@ -638,11 +627,10 @@ pub async fn get_google_access_token(
         }
     };
 
-    let mut headers = Vec::new();
-    headers.push((
+    let headers = vec![(
         "Content-Type".to_string(),
         "application/x-www-form-urlencoded".to_string(),
-    ));
+    )];
     let resp = http_request(
         Method::POST,
         &token_url,
@@ -791,9 +779,12 @@ fn ai_tls_connector() -> &'static TlsConnector {
     CONNECTOR.get_or_init(|| {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut cfg = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let mut cfg =
+            rustls::ClientConfig::builder_with_provider(crate::proxy::shared_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         TlsConnector::from(Arc::new(cfg))
     })

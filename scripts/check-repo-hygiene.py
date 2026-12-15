@@ -38,8 +38,9 @@ def main() -> int:
 
     forbidden_prefixes = ("creds/", "captures/", "logs/", "archived-flows/", "target/")
     forbidden_exts = (".pem", ".key", ".p12", ".pfx", ".token")
-    legacy_guard_prefixes = ("src/", "assets/", "docs/", "templates/", "dissectors/")
+    legacy_guard_prefixes = ("src/", "assets/", "docs/", "templates/", "dissectors/", "plugins/")
     legacy_guard_files = {"README.md", "install.sh", "install.ps1", "build.sh", "brand.toml"}
+    core_vendor_guard_prefixes = ("src/dissectors/", "dissectors/", "templates/egress/")
 
     for rel in tracked:
         if any(rel.startswith(p) for p in forbidden_prefixes) or rel.endswith(forbidden_exts):
@@ -62,6 +63,12 @@ def main() -> int:
         if any(rel.startswith(px) for px in legacy_guard_prefixes) or rel in legacy_guard_files:
             if re.search(r"\b(egress-" + r"sentinel|SENTINEL_[A-Z0-9_]+|x-sentinel-|X-Sentinel-)\b", text):
                 errors.append(f"{rel} contains legacy sentinel fallback/header identifier")
+
+        if any(rel.startswith(px) for px in core_vendor_guard_prefixes) and not rel.endswith("README.md"):
+            if re.search(r"\b(qoder_cosy|anticells_runner|theantitech)\b", text, re.I):
+                errors.append(
+                    f"{rel} contains vendor/plugin-specific identifier in core engine (keep in plugins/)"
+                )
 
     # Verify offline integrity of docs/site/ and assets/static/
     for base_rel in ("docs/site", "assets/static"):

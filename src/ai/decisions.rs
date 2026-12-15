@@ -404,13 +404,12 @@ pub fn validate_batch_reply(
             .ok_or_else(|| err(format!("answer for '{qid}' is not a JSON object")))?;
         match q {
             DecisionQuestion::Noul { .. } => {
-                if let Some(t) = ans.get("type").and_then(|v| v.as_str()) {
-                    if t != "noul" && t != "predicate" && t != "yes_no" {
+                if let Some(t) = ans.get("type").and_then(|v| v.as_str())
+                    && t != "noul" && t != "predicate" && t != "yes_no" {
                         return Err(err(format!(
                             "answer for '{qid}' has type '{t}', expected 'noul'"
                         )));
                     }
-                }
                 let raw_p = ans
                     .get("probability")
                     .or_else(|| ans.get("noul"))
@@ -430,13 +429,12 @@ pub fn validate_batch_reply(
                 );
             }
             DecisionQuestion::Choice { criteria, .. } => {
-                if let Some(t) = ans.get("type").and_then(|v| v.as_str()) {
-                    if t != "choice" {
+                if let Some(t) = ans.get("type").and_then(|v| v.as_str())
+                    && t != "choice" {
                         return Err(err(format!(
                             "answer for '{qid}' has type '{t}', expected 'choice'"
                         )));
                     }
-                }
                 let chosen = ans
                     .get("choice")
                     .and_then(|v| v.as_str())
@@ -1321,11 +1319,9 @@ fn retry_delay_ms(resp: &RawHttpResponse, attempt: usize) -> u64 {
     if let Some(secs) = resp
         .header("retry-after")
         .and_then(|v| v.trim().parse::<f64>().ok())
-    {
-        if secs.is_finite() && secs >= 0.0 {
+        && secs.is_finite() && secs >= 0.0 {
             return ((secs * 1000.0) as u64).min(BACKOFF_MAX_MS);
         }
-    }
     (BACKOFF_INITIAL_MS.saturating_mul(1u64 << attempt.min(4))).min(BACKOFF_MAX_MS)
 }
 
@@ -1422,8 +1418,8 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
                         supports_thinking: false,
                         reasoning_efforts: Vec::new(),
                     }];
-                    if let Ok(v) = serde_json::from_str::<Value>(&raw_text) {
-                        if let Some(arr) = v.get("models").and_then(|m| m.as_array()) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw_text)
+                        && let Some(arr) = v.get("models").and_then(|m| m.as_array()) {
                             for item in arr {
                                 let Some(raw_name) = item.get("name").and_then(|s| s.as_str())
                                 else {
@@ -1466,7 +1462,6 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
                                 });
                             }
                         }
-                    }
                     DecisionModelListResult {
                         ok: true,
                         provider: "google".into(),
@@ -1647,8 +1642,8 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
                         };
                     }
                     let mut models = Vec::new();
-                    if let Ok(v) = serde_json::from_str::<Value>(&raw_text) {
-                        if let Some(arr) = v.get("result").and_then(|r| r.as_array()) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw_text)
+                        && let Some(arr) = v.get("result").and_then(|r| r.as_array()) {
                             for item in arr {
                                 if let Some(name) = item.get("name").and_then(|s| s.as_str()) {
                                     models.push(AiModelInfo {
@@ -1659,7 +1654,6 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
                                 }
                             }
                         }
-                    }
                     DecisionModelListResult {
                         ok: true,
                         provider: "cloudflare".into(),

@@ -1,8 +1,8 @@
 use crate::config::atomic_write_text;
 use crate::policy::{matches_domain, matches_path};
+use crate::time_util::now_rfc3339_and_epoch;
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use chrono::Utc;
 use dashmap::DashMap;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use regex::bytes::RegexBuilder;
@@ -20,11 +20,10 @@ static PY_BACKREF_RE: OnceLock<regex::Regex> = OnceLock::new();
 fn cached_byte_regex(pattern: &str, case_insensitive: bool) -> Result<regex::bytes::Regex> {
     let map = BYTE_REGEX_CACHE.get_or_init(DashMap::new);
     let key = (pattern.to_string(), case_insensitive);
-    if let Some(entry) = map.get(&key) {
-        if let Some(ref rx) = *entry {
+    if let Some(entry) = map.get(&key)
+        && let Some(ref rx) = *entry {
             return Ok(rx.clone());
         }
-    }
     if map.len() > 2048 {
         map.clear();
     }
@@ -153,7 +152,7 @@ rules:
     host: ""
     path: ""
 "#;
-    serde_yaml::from_str::<RewriteFile>(tpl_yaml)
+    serde_saphyr::from_str::<RewriteFile>(tpl_yaml)
         .map(|rf| rf.rules)
         .unwrap_or_default()
 }
@@ -303,7 +302,7 @@ pub fn parse_hex_bytes(s: &str) -> Result<Vec<u8>> {
     if cleaned.is_empty() {
         return Ok(Vec::new());
     }
-    if cleaned.len() % 2 != 0 {
+    if !cleaned.len().is_multiple_of(2) {
         anyhow::bail!("Hex pattern must contain an even number of hex digits.");
     }
     hex::decode(&cleaned).map_err(|e| anyhow::anyhow!("Invalid hex sequence: {e}"))
@@ -402,11 +401,10 @@ pub fn build_searchable_uri(
     let mut userinfo = String::new();
     if let Some(after_scheme) = raw_uri.split_once("://").map(|(_, r)| r) {
         let authority = after_scheme.split('/').next().unwrap_or("");
-        if let Some((ui, _)) = authority.rsplit_once('@') {
-            if !ui.is_empty() {
+        if let Some((ui, _)) = authority.rsplit_once('@')
+            && !ui.is_empty() {
                 userinfo = format!("{ui}@");
             }
-        }
     }
     if userinfo.is_empty() {
         for (k, v) in headers {
@@ -417,16 +415,12 @@ pub fn build_searchable_uri(
                 if let Some(b64_part) = vt
                     .strip_prefix("Basic ")
                     .or_else(|| vt.strip_prefix("basic "))
-                {
-                    if let Ok(decoded) = B64.decode(b64_part.trim()) {
-                        if let Ok(creds) = String::from_utf8(decoded) {
-                            if !creds.is_empty() {
+                    && let Ok(decoded) = B64.decode(b64_part.trim())
+                        && let Ok(creds) = String::from_utf8(decoded)
+                            && !creds.is_empty() {
                                 userinfo = format!("{creds}@");
                                 break;
                             }
-                        }
-                    }
-                }
             }
         }
     }
@@ -520,7 +514,7 @@ pub fn load_or_seed_rules(path: &Path) -> Result<Vec<RewriteRule>> {
         atomic_write_text(path, DEFAULT_REWRITES_YAML, 0o644)?;
     }
     let raw = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let parsed: RewriteFile = serde_yaml::from_str(&raw)
+    let parsed: RewriteFile = serde_saphyr::from_str(&raw)
         .with_context(|| format!("parse rewrites YAML {}", path.display()))?;
     Ok(parsed
         .rules
@@ -540,7 +534,7 @@ pub fn atomic_save_rules(rules: &[RewriteRule], path: &Path) -> Result<Vec<Rewri
     };
     let yaml = format!(
         "# Match & Replace Proxy Rewriting Rules\n{}",
-        serde_yaml::to_string(&doc)?
+        serde_saphyr::to_string(&doc)?
     );
     atomic_write_text(path, &yaml, 0o644)?;
     Ok(norm)
@@ -591,7 +585,7 @@ fn excerpt_bytes(data: &[u8], start: usize, end: usize) -> String {
     let clean: String = txt
         .chars()
         .map(|c| {
-            if (c >= ' ' && c <= '~') || c == '\t' || c == '\n' {
+            if (' '..='~').contains(&c) || c == '\t' || c == '\n' {
                 c
             } else {
                 '.'
@@ -606,10 +600,9 @@ fn excerpt_bytes(data: &[u8], start: usize, end: usize) -> String {
     )
 }
 
-pub fn apply_rule_to_bytes(
-    data: &[u8],
-    rule: &RewriteRule,
-) -> Result<(Vec<u8>, usize, Vec<DryRunSample>, String, String)> {
+pub type RuleApplyOutput = (Vec<u8>, usize, Vec<DryRunSample>, String, String);
+
+pub fn apply_rule_to_bytes(data: &[u8], rule: &RewriteRule) -> Result<RuleApplyOutput> {
     if data.is_empty() {
         return Ok((Vec::new(), 0, Vec::new(), String::new(), String::new()));
     }
@@ -683,7 +676,7 @@ fn replace_literal_bytes(
     rep: &[u8],
     max_rep: usize,
     format_hex: bool,
-) -> Result<(Vec<u8>, usize, Vec<DryRunSample>, String, String)> {
+) -> Result<RuleApplyOutput> {
     if pat.is_empty() || pat.len() > data.len() {
         return Ok((data.to_vec(), 0, Vec::new(), String::new(), String::new()));
     }
@@ -745,7 +738,7 @@ fn replace_regex_bytes(
     rep: &[u8],
     max_rep: usize,
     literal_rep: bool,
-) -> Result<(Vec<u8>, usize, Vec<DryRunSample>, String, String)> {
+) -> Result<RuleApplyOutput> {
     let mut out = Vec::with_capacity(data.len());
     let mut last_end = 0usize;
     let mut count = 0usize;
@@ -802,6 +795,7 @@ fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Rewrites a Connect-RPC / gRPC 5-byte framed body if valid, preserving gzip frame compression.
+#[allow(clippy::too_many_arguments)]
 pub fn try_rewrite_connect_rpc(
     payload: &[u8],
     rules: &[&RewriteRule],
@@ -861,8 +855,8 @@ pub fn try_rewrite_connect_rpc(
         };
         let mut frame_changed = false;
         for r in rules {
-            if let Ok((next, cnt, samples, bsnip, asnip)) = apply_rule_to_bytes(&cur, r) {
-                if cnt > 0 {
+            if let Ok((next, cnt, samples, bsnip, asnip)) = apply_rule_to_bytes(&cur, r)
+                && cnt > 0 {
                     hits.push(make_hit(
                         r,
                         flow_id,
@@ -882,7 +876,6 @@ pub fn try_rewrite_connect_rpc(
                     frame_changed = true;
                     changed = true;
                 }
-            }
         }
         let encoded = if frame_changed && is_gz {
             let mut enc = GzEncoder::new(Vec::new(), Compression::default());
@@ -920,12 +913,12 @@ pub fn make_hit(
     before_snippet: String,
     after_snippet: String,
 ) -> RewriteHit {
-    let now = Utc::now();
+    let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
     RewriteHit {
         hit_id: format!("hit-{}", &Uuid::new_v4().simple().to_string()[..10]),
         flow_id: flow_id.to_string(),
-        timestamp: now.to_rfc3339(),
-        ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+        timestamp,
+        ts_epoch,
         rule_id: rule.id.clone(),
         rule_name: rule.name.clone(),
         action: rule.action.clone(),

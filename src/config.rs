@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum LoggingMode {
     /// Keep N recent flows in RAM + persist flagged/rewritten/blocked/DLP/pinned flows to disk.
+    #[default]
     Flagged,
     /// Zero disk writes — pure in-memory ring buffer of N flows.
     Memory,
@@ -15,11 +17,6 @@ pub enum LoggingMode {
     Full,
 }
 
-impl Default for LoggingMode {
-    fn default() -> Self {
-        Self::Flagged
-    }
-}
 
 impl std::fmt::Display for LoggingMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -45,16 +42,13 @@ impl std::str::FromStr for LoggingMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum DnsProvider {
+    #[default]
     Adguard,
     Pihole,
 }
 
-impl Default for DnsProvider {
-    fn default() -> Self {
-        Self::Adguard
-    }
-}
 
 impl std::fmt::Display for DnsProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -74,6 +68,16 @@ impl std::str::FromStr for DnsProvider {
             other => anyhow::bail!("invalid dns provider '{other}' (use adguard or pihole)"),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpstreamClientCertConfig {
+    /// Hostname or wildcard pattern (e.g. `runner.example.com` or `*.example.com`).
+    pub host: String,
+    /// PEM certificate chain presented to the upstream server (leaf first).
+    pub cert_file: String,
+    /// PEM private key matching the leaf certificate.
+    pub key_file: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +115,14 @@ pub struct AppConfig {
     pub dns_ui_port: u16,
     /// Hosts bypassed from TLS MITM (SNI-only passthrough for cert-pinned apps & CDNs).
     pub ignore_hosts: Vec<String>,
+    /// Optional per-host upstream mTLS client identities. When a host matches and both
+    /// PEM files exist, Glassgate presents the configured client certificate to the
+    /// upstream server while still terminating the downstream leg with its MITM CA.
+    /// Missing files are treated as "identity not enrolled yet" and fall back to the
+    /// normal no-client-cert connector.
+    pub upstream_client_certs: Vec<UpstreamClientCertConfig>,
+    /// Accept self-signed upstream TLS certs (netsim/INetSim only).
+    pub upstream_insecure: bool,
     /// Extra CIDRs bypassed at kernel firewall level in transparent mode.
     pub bypass_cidrs: Vec<String>,
     /// Linux netfilter socket mark (`SO_MARK`) used on upstream proxy sockets
@@ -148,6 +160,8 @@ impl Default for AppConfig {
             dns_listen_ip: "127.0.0.55".to_string(),
             dns_listen_port: 5353,
             dns_ui_port: 8091,
+            upstream_client_certs: Vec::new(),
+            upstream_insecure: false,
             ignore_hosts: vec![
                 "*.docker.io".to_string(),
                 "registry-1.docker.io".to_string(),
@@ -243,30 +257,25 @@ pub fn effective_user_passwd() -> Option<(u32, u32, PathBuf)> {
         if !su.is_empty() && su != "root" {
             for line in passwd.lines() {
                 let parts: Vec<&str> = line.split(':').collect();
-                if parts.len() >= 6 && parts[0] == su && !parts[5].is_empty() {
-                    if let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>()) {
+                if parts.len() >= 6 && parts[0] == su && !parts[5].is_empty()
+                    && let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>()) {
                         return Some((u, g, PathBuf::from(parts[5])));
                     }
-                }
             }
         }
     }
-    if let Ok(pk_uid) = std::env::var("PKEXEC_UID") {
-        if let Ok(target_uid) = pk_uid.trim().parse::<u32>() {
-            if target_uid > 0 {
+    if let Ok(pk_uid) = std::env::var("PKEXEC_UID")
+        && let Ok(target_uid) = pk_uid.trim().parse::<u32>()
+            && target_uid > 0 {
                 for line in passwd.lines() {
                     let parts: Vec<&str> = line.split(':').collect();
-                    if parts.len() >= 6 && !parts[5].is_empty() {
-                        if let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>()) {
-                            if u == target_uid {
+                    if parts.len() >= 6 && !parts[5].is_empty()
+                        && let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>())
+                            && u == target_uid {
                                 return Some((u, g, PathBuf::from(parts[5])));
                             }
-                        }
-                    }
                 }
             }
-        }
-    }
     None
 }
 
@@ -294,13 +303,12 @@ pub fn chown_to_effective_user(path: &Path) {
         let Some((uid, gid, home)) = effective_user_passwd() else {
             return;
         };
-        if path.starts_with(&home) || path.starts_with("/tmp") {
-            if let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) {
+        if (path.starts_with(&home) || path.starts_with("/tmp"))
+            && let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) {
                 unsafe {
                     libc::chown(cpath.as_ptr(), uid, gid);
                 }
             }
-        }
     }
 }
 
@@ -427,8 +435,17 @@ impl AppPaths {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.creds_dir, fs::Permissions::from_mode(0o700));
-            let _ = fs::set_permissions(&self.ca_dir, fs::Permissions::from_mode(0o700));
+            for priv_dir in [
+                &self.creds_dir,
+                &self.ca_dir,
+                &self.captures_dir,
+                &self.logs_dir,
+                &self.archive_flows_dir,
+                &self.policy_backups_dir,
+                &self.scratch_dir,
+            ] {
+                let _ = fs::set_permissions(priv_dir, fs::Permissions::from_mode(0o700));
+            }
             for d in [
                 &self.config_dir,
                 &self.protos_dir,
@@ -642,7 +659,7 @@ pub fn load_or_init_config(
         let raw = fs::read_to_string(cfg_path)
             .with_context(|| format!("read config {}", cfg_path.display()))?;
         if !raw.trim().is_empty() {
-            cfg = serde_yaml::from_str(&raw)
+            cfg = serde_saphyr::from_str(&raw)
                 .with_context(|| format!("parse config {}", cfg_path.display()))?;
             if let Some(d) = config_dir_override {
                 cfg.config_dir = Some(d.display().to_string());
@@ -667,9 +684,9 @@ pub fn save_config(cfg: &AppConfig, path: &Path) -> Result<()> {
     let body = format!(
         "# {} runtime configuration\n{}",
         cfg.brand.app_name,
-        serde_yaml::to_string(cfg)?
+        serde_saphyr::to_string(cfg)?
     );
-    atomic_write_text(path, &body, 0o644)
+    atomic_write_text(path, &body, 0o600)
 }
 
 pub fn atomic_write_text(path: &Path, content: &str, mode: u32) -> Result<()> {

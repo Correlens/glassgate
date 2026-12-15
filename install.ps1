@@ -44,9 +44,12 @@ if (Test-Path (Join-Path $Dir ".git")) {
 if ($hasWsl) {
     $wslRepo = (& wsl.exe wslpath -a $Dir 2>$null).Trim()
     if ($wslRepo) {
-        $extra = if ($BuildFromSource) { "--build --aliases --yes" } else { "--aliases --yes" }
         Write-Info "Installing Glassgate inside WSL2..."
-        & wsl.exe bash -lc "'$wslRepo/install.sh' $extra"
+        if ($BuildFromSource) {
+            & wsl.exe -- bash -lc '"$1/install.sh" --build --aliases --yes' _ $wslRepo
+        } else {
+            & wsl.exe -- bash -lc '"$1/install.sh" --aliases --yes' _ $wslRepo
+        }
     }
 }
 

@@ -297,6 +297,63 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         });
     }
 
+    if !cfg.upstream_client_certs.is_empty() {
+        for entry in &cfg.upstream_client_certs {
+            let cert_p = Path::new(&entry.cert_file);
+            let key_p = Path::new(&entry.key_file);
+            if !cert_p.is_file() || !key_p.is_file() {
+                checks.push(DoctorCheck {
+                    category: "tls".into(),
+                    name: format!("Upstream mTLS Identity ({})", entry.host),
+                    status: CheckStatus::Info,
+                    detail: format!(
+                        "Pending enrolment (cert={}, key={}); using standard TLS until both files exist.",
+                        entry.cert_file, entry.key_file
+                    ),
+                    remediation: None,
+                });
+            } else {
+                let valid = crate::proxy::ProxyContext::build_tls_connector_with_alpn_and_insecure_and_client_cert(
+                    Vec::new(),
+                    cfg.upstream_insecure,
+                    cert_p,
+                    key_p,
+                );
+                match valid {
+                    Ok(_) => {
+                        checks.push(DoctorCheck {
+                            category: "tls".into(),
+                            name: format!("Upstream mTLS Identity ({})", entry.host),
+                            status: CheckStatus::Pass,
+                            detail: format!(
+                                "Valid client certificate chain & private key ({}, {}).",
+                                entry.cert_file, entry.key_file
+                            ),
+                            remediation: None,
+                        });
+                        checks.push(check_mode(
+                            "security",
+                            &format!("Upstream mTLS Key Permissions ({})", entry.host),
+                            key_p,
+                            0o600,
+                            format!("chmod 600 {}", key_p.display()),
+                        ));
+                    }
+                    Err(e) => checks.push(DoctorCheck {
+                        category: "tls".into(),
+                        name: format!("Upstream mTLS Identity ({})", entry.host),
+                        status: CheckStatus::Fail,
+                        detail: format!("Malformed client cert/key: {e}"),
+                        remediation: Some(format!(
+                            "Check PEM certificate/key pair at {} and {}",
+                            entry.cert_file, entry.key_file
+                        )),
+                    }),
+                }
+            }
+        }
+    }
+
     match load_or_seed_policy(&paths.policy_file) {
         Ok((pol, _)) => {
             let errs = validate_policy(&pol);
@@ -401,8 +458,8 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         },
         remediation: None,
     });
-    if let Some(ref i) = inst {
-        if !i.port_reassignments.is_empty() {
+    if let Some(ref i) = inst
+        && !i.port_reassignments.is_empty() {
             let summary = i
                 .port_reassignments
                 .iter()
@@ -417,7 +474,6 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
                 remediation: None,
             });
         }
-    }
 
     if !runtime.is_container {
         let svc = probe_service_status(cfg);
@@ -786,12 +842,11 @@ pub async fn append_ai_live_probes(report: &mut DoctorReport, cfg: &AppConfig) {
                 probe.model,
                 probe.request_url
             );
-            if let Some(ref raw) = probe.raw_response {
-                if !raw.is_empty() {
+            if let Some(ref raw) = probe.raw_response
+                && !raw.is_empty() {
                     let clip: String = raw.chars().take(600).collect();
                     detail.push_str(&format!(" | provider_body: {clip}"));
                 }
-            }
             report.checks.push(DoctorCheck {
                 category: "ai".into(),
                 name: "AI Decision Live Probe".into(),
@@ -832,12 +887,11 @@ pub async fn append_ai_live_probes(report: &mut DoctorReport, cfg: &AppConfig) {
                 probe.api,
                 probe.request_url
             );
-            if let Some(ref raw) = probe.raw_response {
-                if !raw.is_empty() {
+            if let Some(ref raw) = probe.raw_response
+                && !raw.is_empty() {
                     let clip: String = raw.chars().take(600).collect();
                     detail.push_str(&format!(" | provider_body: {clip}"));
                 }
-            }
             report.checks.push(DoctorCheck {
                 category: "ai".into(),
                 name: "AI LLM Live Probe".into(),

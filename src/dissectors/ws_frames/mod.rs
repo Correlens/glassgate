@@ -62,43 +62,36 @@ fn decode_ws_payload(opcode: u8, payload: &[u8]) -> Value {
         let reason = String::from_utf8_lossy(&payload[2..]).into_owned();
         return json!({ "close_code": code, "reason": reason });
     }
-    if opcode == 0x1 || opcode == 0x0 {
-        if let Ok(s) = std::str::from_utf8(payload) {
+    if (opcode == 0x1 || opcode == 0x0)
+        && let Ok(s) = std::str::from_utf8(payload) {
             let trimmed = s.trim();
-            if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
-            {
-                if let Ok(j) = serde_json::from_str::<Value>(trimmed) {
+            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+                && let Ok(j) = serde_json::from_str::<Value>(trimmed) {
                     return j;
                 }
-            }
             let preview: String = s.chars().take(2048).collect();
             return json!(preview);
         }
-    }
     // Binary frame: try JSON, then Protobuf wire, then UTF-8, then hex
     if let Ok(s) = std::str::from_utf8(payload) {
         let trimmed = s.trim();
-        if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
-        {
-            if let Ok(j) = serde_json::from_str::<Value>(trimmed) {
+        if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+            && let Ok(j) = serde_json::from_str::<Value>(trimmed) {
                 return j;
             }
-        }
     }
-    if looks_like_protobuf(payload) {
-        if let Some(pb) = decode_protobuf_wire(payload, None, None, 0) {
+    if looks_like_protobuf(payload)
+        && let Some(pb) = decode_protobuf_wire(payload, None, None, 0) {
             return json!({ "_protobuf_wire": pb });
         }
-    }
-    if let Ok(s) = std::str::from_utf8(payload) {
-        if s.chars()
+    if let Ok(s) = std::str::from_utf8(payload)
+        && s.chars()
             .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
         {
             return json!(s.chars().take(2048).collect::<String>());
         }
-    }
     let hex_len = payload.len().min(64);
     json!(format!(
         "0x{}{}",
@@ -281,12 +274,7 @@ pub fn looks_like_mqtt(buf: &[u8]) -> bool {
         }
     }
     // CONNACK (type 2, rem_len 2..=32), PINGREQ (12, 0), PINGRESP (13, 0), DISCONNECT (14, 0..=4)
-    if (pkt_type == 2 && (2..=32).contains(&rem_len) && buf.len() >= total)
-        || ((pkt_type == 12 || pkt_type == 13) && rem_len == 0 && (buf[0] & 0x0f) == 0)
-    {
-        return true;
-    }
-    false
+    (pkt_type == 2 && (2..=32).contains(&rem_len) && buf.len() >= total) || ((pkt_type == 12 || pkt_type == 13) && rem_len == 0 && (buf[0] & 0x0f) == 0)
 }
 
 fn decode_mqtt_remaining_len(slice: &[u8]) -> Option<(usize, usize)> {
@@ -375,11 +363,10 @@ pub fn parse_mqtt_packets(buf: &[u8], direction: &str) -> Vec<Value> {
                     detail.insert("keep_alive_sec".into(), json!(keep_alive));
                     detail.insert("clean_start".into(), json!((conn_flags & 0x02) != 0));
                     let mut p = 2 + proto_len + 4;
-                    if level == 5 {
-                        if let Some((prop_len, pl_bytes)) = decode_mqtt_remaining_len(&body[p..]) {
+                    if level == 5
+                        && let Some((prop_len, pl_bytes)) = decode_mqtt_remaining_len(&body[p..]) {
                             p = (p + pl_bytes + prop_len).min(body.len());
                         }
-                    }
                     if p + 2 <= body.len() {
                         let cid_len = u16::from_be_bytes([body[p], body[p + 1]]) as usize;
                         p += 2;
@@ -540,6 +527,7 @@ pub fn parse_tunnel_stream(buf: &[u8], direction: &str) -> Vec<Value> {
 }
 
 /// Dissect a non-HTTP TLS-TUNNEL or TCP stream tap (MQTT, edge tunnel, Yamux, custom ALPN).
+#[allow(clippy::too_many_arguments)]
 pub fn dissect_stream_tap(
     host: &str,
     path: &str,
@@ -708,8 +696,7 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
         .resp_content_type
         .to_ascii_lowercase()
         .contains("text/event-stream")
-    {
-        if let Some(events) = parse_generic_sse(inp.resp_body) {
+        && let Some(events) = parse_generic_sse(inp.resp_body) {
             let mut fields = Map::new();
             fields.insert("sse_events".into(), json!(events.len()));
             let event_types: Vec<String> = events
@@ -729,7 +716,6 @@ pub fn dissect(inp: &DissectionInput<'_>) -> Value {
                 "decoded_response": events,
             });
         }
-    }
 
     // 1b. Check for MQTT packets in req_body / resp_body
     if looks_like_mqtt(inp.req_body) || looks_like_mqtt(inp.resp_body) {

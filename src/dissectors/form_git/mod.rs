@@ -34,13 +34,12 @@ fn percent_decode(s: &str) -> String {
             out.push(b' ');
             i += 1;
         } else if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(hx) = std::str::from_utf8(&b[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hx, 16) {
+            if let Ok(hx) = std::str::from_utf8(&b[i + 1..i + 3])
+                && let Ok(v) = u8::from_str_radix(hx, 16) {
                     out.push(v);
                     i += 3;
                     continue;
                 }
-            }
             out.push(b[i]);
             i += 1;
         } else {
@@ -258,14 +257,13 @@ fn dissect_git(inp: &DissectionInput<'_>) -> Value {
 fn extract_boundary(ct: &str) -> Option<String> {
     for part in ct.split(';').skip(1) {
         let t = part.trim();
-        if let Some((k, v)) = t.split_once('=') {
-            if k.trim().eq_ignore_ascii_case("boundary") {
+        if let Some((k, v)) = t.split_once('=')
+            && k.trim().eq_ignore_ascii_case("boundary") {
                 let clean = v.trim().trim_matches('"').trim_matches('\'');
                 if !clean.is_empty() {
                     return Some(clean.to_string());
                 }
             }
-        }
     }
     None
 }

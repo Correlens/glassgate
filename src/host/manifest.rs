@@ -1,7 +1,7 @@
 use crate::brand::APP_VERSION;
 use crate::config::atomic_write_text;
+use crate::time_util::now_rfc3339;
 use anyhow::{Context, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -103,7 +103,7 @@ impl SystemManifest {
             schema_version: 1,
             app_slug: slug.to_string(),
             app_version: APP_VERSION.to_string(),
-            updated_at: Utc::now().to_rfc3339(),
+            updated_at: now_rfc3339(),
             runtime_ports: None,
             entries: Vec::new(),
         }
@@ -121,7 +121,7 @@ impl SystemManifest {
 
     pub fn save(&mut self, path: &Path) -> Result<()> {
         self.app_version = APP_VERSION.to_string();
-        self.updated_at = Utc::now().to_rfc3339();
+        self.updated_at = now_rfc3339();
         let raw = serde_json::to_string_pretty(self).context("serialize manifest")?;
         atomic_write_text(path, &format!("{raw}\n"), 0o644)
     }
@@ -141,7 +141,7 @@ impl SystemManifest {
             target: target.into(),
             requires_root,
             meta,
-            recorded_at: Utc::now().to_rfc3339(),
+            recorded_at: now_rfc3339(),
         };
         if let Some(pos) = self.entries.iter().position(|e| e.id == id) {
             self.entries[pos] = entry;

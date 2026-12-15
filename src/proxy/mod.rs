@@ -11,10 +11,10 @@ use crate::rewrite::{
     RewriteHit, RewriteRule, apply_rule_to_bytes, make_hit, rule_matches_scope,
     try_rewrite_connect_rpc,
 };
+use crate::time_util::{now_rfc3339, now_rfc3339_and_epoch};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use chrono::Utc;
 use dashmap::{DashMap, DashSet};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use futures_util::FutureExt;
@@ -27,7 +27,10 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoServerBuilder;
 use rustls::ClientConfig;
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+    ServerName,
+};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -36,14 +39,34 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::fd::AsRawFd;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::task::{Context as TaskContext, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, mpsc, watch};
+
+type MtlsCacheKey = (String, String, Vec<Vec<u8>>, bool);
+type MtlsCacheVal = (u128, u64, u128, u64, TlsConnector);
+
+static MTLS_CONNECTOR_CACHE: OnceLock<DashMap<MtlsCacheKey, MtlsCacheVal>> = OnceLock::new();
+
+fn file_mtime_size(path: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((mtime_ns, meta.len()))
+}
 
 static DISSECTOR_CATALOG_CACHE: OnceLock<RwLock<Vec<DissectorMeta>>> = OnceLock::new();
 
@@ -61,6 +84,18 @@ pub fn dissect_with_active_catalog(inp: &DissectionInput<'_>, custom_rules: &[Cu
     }
 }
 
+/// Shared `ring`-backed `rustls::crypto::CryptoProvider` singleton.
+pub fn shared_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| {
+            #[allow(deprecated)]
+            let p = rustls::crypto::ring::default_provider();
+            Arc::new(p)
+        })
+        .clone()
+}
+
 fn shared_webpki_roots() -> Arc<rustls::RootCertStore> {
     static ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
     ROOTS
@@ -70,6 +105,76 @@ fn shared_webpki_roots() -> Arc<rustls::RootCertStore> {
             Arc::new(roots)
         })
         .clone()
+}
+
+/// Parse every PEM block into `(label, DER bytes)`.
+fn parse_pem_blocks(pem: &str) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut label: Option<String> = None;
+    let mut body = String::new();
+    for line in pem.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("-----BEGIN ") {
+            if let Some(l) = rest.strip_suffix("-----") {
+                label = Some(l.to_string());
+                body.clear();
+            }
+        } else if let Some(rest) = t.strip_prefix("-----END ") {
+            if let Some(l) = rest.strip_suffix("-----") {
+                if label.as_deref() == Some(l) {
+                    let cleaned: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+                    if let Ok(der) = B64.decode(cleaned.as_bytes()) {
+                        out.push((l.to_string(), der));
+                    }
+                }
+                label = None;
+                body.clear();
+            }
+        } else if label.is_some() {
+            body.push_str(t);
+        }
+    }
+    out
+}
+
+fn load_client_cert_chain(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
+    let pem = std::fs::read_to_string(path)
+        .with_context(|| format!("read upstream client certificate {}", path.display()))?;
+    let certs: Vec<CertificateDer<'static>> = parse_pem_blocks(&pem)
+        .into_iter()
+        .filter(|(label, _)| label == "CERTIFICATE" || label == "X509 CERTIFICATE")
+        .map(|(_, der)| CertificateDer::from(der))
+        .collect();
+    if certs.is_empty() {
+        anyhow::bail!(
+            "upstream client certificate {} contains no CERTIFICATE PEM blocks",
+            path.display()
+        );
+    }
+    Ok(certs)
+}
+
+fn load_client_private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
+    let pem = std::fs::read_to_string(path)
+        .with_context(|| format!("read upstream client key {}", path.display()))?;
+    for (label, der) in parse_pem_blocks(&pem) {
+        match label.as_str() {
+            "PRIVATE KEY" => {
+                return Ok(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der)));
+            }
+            "RSA PRIVATE KEY" => {
+                return Ok(PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(der)));
+            }
+            "EC PRIVATE KEY" => {
+                return Ok(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(der)));
+            }
+            _ => {}
+        }
+    }
+    anyhow::bail!(
+        "upstream client key {} contains no supported PRIVATE KEY PEM block",
+        path.display()
+    )
 }
 
 /// Maximum HTTP/2 header list size (256 KiB) for both downstream clients and
@@ -94,7 +199,7 @@ pub enum ProxyBody {
         data: Option<Bytes>,
         trailers: Option<HeaderMap>,
     },
-    Stream(mpsc::Receiver<Result<Frame<Bytes>, hyper::Error>>),
+    Stream(mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>),
 }
 
 impl ProxyBody {
@@ -124,7 +229,7 @@ impl ProxyBody {
 
 impl Body for ProxyBody {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = std::io::Error;
 
     fn poll_frame(
         self: Pin<&mut Self>,
@@ -284,7 +389,7 @@ struct InsecureServerCertVerifier {
 impl InsecureServerCertVerifier {
     fn new() -> Self {
         Self {
-            supported: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            supported: shared_crypto_provider().signature_verification_algorithms,
         }
     }
 }
@@ -356,18 +461,148 @@ impl ProxyContext {
         alpn: Vec<Vec<u8>>,
         upstream_insecure: bool,
     ) -> TlsConnector {
+        let provider = shared_crypto_provider();
         let mut cfg = if upstream_insecure {
-            ClientConfig::builder()
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(InsecureServerCertVerifier::new()))
                 .with_no_client_auth()
         } else {
-            ClientConfig::builder()
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
                 .with_root_certificates(shared_webpki_roots())
                 .with_no_client_auth()
         };
         cfg.alpn_protocols = alpn;
         TlsConnector::from(Arc::new(cfg))
+    }
+
+    pub fn build_tls_connector_with_alpn_and_insecure_and_client_cert(
+        alpn: Vec<Vec<u8>>,
+        upstream_insecure: bool,
+        cert_file: &Path,
+        key_file: &Path,
+    ) -> Result<TlsConnector> {
+        let certs = load_client_cert_chain(cert_file)?;
+        let key = load_client_private_key(key_file)?;
+        let provider = shared_crypto_provider();
+        let mut cfg = if upstream_insecure {
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .context("TLS protocol versions")?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(InsecureServerCertVerifier::new()))
+                .with_client_auth_cert(certs, key)
+                .map_err(|e| anyhow::anyhow!("invalid upstream client certificate/key: {e}"))?
+        } else {
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .context("TLS protocol versions")?
+                .with_root_certificates(shared_webpki_roots())
+                .with_client_auth_cert(certs, key)
+                .map_err(|e| anyhow::anyhow!("invalid upstream client certificate/key: {e}"))?
+        };
+        cfg.alpn_protocols = alpn;
+        Ok(TlsConnector::from(Arc::new(cfg)))
+    }
+
+    /// Return a cached client-auth TLS connector for `host` when a configured upstream mTLS
+    /// identity matches and both PEM files exist. Automatically reloads if either file's
+    /// `(mtime, size)` changes (e.g. post-enrolment rotation) without re-parsing PEM on every RPC.
+    pub fn upstream_tls_connector_for_host(
+        &self,
+        host: &str,
+        alpn: Vec<Vec<u8>>,
+    ) -> Result<Option<TlsConnector>> {
+        let (insecure, entry) = {
+            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+            let entry = cfg
+                .upstream_client_certs
+                .iter()
+                .find(|e| matches_domain(host, &e.host))
+                .cloned();
+            (cfg.upstream_insecure, entry)
+        };
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let cert_path = Path::new(&entry.cert_file);
+        let key_path = Path::new(&entry.key_file);
+        let (Some((cert_mt, cert_sz)), Some((key_mt, key_sz))) =
+            (file_mtime_size(cert_path), file_mtime_size(key_path))
+        else {
+            debug!(
+                host = %host,
+                cert = %entry.cert_file,
+                key = %entry.key_file,
+                "upstream mTLS identity files not present yet; using standard TLS connector"
+            );
+            return Ok(None);
+        };
+
+        let cache = MTLS_CONNECTOR_CACHE.get_or_init(DashMap::new);
+        let cache_key: MtlsCacheKey = (
+            entry.cert_file.clone(),
+            entry.key_file.clone(),
+            alpn.clone(),
+            insecure,
+        );
+        if let Some(cached) = cache.get(&cache_key)
+            && cached.0 == cert_mt
+            && cached.1 == cert_sz
+            && cached.2 == key_mt
+            && cached.3 == key_sz
+        {
+            return Ok(Some(cached.4.clone()));
+        }
+
+        let built = Self::build_tls_connector_with_alpn_and_insecure_and_client_cert(
+            alpn,
+            insecure,
+            cert_path,
+            key_path,
+        )
+        .with_context(|| {
+            format!(
+                "build upstream mTLS connector for host '{host}' using {} and {}",
+                entry.cert_file, entry.key_file
+            )
+        })?;
+        if cache.len() > 128 {
+            cache.clear();
+        }
+        cache.insert(cache_key, (cert_mt, cert_sz, key_mt, key_sz, built.clone()));
+        Ok(Some(built))
+    }
+
+    /// Fingerprint of active upstream TLS identity / insecure setting for `host` so
+    /// H1/H2 connection pools never reuse a pre-enrolment unauthenticated connection once
+    /// client cert/key files appear on disk or `upstream_insecure` changes.
+    pub fn upstream_tls_pool_tag(&self, host: &str) -> String {
+        let (insecure, entry) = {
+            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+            let entry = cfg
+                .upstream_client_certs
+                .iter()
+                .find(|e| matches_domain(host, &e.host))
+                .cloned();
+            (cfg.upstream_insecure, entry)
+        };
+        let Some(entry) = entry else {
+            return format!("std:{insecure}");
+        };
+        match (
+            file_mtime_size(Path::new(&entry.cert_file)),
+            file_mtime_size(Path::new(&entry.key_file)),
+        ) {
+            (Some((cm, cs)), Some((km, ks))) => {
+                format!("mtls:{insecure}:{}:{cm}:{cs}:{km}:{ks}", entry.cert_file)
+            }
+            _ => format!("mtls-pending:{insecure}"),
+        }
     }
 
     pub fn build_tls_connector_with_alpn(alpn: Vec<Vec<u8>>) -> TlsConnector {
@@ -408,6 +643,14 @@ impl ProxyContext {
         let clean = host.trim().to_ascii_lowercase();
         if clean.is_empty() {
             return false;
+        }
+        if let Ok(cfg) = self.config.read()
+            && cfg
+                .upstream_client_certs
+                .iter()
+                .any(|e| matches_domain(&clean, &e.host))
+        {
+            return true;
         }
         if let Ok(rewrites) = self.rewrites.read() {
             for r in rewrites.iter() {
@@ -737,7 +980,7 @@ impl ProxySupervisor {
         info!("Proxy listeners started: {:?}", active);
         *guard = Some(RunningHandle {
             shutdown_tx: tx,
-            started_at: Utc::now().to_rfc3339(),
+            started_at: now_rfc3339(),
             active_listeners: active,
             port_reassignments: reassignments,
         });
@@ -885,11 +1128,10 @@ pub fn is_self_proxy_target(cfg: &AppConfig, host: &str, port: u16) -> bool {
     if clean.is_empty() || clean == "localhost" {
         return true;
     }
-    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
-        if ip.is_loopback() || ip.is_unspecified() {
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>()
+        && (ip.is_loopback() || ip.is_unspecified()) {
             return true;
         }
-    }
     let bind_clean = cfg
         .proxy_bind
         .trim()
@@ -1084,7 +1326,8 @@ async fn handle_explicit_request(
                     }
 
                     // Sniff first bytes on CONNECT tunnel: TLS MITM, plain HTTP/H2, or raw TCP passthrough
-                    let mut sniff = vec![0u8; 512];
+                    // (4096 B accommodates hybrid post-quantum X25519MLKEM768 TLS 1.3 ClientHellos)
+                    let mut sniff = vec![0u8; 4096];
                     let n = match tokio::time::timeout(PROTOCOL_PEEK_TIMEOUT, io.read(&mut sniff))
                         .await
                     {
@@ -1234,11 +1477,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<'_, S> {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let res = Pin::new(&mut *self.inner).poll_write(cx, buf);
-        if let Poll::Ready(Ok(n)) = &res {
-            if *n > 0 {
+        if let Poll::Ready(Ok(n)) = &res
+            && *n > 0 {
                 self.bytes_written.fetch_add(*n as u64, Ordering::Relaxed);
             }
-        }
         res
     }
 
@@ -1343,11 +1585,11 @@ where
             (u, d, String::new(), String::new(), None, None, None)
         }
     };
-    let now = Utc::now();
+    let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
     ctx.collector.record(FlowRecord {
         id: format!("fl-{}", &Uuid::new_v4().simple().to_string()[..12]),
-        timestamp: now.to_rfc3339(),
-        ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+        timestamp,
+        ts_epoch,
         proto: proto.to_string(),
         method: "TUNNEL".to_string(),
         scheme: if is_tls_pass { "https" } else { "tcp" }.to_string(),
@@ -1401,8 +1643,8 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     // Sniff ClientHello bytes before rustls accept so we can mirror custom client ALPNs
-    // (e.g. edge tunnel or MQTT over TLS) without triggering NoApplicationProtocol!
-    let mut hello_buf = vec![0u8; 1024];
+    // (4096 B accommodates hybrid post-quantum X25519MLKEM768 TLS 1.3 ClientHellos)
+    let mut hello_buf = vec![0u8; 4096];
     let hello_n = match tokio::time::timeout(PROTOCOL_PEEK_TIMEOUT, client_stream.read(&mut hello_buf)).await {
         Ok(Ok(n)) => n,
         Ok(Err(e)) => {
@@ -1566,13 +1808,29 @@ where
             .unwrap_or_default();
         let server_name = ServerName::try_from(sni_host.to_string())
             .map_err(|_| anyhow::anyhow!("invalid TLS server name: {sni_host}"))?;
-        let up_tls = if let Some(ref custom_proto) = negotiated_alpn {
-            let custom_conn =
-                ProxyContext::build_tls_connector_with_alpn(vec![custom_proto.clone()]);
-            custom_conn.connect(server_name, tcp).await?
-        } else {
-            ctx.tls_client_raw.connect(server_name, tcp).await?
+        let alpn = match negotiated_alpn.as_ref() {
+            Some(p) => vec![p.clone()],
+            None => Vec::new(),
         };
+        let mtls_conn = ctx.upstream_tls_connector_for_host(sni_host, alpn)?;
+        let upstream_insecure = ctx
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .upstream_insecure;
+        let connector = if let Some(c) = mtls_conn.as_ref() {
+            c.clone()
+        } else if let Some(ref custom_proto) = negotiated_alpn {
+            ProxyContext::build_tls_connector_with_alpn_and_insecure(
+                vec![custom_proto.clone()],
+                upstream_insecure,
+            )
+        } else {
+            ctx.tls_client_raw.clone()
+        };
+        let up_tls = tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
+            .await
+            .context("TLS tunnel upstream handshake timeout")??;
         let prefixed_tls = PrefixedStream::new(Bytes::copy_from_slice(&inner_buf[..n]), tls_stream);
         let (up, down, c2s_tap, s2c_tap) = copy_bidirectional_ws_tap(
             prefixed_tls,
@@ -1597,11 +1855,11 @@ where
                 down,
             );
         let dlp_alerts = scan_dlp(&[], &req_preview);
-        let now = Utc::now();
+        let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
         ctx.collector.record(FlowRecord {
             id: format!("fl-{}", &Uuid::new_v4().simple().to_string()[..12]),
-            timestamp: now.to_rfc3339(),
-            ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+            timestamp,
+            ts_epoch,
             proto: "TLS-TUNNEL".to_string(),
             method: "TUNNEL".to_string(),
             scheme: "tls".to_string(),
@@ -1929,11 +2187,11 @@ async fn process_http_exchange_inner(
                     &custom,
                 )
             };
-            let now = Utc::now();
+            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
             ctx.collector.record(FlowRecord {
                 id: flow_id,
-                timestamp: now.to_rfc3339(),
-                ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+                timestamp,
+                ts_epoch,
                 proto,
                 method,
                 scheme,
@@ -2002,11 +2260,11 @@ async fn process_http_exchange_inner(
                     &custom,
                 )
             };
-            let now = Utc::now();
+            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
             ctx.collector.record(FlowRecord {
                 id: flow_id,
-                timestamp: now.to_rfc3339(),
-                ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+                timestamp,
+                ts_epoch,
                 proto,
                 method,
                 scheme,
@@ -2088,8 +2346,7 @@ async fn process_http_exchange_inner(
             if r.is_block() || r.is_sinkhole() {
                 if let Ok((_, cnt, samples, bsnip, asnip)) =
                     apply_rule_to_bytes(searchable_uri.as_bytes(), r)
-                {
-                    if cnt > 0 {
+                    && cnt > 0 {
                         rewrite_hits.push(make_hit(
                             r,
                             &flow_id,
@@ -2106,11 +2363,9 @@ async fn process_http_exchange_inner(
                             asnip,
                         ));
                     }
-                }
             } else if let Ok((next, cnt, samples, bsnip, asnip)) =
                 apply_rule_to_bytes(path.as_bytes(), r)
-            {
-                if cnt > 0 {
+                && cnt > 0 {
                     let delta = next.len() as isize - path.len() as isize;
                     path = String::from_utf8_lossy(&next).into_owned();
                     rewrite_hits.push(make_hit(
@@ -2129,7 +2384,6 @@ async fn process_http_exchange_inner(
                         asnip,
                     ));
                 }
-            }
         }
     }
 
@@ -2221,11 +2475,11 @@ async fn process_http_exchange_inner(
                 &custom,
             )
         };
-        let now = Utc::now();
+        let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
         ctx.collector.record(FlowRecord {
             id: flow_id,
-            timestamp: now.to_rfc3339(),
-            ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+            timestamp,
+            ts_epoch,
             proto,
             method,
             scheme,
@@ -2291,11 +2545,11 @@ async fn process_http_exchange_inner(
                 &custom,
             )
         };
-        let now = Utc::now();
+        let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
         ctx.collector.record(FlowRecord {
             id: flow_id,
-            timestamp: now.to_rfc3339(),
-            ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+            timestamp,
+            ts_epoch,
             proto,
             method,
             scheme,
@@ -2352,7 +2606,8 @@ async fn process_http_exchange_inner(
     let prefer_h2 = req_version == Version::HTTP_2
         || req_ct.to_ascii_lowercase().starts_with("application/grpc");
 
-    // Open upstream request (negotiates H2 or HTTP/1.1 automatically via ALPN; reuses SO_ORIGINAL_DST if available)
+    let out_req_bytes = Bytes::from(out_req_body);
+    // Open upstream request (negotiates H2 or HTTP/2 automatically via ALPN; reuses SO_ORIGINAL_DST if available)
     let upstream_res = send_upstream_request_with_addr(
         &ctx,
         is_tls,
@@ -2363,7 +2618,7 @@ async fn process_http_exchange_inner(
         &method,
         &path,
         &req_headers,
-        out_req_body.clone(),
+        out_req_bytes.clone(),
     )
     .await;
 
@@ -2371,11 +2626,11 @@ async fn process_http_exchange_inner(
         Ok(v) => v,
         Err(e) => {
             let msg = format!("Upstream request failed for {host}:{dst_port}: {e}");
-            let now = Utc::now();
+            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
             ctx.collector.record(FlowRecord {
                 id: flow_id,
-                timestamp: now.to_rfc3339(),
-                ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+                timestamp,
+                ts_epoch,
                 proto,
                 method,
                 scheme,
@@ -2391,7 +2646,7 @@ async fn process_http_exchange_inner(
                 container: proc_info.container,
                 status_code: 502,
                 duration_ms: start.elapsed().as_millis() as u64,
-                req_bytes: out_req_body.len(),
+                req_bytes: out_req_bytes.len(),
                 resp_bytes: msg.len(),
                 verdict: "ERROR".to_string(),
                 rule_name: eval.rule_name,
@@ -2461,10 +2716,14 @@ async fn process_http_exchange_inner(
         .collect();
 
     let resp_ct_low = resp_ct.to_ascii_lowercase();
-    let has_resp_block_hit = rewrite_hits.iter().any(|h| h.action == "block");
+    let resp_ce_low = resp_ce.trim().to_ascii_lowercase();
+    let resp_is_compressed = !resp_ce_low.is_empty() && resp_ce_low != "identity";
+    let has_resp_block_hit = rewrite_hits
+        .iter()
+        .any(|h| h.action == "block" || h.action == "sinkhole");
     let has_resp_body_mutation = body_resp_rules
         .iter()
-        .any(|r| !r.is_block() || r.is_sinkhole());
+        .any(|r| !r.is_block() || resp_is_compressed);
     let is_streaming_ct = resp_ct_low.contains("text/event-stream")
         || resp_ct_low.starts_with("application/grpc")
         || resp_ct_low.contains("application/x-ndjson")
@@ -2472,9 +2731,9 @@ async fn process_http_exchange_inner(
     let is_streaming_response = !has_resp_body_mutation && !has_resp_block_hit && is_streaming_ct;
 
     // Real-time streaming path: zero latency for SSE / LLM token streams / gRPC streams / large files!
-    // If block-only rules exist on response bodies, inspect each streamed chunk in-flight without buffering the stream.
+    // Uncompressed block-only rules inspect each streamed chunk BEFORE forwarding that chunk to the client.
     if is_streaming_response {
-        let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, hyper::Error>>(64);
+        let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(64);
         let mut incoming_body = upstream_resp.into_body();
         let mut builder =
             Response::builder().status(StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK));
@@ -2499,8 +2758,10 @@ async fn process_http_exchange_inner(
             .unwrap_or_else(|_| Response::new(ProxyBody::empty()));
 
         let ctx_bg = ctx.clone();
+        let out_req_bytes_bg = out_req_bytes.clone();
         spawn_isolated("stream-tap", async move {
             let mut total_bytes: usize = 0;
+            let mut forwarded_bytes: usize = 0;
             let mut tap_buf: Vec<u8> = Vec::new();
             let mut trailer_headers: Vec<(String, String)> = Vec::new();
             let mut stream_blocked_hit: Option<RewriteHit> = None;
@@ -2516,40 +2777,47 @@ async fn process_http_exchange_inner(
                                 tap_buf.extend_from_slice(&data[..take]);
                             }
                             if !body_resp_rules.is_empty() && !data.is_empty() {
-                                // Check streamed chunk (+ small overlap window) against block-only rules
+                                // Check streamed chunk (+ 8 KiB boundary overlap) BEFORE forwarding `frame`
                                 rolling_window.extend_from_slice(data);
                                 for r in &body_resp_rules {
                                     if let Ok((_, cnt, samples, bsnip, asnip)) =
                                         apply_rule_to_bytes(&rolling_window, r)
+                                        && cnt > 0
                                     {
-                                        if cnt > 0 {
-                                            stream_blocked_hit = Some(make_hit(
-                                                r,
-                                                &flow_id,
-                                                &proc_info.name,
-                                                proc_info.pid,
-                                                &host,
-                                                &path,
-                                                "response",
-                                                "body",
-                                                cnt,
-                                                0,
-                                                samples,
-                                                bsnip,
-                                                asnip,
-                                            ));
-                                            break;
-                                        }
+                                        stream_blocked_hit = Some(make_hit(
+                                            r,
+                                            &flow_id,
+                                            &proc_info.name,
+                                            proc_info.pid,
+                                            &host,
+                                            &path,
+                                            "response",
+                                            "body",
+                                            cnt,
+                                            0,
+                                            samples,
+                                            bsnip,
+                                            asnip,
+                                        ));
+                                        break;
                                     }
                                 }
-                                if stream_blocked_hit.is_some() {
+                                if let Some(ref bh) = stream_blocked_hit {
+                                    // Signal abrupt stream reset to downstream client rather than clean EOF!
+                                    let _ = tx
+                                        .send(Err(std::io::Error::new(
+                                            std::io::ErrorKind::PermissionDenied,
+                                            format!("stream aborted by Match & Block rule '{}'", bh.rule_name),
+                                        )))
+                                        .await;
                                     break;
                                 }
-                                if rolling_window.len() > 4096 {
-                                    let keep_from = rolling_window.len() - 1024;
+                                if rolling_window.len() > 16_384 {
+                                    let keep_from = rolling_window.len() - 8_192;
                                     rolling_window.drain(..keep_from);
                                 }
                             }
+                            forwarded_bytes = forwarded_bytes.saturating_add(data.len());
                         }
                         if let Some(tr) = frame.trailers_ref() {
                             for (k, v) in tr.iter() {
@@ -2564,7 +2832,9 @@ async fn process_http_exchange_inner(
                         }
                     }
                     Err(e) => {
-                        let _ = tx.send(Err(e)).await;
+                        let _ = tx
+                            .send(Err(std::io::Error::other(e.to_string())))
+                            .await;
                         break;
                     }
                 }
@@ -2572,7 +2842,7 @@ async fn process_http_exchange_inner(
             drop(tx);
             resp_headers.extend(trailer_headers);
             let (resp_decoded, _) = decompress_body(&tap_buf, &resp_ce);
-            let req_for_dissect: &[u8] = req_dissect_saved.as_deref().unwrap_or(&out_req_body);
+            let req_for_dissect: &[u8] = req_dissect_saved.as_deref().unwrap_or(&out_req_bytes_bg);
             let resp_preview = preview_bytes(&resp_decoded, 65_536);
             let dlp_alerts = scan_dlp(&req_headers, &req_preview_saved);
             let dissection = {
@@ -2596,8 +2866,8 @@ async fn process_http_exchange_inner(
             {
                 let rname = format!("match_block:{}", bh.rule_name);
                 let reason = format!(
-                    "Stream aborted by Match & Block rule '{}' on response body (matched: {})",
-                    bh.rule_name, bh.before_snippet
+                    "Stream reset mid-flight by Match & Block rule '{}' on response body after {} B forwarded (matched chunk withheld: {})",
+                    bh.rule_name, forwarded_bytes, bh.before_snippet
                 );
                 rewrite_hits.push(bh);
                 ("BLOCKED".to_string(), rname, reason, 403)
@@ -2606,11 +2876,11 @@ async fn process_http_exchange_inner(
             } else {
                 (eval.verdict, eval.rule_name, eval.reason, status_code)
             };
-            let now = Utc::now();
+            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
             ctx_bg.collector.record(FlowRecord {
                 id: flow_id,
-                timestamp: now.to_rfc3339(),
-                ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+                timestamp,
+                ts_epoch,
                 proto: effective_proto,
                 method,
                 scheme,
@@ -2626,7 +2896,7 @@ async fn process_http_exchange_inner(
                 container: proc_info.container,
                 status_code: final_status,
                 duration_ms: start.elapsed().as_millis() as u64,
-                req_bytes: out_req_body.len(),
+                req_bytes: out_req_bytes_bg.len(),
                 resp_bytes: total_bytes,
                 verdict,
                 rule_name: final_rule,
@@ -2711,11 +2981,11 @@ async fn process_http_exchange_inner(
     let resp_block_hit = rewrite_hits.iter().find(|h| h.action == "block").cloned();
 
     // Dissect & DLP scan — fail-open isolated so an observability bug NEVER drops an upstream response!
-    let out_req_len = out_req_body.len();
+    let out_req_len = out_req_bytes.len();
     let resp_raw_len = resp_body_bytes.len();
     let resp_headers_for_log = resp_headers.clone();
     let block_hit_for_log = resp_block_hit.clone();
-    let req_for_dissect: &[u8] = req_dissect_saved.as_deref().unwrap_or(&out_req_body);
+    let req_for_dissect: &[u8] = req_dissect_saved.as_deref().unwrap_or(&out_req_bytes);
     if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let resp_preview = preview_bytes(resp_decoded_slice, 65_536);
         let dlp_alerts = scan_dlp(&req_headers, &req_preview_saved);
@@ -2758,11 +3028,11 @@ async fn process_http_exchange_inner(
                 (eval.verdict, eval.rule_name, eval.reason, status_code)
             };
 
-        let now = Utc::now();
+        let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
         ctx.collector.record(FlowRecord {
             id: flow_id,
-            timestamp: now.to_rfc3339(),
-            ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+            timestamp,
+            ts_epoch,
             proto: effective_proto,
             method,
             scheme,
@@ -2949,8 +3219,7 @@ async fn handle_websocket_upgrade(
             if r.is_block() || r.is_sinkhole() {
                 if let Ok((_, cnt, samples, bsnip, asnip)) =
                     apply_rule_to_bytes(searchable_uri.as_bytes(), r)
-                {
-                    if cnt > 0 {
+                    && cnt > 0 {
                         rewrite_hits.push(make_hit(
                             r,
                             &flow_id,
@@ -2967,11 +3236,9 @@ async fn handle_websocket_upgrade(
                             asnip,
                         ));
                     }
-                }
             } else if let Ok((next, cnt, samples, bsnip, asnip)) =
                 apply_rule_to_bytes(path.as_bytes(), r)
-            {
-                if cnt > 0 {
+                && cnt > 0 {
                     let delta = next.len() as isize - path.len() as isize;
                     path = String::from_utf8_lossy(&next).into_owned();
                     rewrite_hits.push(make_hit(
@@ -2990,7 +3257,6 @@ async fn handle_websocket_upgrade(
                         asnip,
                     ));
                 }
-            }
         }
     }
     apply_header_rewrites(
@@ -3096,20 +3362,27 @@ async fn handle_websocket_upgrade(
 
     let upstream_resp_res = if is_tls {
         match ServerName::try_from(host.clone()) {
-            Ok(sn) => match ctx.tls_client_h1.connect(sn, tcp).await {
-                Ok(tls) => match hyper::client::conn::http1::handshake(TokioIo::new(tls)).await {
-                    Ok((mut sender, conn)) => {
-                        tokio::spawn(async move {
-                            let _ = conn.with_upgrades().await;
-                        });
-                        sender
-                            .send_request(upstream_req)
-                            .await
-                            .map_err(anyhow::Error::from)
+            Ok(sn) => match ctx.upstream_tls_connector_for_host(&host, vec![b"http/1.1".to_vec()]) {
+                Ok(custom) => {
+                    let connector = custom.as_ref().unwrap_or(&ctx.tls_client_h1);
+                    match tokio::time::timeout(Duration::from_secs(15), connector.connect(sn, tcp)).await {
+                        Ok(Ok(tls)) => match hyper::client::conn::http1::handshake(TokioIo::new(tls)).await {
+                            Ok((mut sender, conn)) => {
+                                tokio::spawn(async move {
+                                    let _ = conn.with_upgrades().await;
+                                });
+                                sender
+                                    .send_request(upstream_req)
+                                    .await
+                                    .map_err(anyhow::Error::from)
+                            }
+                            Err(e) => Err(anyhow::Error::from(e)),
+                        },
+                        Ok(Err(e)) => Err(anyhow::Error::from(e)),
+                        Err(_) => Err(anyhow::anyhow!("WebSocket upstream TLS handshake timeout")),
                     }
-                    Err(e) => Err(anyhow::Error::from(e)),
-                },
-                Err(e) => Err(anyhow::Error::from(e)),
+                }
+                Err(e) => Err(e),
             },
             Err(_) => Err(anyhow::anyhow!("invalid TLS server name: {host}")),
         }
@@ -3171,7 +3444,7 @@ async fn handle_websocket_upgrade(
                         crate::dissectors::ws_frames::MAX_WS_TAP_BYTES,
                     )
                     .await;
-                    let now = Utc::now();
+                    let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
                     let (dissection, req_preview, resp_preview) =
                         crate::dissectors::ws_frames::dissect_ws_stream(
                             &host,
@@ -3185,8 +3458,8 @@ async fn handle_websocket_upgrade(
                     let dlp_alerts = scan_dlp(&req_headers, &req_preview);
                     ctx_bg.collector.record(FlowRecord {
                         id: flow_id,
-                        timestamp: now.to_rfc3339(),
-                        ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+                        timestamp,
+                        ts_epoch,
                         proto,
                         method,
                         scheme,
@@ -3243,11 +3516,11 @@ async fn handle_websocket_upgrade(
         Ok(c) => c.to_bytes().to_vec(),
         Err(_) => Vec::new(),
     };
-    let now = Utc::now();
+    let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
     ctx.collector.record(FlowRecord {
         id: flow_id,
-        timestamp: now.to_rfc3339(),
-        ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+        timestamp,
+        ts_epoch,
         proto,
         method,
         scheme,
@@ -3375,26 +3648,19 @@ fn bad_gateway_response(msg: &str) -> Response<ProxyBody> {
         .unwrap_or_else(|_| Response::new(ProxyBody::empty()))
 }
 
-type H2PoolKey = (u32, String, u16, bool);
-type H1PoolKey = (u32, String, u16, bool);
+type H2PoolKey = (u32, String, u16, bool, String);
+type H1PoolKey = (u32, String, u16, bool, String);
+type H2PoolEntry = (hyper::client::conn::http2::SendRequest<ProxyBody>, String);
+type H1PoolEntryList = Vec<(hyper::client::conn::http1::SendRequest<ProxyBody>, String)>;
 
-fn upstream_h2_pool() -> &'static DashMap<
-    H2PoolKey,
-    (hyper::client::conn::http2::SendRequest<ProxyBody>, String),
-> {
-    static POOL: std::sync::OnceLock<
-        DashMap<H2PoolKey, (hyper::client::conn::http2::SendRequest<ProxyBody>, String)>,
-    > = std::sync::OnceLock::new();
+fn upstream_h2_pool() -> &'static DashMap<H2PoolKey, H2PoolEntry> {
+    static POOL: std::sync::OnceLock<DashMap<H2PoolKey, H2PoolEntry>> = std::sync::OnceLock::new();
     POOL.get_or_init(DashMap::new)
 }
 
-fn upstream_h1_pool() -> &'static DashMap<
-    H1PoolKey,
-    Vec<(hyper::client::conn::http1::SendRequest<ProxyBody>, String)>,
-> {
-    static POOL: std::sync::OnceLock<
-        DashMap<H1PoolKey, Vec<(hyper::client::conn::http1::SendRequest<ProxyBody>, String)>>,
-    > = std::sync::OnceLock::new();
+fn upstream_h1_pool() -> &'static DashMap<H1PoolKey, H1PoolEntryList> {
+    static POOL: std::sync::OnceLock<DashMap<H1PoolKey, H1PoolEntryList>> =
+        std::sync::OnceLock::new();
     POOL.get_or_init(DashMap::new)
 }
 
@@ -3436,7 +3702,7 @@ pub async fn send_upstream_request(
         method,
         path,
         headers,
-        body,
+        Bytes::from(body),
     )
     .await
 }
@@ -3452,14 +3718,19 @@ async fn send_upstream_request_with_addr(
     method: &str,
     path: &str,
     headers: &[(String, String)],
-    body: Vec<u8>,
+    body: Bytes,
 ) -> Result<(Response<Incoming>, String, bool)> {
     let mark = ctx
         .config
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .socket_mark;
-    let pool_key: H2PoolKey = (mark, host.to_ascii_lowercase(), port, is_tls);
+    let tls_tag = if is_tls {
+        ctx.upstream_tls_pool_tag(host)
+    } else {
+        String::new()
+    };
+    let pool_key: H2PoolKey = (mark, host.to_ascii_lowercase(), port, is_tls, tls_tag);
 
     // 1. Fast path: try multiplexed HTTP/2 connection pool when prefer_h2 is true
     if prefer_h2 {
@@ -3467,15 +3738,12 @@ async fn send_upstream_request_with_addr(
             .get(&pool_key)
             .map(|entry| entry.value().clone());
         if let Some((mut sender, dst_ip)) = pooled {
-            if sender.is_ready() {
-                if let Ok(req) =
+            if sender.is_ready()
+                && let Ok(req) =
                     build_upstream_request(is_tls, true, host, port, method, path, headers, body.clone())
-                {
-                    if let Ok(resp) = sender.send_request(req).await {
+                    && let Ok(resp) = sender.send_request(req).await {
                         return Ok((resp, dst_ip, true));
                     }
-                }
-            }
             upstream_h2_pool().remove(&pool_key);
         }
     } else {
@@ -3490,11 +3758,10 @@ async fn send_upstream_request_with_addr(
                 }
                 None
             });
-        if let Some((mut sender, dst_ip)) = pooled_h1 {
-            if let Ok(req) =
+        if let Some((mut sender, dst_ip)) = pooled_h1
+            && let Ok(req) =
                 build_upstream_request(is_tls, false, host, port, method, path, headers, body.clone())
-            {
-                if let Ok(resp) = sender.send_request(req).await {
+                && let Ok(resp) = sender.send_request(req).await {
                     if !sender.is_closed() {
                         let mut entry = upstream_h1_pool().entry(pool_key.clone()).or_default();
                         if entry.len() < 8 {
@@ -3503,8 +3770,6 @@ async fn send_upstream_request_with_addr(
                     }
                     return Ok((resp, dst_ip, false));
                 }
-            }
-        }
     }
 
     let tcp = if let Some(addr) = connect_override {
@@ -3530,10 +3795,21 @@ async fn send_upstream_request_with_addr(
     if is_tls {
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| anyhow::anyhow!("invalid TLS server name: {host}"))?;
-        let connector = if prefer_h2 {
-            &ctx.tls_client_h2
+        let alpn = if prefer_h2 {
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
         } else {
-            &ctx.tls_client_h1
+            vec![b"http/1.1".to_vec()]
+        };
+        let custom_connector = ctx.upstream_tls_connector_for_host(host, alpn)?;
+        let connector = match custom_connector.as_ref() {
+            Some(c) => c,
+            None => {
+                if prefer_h2 {
+                    &ctx.tls_client_h2
+                } else {
+                    &ctx.tls_client_h1
+                }
+            }
         };
         let tls =
             tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
@@ -3623,7 +3899,7 @@ fn build_upstream_request(
     method: &str,
     path: &str,
     headers: &[(String, String)],
-    body: Vec<u8>,
+    body: Bytes,
 ) -> Result<Request<ProxyBody>> {
     let norm_path = if path.starts_with('/') {
         path.to_string()
@@ -3687,7 +3963,7 @@ fn build_upstream_request(
     if !body.is_empty() {
         req_builder = req_builder.header(http::header::CONTENT_LENGTH, body.len().to_string());
     }
-    Ok(req_builder.body(ProxyBody::from_bytes(Bytes::from(body)))?)
+    Ok(req_builder.body(ProxyBody::from_bytes(body))?)
 }
 
 /// SOCKS5 (RFC 1928) handler — protocol-aware: TLS MITM, plain HTTP/H2 MITM, or raw TCP splice.
@@ -3697,46 +3973,51 @@ async fn handle_socks5_conn(
     ctx: Arc<ProxyContext>,
 ) -> Result<()> {
     let proc_info = ctx.proc_map.resolve_peer(peer);
-    let mut hdr = [0u8; 2];
-    stream.read_exact(&mut hdr).await?;
-    if hdr[0] != 0x05 {
-        anyhow::bail!("unsupported SOCKS version {}", hdr[0]);
-    }
-    let mut methods = vec![0u8; hdr[1] as usize];
-    stream.read_exact(&mut methods).await?;
-    stream.write_all(&[0x05, 0x00]).await?;
+    let (host, port) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut hdr = [0u8; 2];
+        stream.read_exact(&mut hdr).await?;
+        if hdr[0] != 0x05 {
+            anyhow::bail!("unsupported SOCKS version {}", hdr[0]);
+        }
+        let mut methods = vec![0u8; hdr[1] as usize];
+        stream.read_exact(&mut methods).await?;
+        stream.write_all(&[0x05, 0x00]).await?;
 
-    let mut req = [0u8; 4];
-    stream.read_exact(&mut req).await?;
-    if req[1] != 0x01 {
-        stream
-            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-            .await?;
-        anyhow::bail!("only SOCKS5 CONNECT supported");
-    }
-    let host = match req[3] {
-        0x01 => {
-            let mut ip = [0u8; 4];
-            stream.read_exact(&mut ip).await?;
-            Ipv4Addr::from(ip).to_string()
+        let mut req = [0u8; 4];
+        stream.read_exact(&mut req).await?;
+        if req[1] != 0x01 {
+            stream
+                .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await?;
+            anyhow::bail!("only SOCKS5 CONNECT supported");
         }
-        0x03 => {
-            let mut l = [0u8; 1];
-            stream.read_exact(&mut l).await?;
-            let mut dom = vec![0u8; l[0] as usize];
-            stream.read_exact(&mut dom).await?;
-            String::from_utf8_lossy(&dom).into_owned()
-        }
-        0x04 => {
-            let mut ip = [0u8; 16];
-            stream.read_exact(&mut ip).await?;
-            std::net::Ipv6Addr::from(ip).to_string()
-        }
-        _ => anyhow::bail!("unsupported SOCKS5 atyp"),
-    };
-    let mut pbuf = [0u8; 2];
-    stream.read_exact(&mut pbuf).await?;
-    let port = u16::from_be_bytes(pbuf);
+        let host = match req[3] {
+            0x01 => {
+                let mut ip = [0u8; 4];
+                stream.read_exact(&mut ip).await?;
+                Ipv4Addr::from(ip).to_string()
+            }
+            0x03 => {
+                let mut l = [0u8; 1];
+                stream.read_exact(&mut l).await?;
+                let mut dom = vec![0u8; l[0] as usize];
+                stream.read_exact(&mut dom).await?;
+                String::from_utf8_lossy(&dom).into_owned()
+            }
+            0x04 => {
+                let mut ip = [0u8; 16];
+                stream.read_exact(&mut ip).await?;
+                std::net::Ipv6Addr::from(ip).to_string()
+            }
+            _ => anyhow::bail!("unsupported SOCKS5 atyp"),
+        };
+        let mut pbuf = [0u8; 2];
+        stream.read_exact(&mut pbuf).await?;
+        let port = u16::from_be_bytes(pbuf);
+        Ok::<(String, u16), anyhow::Error>((host, port))
+    })
+    .await
+    .context("SOCKS5 handshake timeout")??;
 
     // Guard against recursive self-proxy loops targeting Glassgate's own proxy ports
     {
@@ -3865,8 +4146,9 @@ async fn handle_transparent_conn(
     let orig_ip = orig.ip().to_string();
     let orig_port = orig.port();
 
-    // Peek up to 2KB with short server-speaks-first timeout (300ms) so SSH/SMTP/MySQL/Postgres never stall!
-    let mut peek_buf = vec![0u8; 2048];
+    // Peek up to 4KB with short server-speaks-first timeout (300ms) so SSH/SMTP/MySQL/Postgres never stall,
+    // while accommodating hybrid post-quantum TLS 1.3 ClientHello extensions!
+    let mut peek_buf = vec![0u8; 4096];
     let n = match tokio::time::timeout(PROTOCOL_PEEK_TIMEOUT, stream.peek(&mut peek_buf)).await {
         Ok(Ok(n)) => n,
         Ok(Err(e)) => return Err(e.into()),
@@ -4190,8 +4472,8 @@ fn apply_header_rewrites(
         .join("\n");
     let mut changed = false;
     for r in matching {
-        if let Ok((next, cnt, samples, bsnip, asnip)) = apply_rule_to_bytes(block.as_bytes(), r) {
-            if cnt > 0 {
+        if let Ok((next, cnt, samples, bsnip, asnip)) = apply_rule_to_bytes(block.as_bytes(), r)
+            && cnt > 0 {
                 let delta = if r.is_block() || r.is_sinkhole() {
                     0
                 } else {
@@ -4216,7 +4498,6 @@ fn apply_header_rewrites(
                     asnip,
                 ));
             }
-        }
     }
     if changed {
         *headers = block
@@ -4250,16 +4531,15 @@ fn apply_body_rewrites_predecoded(
         host,
         path,
         direction,
-    ) {
-        if !hits.is_empty() {
+    )
+        && !hits.is_empty() {
             let re_encoded = recompress_body(&rewritten, enc_kind);
             return (re_encoded, rewritten, hits);
         }
-    }
     let mut hits = Vec::new();
     for r in rules {
-        if let Ok((next, cnt, samples, bsnip, asnip)) = apply_rule_to_bytes(&cur, r) {
-            if cnt > 0 {
+        if let Ok((next, cnt, samples, bsnip, asnip)) = apply_rule_to_bytes(&cur, r)
+            && cnt > 0 {
                 let delta = if r.is_block() || r.is_sinkhole() {
                     0
                 } else {
@@ -4283,7 +4563,6 @@ fn apply_body_rewrites_predecoded(
                     asnip,
                 ));
             }
-        }
     }
     if hits.is_empty() || hits.iter().all(|h| h.action == "block" || h.action == "sinkhole") {
         (raw.to_vec(), cur, hits)
@@ -4320,15 +4599,14 @@ fn decompress_body<'a>(raw: &'a [u8], content_encoding: &str) -> (Cow<'a, [u8]>,
             return (Cow::Owned(out), EncKind::Brotli);
         }
     }
-    if ce.contains("zstd") {
-        if let Ok(dec) = zstd::stream::read::Decoder::new(raw) {
+    if ce.contains("zstd")
+        && let Ok(dec) = zstd::stream::read::Decoder::new(raw) {
             let mut limited = dec.take(MAX_BUFFERED_BODY_BYTES as u64);
             let mut out = Vec::new();
             if limited.read_to_end(&mut out).is_ok() {
                 return (Cow::Owned(out), EncKind::Zstd);
             }
         }
-    }
     (Cow::Borrowed(raw), EncKind::None)
 }
 
@@ -4370,20 +4648,18 @@ fn strip_header(headers: &mut Vec<(String, String)>, name: &str) {
 
 fn split_host_port(authority: &str, default_port: u16) -> (String, u16) {
     let a = authority.trim();
-    if let Some(rest) = a.strip_prefix('[') {
-        if let Some((ip, tail)) = rest.split_once(']') {
+    if let Some(rest) = a.strip_prefix('[')
+        && let Some((ip, tail)) = rest.split_once(']') {
             let port = tail
                 .strip_prefix(':')
                 .and_then(|p| p.parse::<u16>().ok())
                 .unwrap_or(default_port);
             return (ip.to_string(), port);
         }
-    }
-    if let Some((h, p)) = a.rsplit_once(':') {
-        if let Ok(port) = p.parse::<u16>() {
+    if let Some((h, p)) = a.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>() {
             return (h.to_string(), port);
         }
-    }
     (a.to_string(), default_port)
 }
 
@@ -4513,11 +4789,11 @@ fn record_simple_flow(
     reason: &str,
     passthrough: bool,
 ) {
-    let now = Utc::now();
+    let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
     ctx.collector.record(FlowRecord {
         id: format!("fl-{}", &Uuid::new_v4().simple().to_string()[..12]),
-        timestamp: now.to_rfc3339(),
-        ts_epoch: now.timestamp_millis() as f64 / 1000.0,
+        timestamp,
+        ts_epoch,
         proto: proto.to_string(),
         method: method.to_string(),
         scheme: scheme.to_string(),
