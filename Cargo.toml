@@ -27,7 +27,7 @@ http-body-util = "0.1"
 hyper = { version = "1.6", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }
 libc = "0.2"
-rand = "0.9"
+rand = "0.10"
 rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
 regex = "1.11"
 ring = "0.17"
