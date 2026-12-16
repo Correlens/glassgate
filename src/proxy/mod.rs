@@ -1,3 +1,5 @@
+mod listeners;
+pub mod pool;
 pub mod ca;
 
 use crate::collector::{FlowCollector, FlowRecord, scan_dlp};
@@ -52,7 +54,21 @@ use tokio::sync::{Mutex, mpsc, watch};
 type MtlsCacheKey = (String, String, Vec<Vec<u8>>, bool);
 type MtlsCacheVal = (u128, u64, u128, u64, TlsConnector);
 
-static MTLS_CONNECTOR_CACHE: OnceLock<DashMap<MtlsCacheKey, MtlsCacheVal>> = OnceLock::new();
+#[derive(Default)]
+pub struct ProxyPools {
+    h2: DashMap<H2PoolKey, H2PoolEntry>,
+    h1: DashMap<H1PoolKey, H1PoolEntryList>,
+    mtls: DashMap<MtlsCacheKey, MtlsCacheVal>,
+    dissectors: RwLock<Vec<DissectorMeta>>,
+}
+
+impl ProxyPools {
+    pub fn clear_connections(&self) {
+        self.h2.clear();
+        self.h1.clear();
+        self.mtls.clear();
+    }
+}
 
 fn file_mtime_size(path: &Path) -> Option<(u128, u64)> {
     let meta = std::fs::metadata(path).ok()?;
@@ -454,9 +470,72 @@ pub struct ProxyContext {
     /// Skip host `/proc` socket lookups (container router runs in its own net/pid namespace).
     pub skip_proc_lookup: bool,
     pub strict_ports: bool,
+    /// Instance-owned upstream H1/H2 keep-alive pools, mTLS connector cache, and dissector catalog.
+    pub pools: Arc<ProxyPools>,
 }
 
 impl ProxyContext {
+    #[cfg(test)]
+    pub fn new_for_test(
+        config: Arc<RwLock<AppConfig>>,
+        policy: Arc<RwLock<EgressPolicy>>,
+        rewrites: Arc<RwLock<Vec<RewriteRule>>>,
+        custom_rules: Arc<RwLock<Vec<CustomRule>>>,
+        collector: Arc<FlowCollector>,
+        ca: Arc<CaAuthority>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            policy,
+            rewrites,
+            custom_rules,
+            collector,
+            ca,
+            proc_map: Arc::new(ProcessMapper::new(5)),
+            tls_client_h1: Self::build_tls_connector_h1(),
+            tls_client_h2: Self::build_tls_connector_h2(),
+            tls_client_raw: Self::build_tls_connector_raw(),
+            session_passthrough: Arc::new(DashSet::new()),
+            tls_fail_counts: Arc::new(DashMap::new()),
+            tls_fail_threshold: 3,
+            capture_mode: TransparentCaptureMode::Auto,
+            skip_proc_lookup: true,
+            strict_ports: false,
+            pools: Arc::new(ProxyPools::default()),
+        })
+    }
+
+    pub fn reload_dissector_catalog(&self, catalog: Vec<DissectorMeta>) {
+        *self
+            .pools
+            .dissectors
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = catalog.clone();
+        reload_dissector_catalog(catalog);
+    }
+
+    pub fn dissect_with_catalog(
+        &self,
+        inp: &DissectionInput<'_>,
+        custom_rules: &[CustomRule],
+    ) -> serde_json::Value {
+        let cat = self
+            .pools
+            .dissectors
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if !cat.is_empty() {
+            dissect_flow_with_catalog(inp, custom_rules, &cat)
+        } else {
+            drop(cat);
+            dissect_with_active_catalog(inp, custom_rules)
+        }
+    }
+
+    pub fn clear_pools(&self) {
+        self.pools.clear_connections();
+    }
+
     pub fn build_tls_connector_with_alpn_and_insecure(
         alpn: Vec<Vec<u8>>,
         upstream_insecure: bool,
@@ -543,7 +622,7 @@ impl ProxyContext {
             return Ok(None);
         };
 
-        let cache = MTLS_CONNECTOR_CACHE.get_or_init(DashMap::new);
+        let cache = &self.pools.mtls;
         let cache_key: MtlsCacheKey = (
             entry.cert_file.clone(),
             entry.key_file.clone(),
@@ -995,6 +1074,7 @@ impl ProxySupervisor {
             info!("Proxy listeners stopped.");
         }
         drop(guard);
+        self.ctx.clear_pools();
         tokio::time::sleep(Duration::from_millis(50)).await;
         self.status().await
     }
@@ -1109,6 +1189,38 @@ async fn handle_accept_error(
 /// proxy listeners on loopback/self-bind, preventing infinite recursive self-proxy loops
 /// (e.g. opening the HTTP proxy port directly in a browser or chaining proxy-to-proxy).
 /// Proxying to *other* local ports (e.g. local dev servers or container gateways) remains allowed.
+/// Checks whether a target `(host, port)` points to any of Glassgate's own listeners
+/// (proxy ports OR the Web UI / MCP control-plane port). Used by replay & SSRF guards.
+pub fn is_self_control_or_proxy_target(cfg: &AppConfig, host: &str, port: u16) -> bool {
+    if is_self_proxy_target(cfg, host, port) {
+        return true;
+    }
+    if cfg.ui_port == 0 || port != cfg.ui_port {
+        return false;
+    }
+    let clean = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean.is_empty() || clean == "localhost" {
+        return true;
+    }
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>()
+        && (ip.is_loopback() || ip.is_unspecified())
+    {
+        return true;
+    }
+    let ui_clean = cfg
+        .ui_bind
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    !ui_clean.is_empty() && ui_clean != "0.0.0.0" && ui_clean != "::" && clean == ui_clean
+}
+
 pub fn is_self_proxy_target(cfg: &AppConfig, host: &str, port: u16) -> bool {
     if port == 0 {
         return false;
@@ -1405,21 +1517,61 @@ async fn handle_explicit_request(
 /// Connect to a remote host:port with Linux SO_MARK set on the socket prior to connect().
 /// This allows the transparent redirection ruleset to bypass Glassgate's own upstream sockets
 /// without infinite self-redirect loops, regardless of which local UID runs the proxy.
-async fn connect_upstream_marked(host: &str, port: u16, mark: u32) -> Result<TcpStream> {
+fn is_resolved_addr_forbidden(cfg: &AppConfig, host: &str, addr: SocketAddr) -> Option<String> {
+    let ip = addr.ip();
+    if (ip.is_loopback() || ip.is_unspecified())
+        && is_self_proxy_target(cfg, &ip.to_string(), addr.port())
+    {
+        return Some(format!(
+            "refused upstream connection to own Glassgate listener ({addr})"
+        ));
+    }
+    let clean_host = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let host_is_explicit_local = clean_host == "localhost"
+        || clean_host.ends_with(".localhost")
+        || clean_host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|hip| hip.is_loopback() || hip.is_unspecified());
+    if !host_is_explicit_local && (ip.is_loopback() || ip.is_unspecified()) {
+        return Some(format!(
+            "refused DNS rebinding of '{host}' to local address {ip}"
+        ));
+    }
+    if let std::net::IpAddr::V4(v4) = ip
+        && v4.octets() == [169, 254, 169, 254]
+    {
+        return Some("refused connection to link-local metadata service 169.254.169.254".into());
+    }
+    None
+}
+
+async fn connect_upstream_marked(
+    cfg: &AppConfig,
+    host: &str,
+    port: u16,
+    mark: u32,
+) -> Result<TcpStream> {
     use tokio::net::lookup_host;
     let addrs = lookup_host((host, port))
         .await
         .with_context(|| format!("resolve {host}:{port}"))?;
-    let mut last_err = None;
+    let mut last_err: Option<anyhow::Error> = None;
     for addr in addrs {
+        if let Some(reason) = is_resolved_addr_forbidden(cfg, host, addr) {
+            last_err = Some(anyhow::anyhow!(reason));
+            continue;
+        }
         match connect_upstream_addr_marked(addr, mark).await {
             Ok(stream) => return Ok(stream),
-            Err(e) => last_err = Some(e),
+            Err(e) => last_err = Some(e.into()),
         }
     }
-    Err(last_err
-        .map(Into::into)
-        .unwrap_or_else(|| anyhow::anyhow!("no addresses resolved for {host}:{port}")))
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no addresses resolved for {host}:{port}")))
 }
 
 async fn connect_upstream_addr_marked(addr: SocketAddr, mark: u32) -> std::io::Result<TcpStream> {
@@ -1540,14 +1692,15 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let start = Instant::now();
-    let mark = ctx
+    let cfg_snap = ctx
         .config
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .socket_mark;
+        .clone();
+    let mark = cfg_snap.socket_mark;
     let mut upstream = tokio::time::timeout(
         Duration::from_secs(15),
-        connect_upstream_marked(connect_host, port, mark),
+        connect_upstream_marked(&cfg_snap, connect_host, port, mark),
     )
     .await
     .context("passthrough connect timeout")??;
@@ -1782,11 +1935,12 @@ where
         }
 
         let start = Instant::now();
-        let mark = ctx
+        let cfg_snap = ctx
             .config
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .socket_mark;
+            .clone();
+        let mark = cfg_snap.socket_mark;
         let tcp = if let Some(addr) = connect_override {
             tokio::time::timeout(
                 Duration::from_secs(15),
@@ -1797,7 +1951,7 @@ where
         } else {
             tokio::time::timeout(
                 Duration::from_secs(15),
-                connect_upstream_marked(sni_host, dst_port, mark),
+                connect_upstream_marked(&cfg_snap, sni_host, dst_port, mark),
             )
             .await
             .context("TLS tunnel connect timeout")??
@@ -2173,7 +2327,7 @@ async fn process_http_exchange_inner(
                 &req_decoded_for_inspect[..req_decoded_for_inspect.len().min(256 * 1024)];
             let dissection = {
                 let custom = ctx.custom_rules.read().unwrap_or_else(|e| e.into_inner());
-                dissect_with_active_catalog(
+                ctx.dissect_with_catalog(
                     &DissectionInput {
                         method: &method,
                         host: &host,
@@ -2246,7 +2400,7 @@ async fn process_http_exchange_inner(
             let dlp = scan_dlp(&req_headers, &req_preview);
             let dissection = {
                 let custom = ctx.custom_rules.read().unwrap_or_else(|e| e.into_inner());
-                dissect_with_active_catalog(
+                ctx.dissect_with_catalog(
                     &DissectionInput {
                         method: &method,
                         host: &host,
@@ -2314,17 +2468,21 @@ async fn process_http_exchange_inner(
     // Filter matching Match & Replace / Block rules without cloning inactive/unrelated rules
     let scoped_rules: Vec<RewriteRule> = {
         let all = ctx.rewrites.read().unwrap_or_else(|e| e.into_inner());
-        all.iter()
-            .filter(|r| {
-                r.enabled
-                    && (rule_matches_scope(r, "request", "uri", &proc_info.name, &host, &path)
-                        || rule_matches_scope(r, "request", "headers", &proc_info.name, &host, &path)
-                        || rule_matches_scope(r, "request", "body", &proc_info.name, &host, &path)
-                        || rule_matches_scope(r, "response", "headers", &proc_info.name, &host, &path)
-                        || rule_matches_scope(r, "response", "body", &proc_info.name, &host, &path))
-            })
-            .cloned()
-            .collect()
+        if all.iter().all(|r| !r.enabled) {
+            Vec::new()
+        } else {
+            all.iter()
+                .filter(|r| {
+                    r.enabled
+                        && (rule_matches_scope(r, "request", "uri", &proc_info.name, &host, &path)
+                            || rule_matches_scope(r, "request", "headers", &proc_info.name, &host, &path)
+                            || rule_matches_scope(r, "request", "body", &proc_info.name, &host, &path)
+                            || rule_matches_scope(r, "response", "headers", &proc_info.name, &host, &path)
+                            || rule_matches_scope(r, "response", "body", &proc_info.name, &host, &path))
+                })
+                .cloned()
+                .collect()
+        }
     };
     let mut rewrite_hits: Vec<RewriteHit> = Vec::new();
 
@@ -2462,7 +2620,7 @@ async fn process_http_exchange_inner(
         let dissect_slice = &req_dissect_bytes[..req_dissect_bytes.len().min(256 * 1024)];
         let dissection = {
             let custom = ctx.custom_rules.read().unwrap_or_else(|e| e.into_inner());
-            dissect_with_active_catalog(
+            ctx.dissect_with_catalog(
                 &DissectionInput {
                     method: &method,
                     host: &host,
@@ -2532,7 +2690,7 @@ async fn process_http_exchange_inner(
         let dlp = scan_dlp(&req_headers, &req_preview);
         let dissection = {
             let custom = ctx.custom_rules.read().unwrap_or_else(|e| e.into_inner());
-            dissect_with_active_catalog(
+            ctx.dissect_with_catalog(
                 &DissectionInput {
                     method: &method,
                     host: &host,
@@ -2848,7 +3006,7 @@ async fn process_http_exchange_inner(
             let dlp_alerts = scan_dlp(&req_headers, &req_preview_saved);
             let dissection = {
                 let custom = ctx_bg.custom_rules.read().unwrap_or_else(|e| e.into_inner());
-                dissect_with_active_catalog(
+                ctx_bg.dissect_with_catalog(
                     &DissectionInput {
                         method: &method,
                         host: &host,
@@ -2994,7 +3152,7 @@ async fn process_http_exchange_inner(
         let dlp_alerts = scan_dlp(&req_headers, &req_preview_saved);
         let mut dissection = {
             let custom = ctx.custom_rules.read().unwrap_or_else(|e| e.into_inner());
-            dissect_with_active_catalog(
+            ctx.dissect_with_catalog(
                 &DissectionInput {
                     method: &method,
                     host: &host,
@@ -3309,14 +3467,15 @@ async fn handle_websocket_upgrade(
     }
 
     // 3. Connect upstream over HTTP/1.1 with upgrade support
-    let mark = ctx
+    let cfg_snap = ctx
         .config
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .socket_mark;
+        .clone();
+    let mark = cfg_snap.socket_mark;
     let tcp = match tokio::time::timeout(
         Duration::from_secs(15),
-        connect_upstream_marked(host.as_str(), dst_port, mark),
+        connect_upstream_marked(&cfg_snap, host.as_str(), dst_port, mark),
     )
     .await
     {
@@ -3665,799 +3824,11 @@ type H1PoolKey = (u32, String, u16, bool, String);
 type H2PoolEntry = (hyper::client::conn::http2::SendRequest<ProxyBody>, String);
 type H1PoolEntryList = Vec<(hyper::client::conn::http1::SendRequest<ProxyBody>, String)>;
 
-fn upstream_h2_pool() -> &'static DashMap<H2PoolKey, H2PoolEntry> {
-    static POOL: std::sync::OnceLock<DashMap<H2PoolKey, H2PoolEntry>> = std::sync::OnceLock::new();
-    POOL.get_or_init(DashMap::new)
-}
-
-fn upstream_h1_pool() -> &'static DashMap<H1PoolKey, H1PoolEntryList> {
-    static POOL: std::sync::OnceLock<DashMap<H1PoolKey, H1PoolEntryList>> =
-        std::sync::OnceLock::new();
-    POOL.get_or_init(DashMap::new)
-}
-
-fn evict_pool_excess<K, V>(map: &DashMap<K, V>, max_entries: usize, batch: usize)
-where
-    K: Eq + std::hash::Hash + Clone,
-{
-    if map.len() <= max_entries {
-        return;
-    }
-    let keys: Vec<K> = map.iter().take(batch).map(|e| e.key().clone()).collect();
-    for k in keys {
-        map.remove(&k);
-    }
-}
-
-/// Opens (or reuses a pooled keep-alive/multiplexed) upstream connection and sends the
-/// HTTP/1.1 or HTTP/2 (including native gRPC) request.
-/// Returns `(Response<Incoming>, dst_ip, negotiated_h2)` so the caller can stream or buffer.
-#[allow(clippy::too_many_arguments)]
-pub async fn send_upstream_request(
-    ctx: &Arc<ProxyContext>,
-    is_tls: bool,
-    prefer_h2: bool,
-    host: &str,
-    port: u16,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
-    body: Vec<u8>,
-) -> Result<(Response<Incoming>, String, bool)> {
-    send_upstream_request_with_addr(
-        ctx,
-        is_tls,
-        prefer_h2,
-        host,
-        port,
-        None,
-        method,
-        path,
-        headers,
-        Bytes::from(body),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn send_upstream_request_with_addr(
-    ctx: &Arc<ProxyContext>,
-    is_tls: bool,
-    prefer_h2: bool,
-    host: &str,
-    port: u16,
-    connect_override: Option<SocketAddr>,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
-    body: Bytes,
-) -> Result<(Response<Incoming>, String, bool)> {
-    let mark = ctx
-        .config
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .socket_mark;
-    let tls_tag = if is_tls {
-        ctx.upstream_tls_pool_tag(host)
-    } else {
-        String::new()
-    };
-    let pool_key: H2PoolKey = (mark, host.to_ascii_lowercase(), port, is_tls, tls_tag);
-
-    // 1. Fast path: try multiplexed HTTP/2 connection pool when prefer_h2 is true
-    if prefer_h2 {
-        let pooled = upstream_h2_pool()
-            .get(&pool_key)
-            .map(|entry| entry.value().clone());
-        if let Some((mut sender, dst_ip)) = pooled {
-            if sender.is_ready()
-                && let Ok(req) =
-                    build_upstream_request(is_tls, true, host, port, method, path, headers, body.clone())
-                    && let Ok(resp) = sender.send_request(req).await {
-                        return Ok((resp, dst_ip, true));
-                    }
-            upstream_h2_pool().remove(&pool_key);
-        }
-    } else {
-        // 2. Fast path: try idle HTTP/1.1 keep-alive connection from pool
-        let pooled_h1 = upstream_h1_pool()
-            .get_mut(&pool_key)
-            .and_then(|mut list| {
-                while let Some((sender, ip)) = list.pop() {
-                    if sender.is_ready() && !sender.is_closed() {
-                        return Some((sender, ip));
-                    }
-                }
-                None
-            });
-        if let Some((mut sender, dst_ip)) = pooled_h1
-            && let Ok(req) =
-                build_upstream_request(is_tls, false, host, port, method, path, headers, body.clone())
-                && let Ok(resp) = sender.send_request(req).await {
-                    if !sender.is_closed() {
-                        let mut entry = upstream_h1_pool().entry(pool_key.clone()).or_default();
-                        if entry.len() < 8 {
-                            entry.push((sender, dst_ip.clone()));
-                        }
-                    }
-                    return Ok((resp, dst_ip, false));
-                }
-    }
-
-    let tcp = if let Some(addr) = connect_override {
-        tokio::time::timeout(
-            Duration::from_secs(15),
-            connect_upstream_addr_marked(addr, mark),
-        )
-        .await
-        .context("connect timeout")??
-    } else {
-        tokio::time::timeout(
-            Duration::from_secs(15),
-            connect_upstream_marked(host, port, mark),
-        )
-        .await
-        .context("connect timeout")??
-    };
-    let dst_ip = tcp
-        .peer_addr()
-        .map(|a| a.ip().to_string())
-        .unwrap_or_default();
-
-    if is_tls {
-        let server_name = ServerName::try_from(host.to_string())
-            .map_err(|_| anyhow::anyhow!("invalid TLS server name: {host}"))?;
-        let alpn = if prefer_h2 {
-            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-        } else {
-            vec![b"http/1.1".to_vec()]
-        };
-        let custom_connector = ctx.upstream_tls_connector_for_host(host, alpn)?;
-        let connector = match custom_connector.as_ref() {
-            Some(c) => c,
-            None => {
-                if prefer_h2 {
-                    &ctx.tls_client_h2
-                } else {
-                    &ctx.tls_client_h1
-                }
-            }
-        };
-        let tls =
-            tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
-                .await
-                .context("upstream TLS handshake timeout")??;
-        let negotiated_h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
-
-        if negotiated_h2 {
-            let upstream_req =
-                build_upstream_request(true, true, host, port, method, path, headers, body)?;
-            let (mut sender, conn) =
-                hyper::client::conn::http2::Builder::new(TokioExecutor::new())
-                    .max_header_list_size(H2_MAX_HEADER_LIST_SIZE)
-                    .handshake(TokioIo::new(tls))
-                    .await?;
-            let pool_key_bg = pool_key.clone();
-            tokio::spawn(async move {
-                let _ = conn.await;
-                upstream_h2_pool().remove(&pool_key_bg);
-            });
-            evict_pool_excess(upstream_h2_pool(), 256, 32);
-            upstream_h2_pool().insert(pool_key, (sender.clone(), dst_ip.clone()));
-            let resp = sender.send_request(upstream_req).await?;
-            return Ok((resp, dst_ip, true));
-        }
-
-        let upstream_req =
-            build_upstream_request(true, false, host, port, method, path, headers, body)?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let resp = sender.send_request(upstream_req).await?;
-        if !sender.is_closed() {
-            evict_pool_excess(upstream_h1_pool(), 256, 32);
-            let mut entry = upstream_h1_pool().entry(pool_key).or_default();
-            if entry.len() < 8 {
-                entry.push((sender, dst_ip.clone()));
-            }
-        }
-        return Ok((resp, dst_ip, false));
-    }
-
-    // Plaintext upstream: supports h2c (prior-knowledge HTTP/2) when client used HTTP/2, else HTTP/1.1
-    if prefer_h2 {
-        let upstream_req =
-            build_upstream_request(false, true, host, port, method, path, headers, body)?;
-        let (mut sender, conn) =
-            hyper::client::conn::http2::Builder::new(TokioExecutor::new())
-                .max_header_list_size(H2_MAX_HEADER_LIST_SIZE)
-                .handshake(TokioIo::new(tcp))
-                .await?;
-        let pool_key_bg = pool_key.clone();
-        tokio::spawn(async move {
-            let _ = conn.await;
-            upstream_h2_pool().remove(&pool_key_bg);
-        });
-        evict_pool_excess(upstream_h2_pool(), 256, 32);
-        upstream_h2_pool().insert(pool_key, (sender.clone(), dst_ip.clone()));
-        let resp = sender.send_request(upstream_req).await?;
-        return Ok((resp, dst_ip, true));
-    }
-
-    let upstream_req =
-        build_upstream_request(false, false, host, port, method, path, headers, body)?;
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await?;
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-    let resp = sender.send_request(upstream_req).await?;
-    if !sender.is_closed() {
-        evict_pool_excess(upstream_h1_pool(), 256, 32);
-        let mut entry = upstream_h1_pool().entry(pool_key).or_default();
-        if entry.len() < 8 {
-            entry.push((sender, dst_ip.clone()));
-        }
-    }
-    Ok((resp, dst_ip, false))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_upstream_request(
-    is_tls: bool,
-    is_h2: bool,
-    host: &str,
-    port: u16,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
-    body: Bytes,
-) -> Result<Request<ProxyBody>> {
-    let norm_path = if path.starts_with('/') {
-        path.to_string()
-    } else {
-        format!("/{path}")
-    };
-    let authority = if (is_tls && port == 443) || (!is_tls && port == 80) {
-        host.to_string()
-    } else {
-        format!("{host}:{port}")
-    };
-    let uri: Uri = if is_h2 {
-        let scheme = if is_tls { "https" } else { "http" };
-        format!("{scheme}://{authority}{norm_path}")
-            .parse()
-            .unwrap_or_else(|_| Uri::from_static("/"))
-    } else {
-        norm_path.parse().unwrap_or_else(|_| Uri::from_static("/"))
-    };
-
-    let mut req_builder = Request::builder()
-        .method(Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET))
-        .uri(uri);
-    if is_h2 {
-        req_builder = req_builder.version(Version::HTTP_2);
-    }
-
-    let mut has_host = false;
-    for (k, v) in headers {
-        let kl = k.to_ascii_lowercase();
-        if kl == "proxy-connection"
-            || kl == "connection"
-            || kl == "keep-alive"
-            || kl == "transfer-encoding"
-            || kl == "content-length"
-            || kl == "upgrade"
-        {
-            continue;
-        }
-        // RFC 9113: HTTP/2 forbids `host` when `:authority` is already carried in the URI,
-        // and only allows `te: trailers` (essential for gRPC!).
-        if is_h2 && kl == "host" {
-            continue;
-        }
-        if is_h2 && kl == "te" && !v.eq_ignore_ascii_case("trailers") {
-            continue;
-        }
-        if kl == "host" {
-            has_host = true;
-        }
-        if let (Ok(hn), Ok(hv)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(v),
-        ) {
-            req_builder = req_builder.header(hn, hv);
-        }
-    }
-    if !is_h2 && !has_host {
-        req_builder = req_builder.header(http::header::HOST, authority);
-    }
-    if !body.is_empty() {
-        req_builder = req_builder.header(http::header::CONTENT_LENGTH, body.len().to_string());
-    }
-    Ok(req_builder.body(ProxyBody::from_bytes(body))?)
-}
-
-/// SOCKS5 (RFC 1928) handler — protocol-aware: TLS MITM, plain HTTP/H2 MITM, or raw TCP splice.
-async fn handle_socks5_conn(
-    mut stream: TcpStream,
-    peer: SocketAddr,
-    ctx: Arc<ProxyContext>,
-) -> Result<()> {
-    let proc_info = ctx.proc_map.resolve_peer(peer);
-    let (host, port) = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut hdr = [0u8; 2];
-        stream.read_exact(&mut hdr).await?;
-        if hdr[0] != 0x05 {
-            anyhow::bail!("unsupported SOCKS version {}", hdr[0]);
-        }
-        let mut methods = vec![0u8; hdr[1] as usize];
-        stream.read_exact(&mut methods).await?;
-        stream.write_all(&[0x05, 0x00]).await?;
-
-        let mut req = [0u8; 4];
-        stream.read_exact(&mut req).await?;
-        if req[1] != 0x01 {
-            stream
-                .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                .await?;
-            anyhow::bail!("only SOCKS5 CONNECT supported");
-        }
-        let host = match req[3] {
-            0x01 => {
-                let mut ip = [0u8; 4];
-                stream.read_exact(&mut ip).await?;
-                Ipv4Addr::from(ip).to_string()
-            }
-            0x03 => {
-                let mut l = [0u8; 1];
-                stream.read_exact(&mut l).await?;
-                let mut dom = vec![0u8; l[0] as usize];
-                stream.read_exact(&mut dom).await?;
-                String::from_utf8_lossy(&dom).into_owned()
-            }
-            0x04 => {
-                let mut ip = [0u8; 16];
-                stream.read_exact(&mut ip).await?;
-                std::net::Ipv6Addr::from(ip).to_string()
-            }
-            _ => anyhow::bail!("unsupported SOCKS5 atyp"),
-        };
-        let mut pbuf = [0u8; 2];
-        stream.read_exact(&mut pbuf).await?;
-        let port = u16::from_be_bytes(pbuf);
-        Ok::<(String, u16), anyhow::Error>((host, port))
-    })
-    .await
-    .context("SOCKS5 handshake timeout")??;
-
-    // Guard against recursive self-proxy loops targeting Glassgate's own proxy ports
-    {
-        let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if is_self_proxy_target(&cfg_snap, &host, port) {
-            warn!("Refused SOCKS5 self-proxy loop to {host}:{port} from {peer}");
-            stream
-                .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                .await?;
-            return Ok(());
-        }
-    }
-
-    let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let ev = evaluate_policy(&pol, &host, Some(&proc_info.name), None, None);
-    if !ev.allowed {
-        stream
-            .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-            .await?;
-        record_simple_flow(
-            &ctx,
-            &proc_info,
-            peer,
-            "SOCKS5",
-            "CONNECT",
-            "tcp",
-            &host,
-            &host,
-            "/",
-            &host,
-            port,
-            403,
-            &ev.verdict,
-            &ev.rule_name,
-            &ev.reason,
-            false,
-        );
-        return Ok(());
-    }
-
-    // Acknowledge SOCKS5 CONNECT success
-    stream
-        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-        .await?;
-
-    let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
-    if is_ignored_host(&cfg_snap, &host) {
-        return splice_passthrough_labeled(
-            stream,
-            &host,
-            &host,
-            port,
-            peer,
-            &proc_info,
-            &ctx,
-            "TLS-PASSTHROUGH",
-            "ignore_hosts",
-            "SOCKS5 passthrough (ignore_hosts)",
-        )
-        .await;
-    }
-    if ctx.is_session_passthrough(&host) {
-        return splice_passthrough_labeled(
-            stream,
-            &host,
-            &host,
-            port,
-            peer,
-            &proc_info,
-            &ctx,
-            "TLS-PASSTHROUGH",
-            "auto_passthrough",
-            "SOCKS5 auto-passthrough after prior TLS failure",
-        )
-        .await;
-    }
-
-    // Peek initial bytes with server-speaks-first timeout
-    let mut peek = [0u8; 64];
-    let n = tokio::time::timeout(PROTOCOL_PEEK_TIMEOUT, stream.peek(&mut peek))
-        .await
-        .unwrap_or(Ok(0))
-        .unwrap_or(0);
-    if n > 0 && looks_like_tls_client_hello(&peek[..n]) {
-        return mitm_tls_stream(stream, &host, None, port, peer, proc_info, ctx).await;
-    }
-    if n > 0 && looks_like_http_or_h2(&peek[..n]) {
-        return serve_plain_http_stream(stream, host, port, None, peer, proc_info, ctx).await;
-    }
-    splice_passthrough_labeled(
-        stream,
-        &host,
-        &host,
-        port,
-        peer,
-        &proc_info,
-        &ctx,
-        "TCP-PASSTHROUGH",
-        "non_http_passthrough",
-        "Non-HTTP SOCKS5 protocol passthrough",
-    )
-    .await
-}
-
-/// Burp-Suite-style transparent proxy handler using Linux `SO_ORIGINAL_DST` + protocol sniffing:
-/// - TLS ClientHello -> SNI peek -> MITM (HTTP/1.1, HTTP/2, gRPC, WSS) or passthrough (`ignore_hosts`/pinned/non-HTTP TLS)
-/// - Plain HTTP/1.x / WS / h2c on ANY port -> full L7 inspection
-/// - Server-speaks-first (SSH, SMTP, DB) or raw binary TCP -> lossless transparent passthrough
-async fn handle_transparent_conn(
-    stream: TcpStream,
-    peer: SocketAddr,
-    listen_port: u16,
-    ctx: Arc<ProxyContext>,
-) -> Result<()> {
-    let orig = get_original_dst(&stream)
-        .context("SO_ORIGINAL_DST unavailable (connection not redirected via nftables/iptables)")?;
-    // Guard against accidental self-redirect loops
-    if orig.ip().is_loopback() && orig.port() == listen_port {
-        anyhow::bail!("refusing self-redirect loop to {orig}");
-    }
-    let proc_info = if ctx.skip_proc_lookup {
-        ProcessInfo::default()
-    } else {
-        ctx.proc_map.resolve_peer(peer)
-    };
-    let orig_ip = orig.ip().to_string();
-    let orig_port = orig.port();
-
-    // Peek up to 4KB with short server-speaks-first timeout (300ms) so SSH/SMTP/MySQL/Postgres never stall,
-    // while accommodating hybrid post-quantum TLS 1.3 ClientHello extensions!
-    let mut peek_buf = vec![0u8; 4096];
-    let n = match tokio::time::timeout(PROTOCOL_PEEK_TIMEOUT, stream.peek(&mut peek_buf)).await {
-        Ok(Ok(n)) => n,
-        Ok(Err(e)) => return Err(e.into()),
-        Err(_) => {
-            // Client did not speak first -> server-speaks-first protocol (SSH, SMTP, DB, etc.)
-            return splice_passthrough_labeled(
-                stream,
-                &orig_ip,
-                &orig_ip,
-                orig_port,
-                peer,
-                &proc_info,
-                &ctx,
-                "TCP-PASSTHROUGH",
-                "server_speaks_first",
-                "Server-speaks-first protocol transparent passthrough",
-            )
-            .await;
-        }
-    };
-    if n == 0 {
-        return Ok(());
-    }
-    let peeked = &peek_buf[..n];
-
-    if ctx.capture_mode == TransparentCaptureMode::RawTcp {
-        if looks_like_tls_client_hello(peeked) {
-            let sni = parse_tls_sni(peeked).unwrap_or_else(|| orig_ip.clone());
-            return splice_passthrough_labeled(
-                stream,
-                &orig_ip,
-                &sni,
-                orig_port,
-                peer,
-                &proc_info,
-                &ctx,
-                "TLS-PASSTHROUGH",
-                "raw_tcp",
-                "Raw TCP mode TLS passthrough",
-            )
-            .await;
-        }
-        return splice_passthrough_labeled(
-            stream,
-            &orig_ip,
-            &orig_ip,
-            orig_port,
-            peer,
-            &proc_info,
-            &ctx,
-            "TCP-PASSTHROUGH",
-            "raw_tcp",
-            "Raw TCP mode passthrough",
-        )
-        .await;
-    }
-
-    if looks_like_tls_client_hello(peeked) {
-        let sni = parse_tls_sni(peeked).unwrap_or_else(|| orig_ip.clone());
-        if ctx.capture_mode == TransparentCaptureMode::HttpOnly {
-            return splice_passthrough_labeled(
-                stream,
-                &orig_ip,
-                &sni,
-                orig_port,
-                peer,
-                &proc_info,
-                &ctx,
-                "TLS-PASSTHROUGH",
-                "http_only",
-                "HTTP-only mode TLS passthrough",
-            )
-            .await;
-        }
-        let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if is_ignored_host(&cfg_snap, &sni) {
-            return splice_passthrough_labeled(
-                stream,
-                &orig_ip,
-                &sni,
-                orig_port,
-                peer,
-                &proc_info,
-                &ctx,
-                "TLS-PASSTHROUGH",
-                "ignore_hosts",
-                "TLS SNI passthrough (ignore_hosts fast-path)",
-            )
-            .await;
-        }
-        if ctx.is_session_passthrough(&sni) {
-            let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let ev = evaluate_policy(&pol, &sni, Some(&proc_info.name), Some(&sni), None);
-            if !ev.allowed {
-                record_simple_flow(
-                    &ctx,
-                    &proc_info,
-                    peer,
-                    "TLS",
-                    "CONNECT",
-                    "https",
-                    &sni,
-                    &sni,
-                    "/",
-                    &orig_ip,
-                    orig_port,
-                    403,
-                    &ev.verdict,
-                    &ev.rule_name,
-                    &ev.reason,
-                    false,
-                );
-                return Ok(());
-            }
-            return splice_passthrough_labeled(
-                stream,
-                &orig_ip,
-                &sni,
-                orig_port,
-                peer,
-                &proc_info,
-                &ctx,
-                "TLS-PASSTHROUGH",
-                "auto_passthrough",
-                "Auto-passthrough after prior TLS handshake failure (cert pinning / mTLS)",
-            )
-            .await;
-        }
-        return mitm_tls_stream(stream, &sni, Some(orig), orig_port, peer, proc_info, ctx).await;
-    }
-
-    if looks_like_http_or_h2(peeked) {
-        return serve_plain_http_stream(stream, orig_ip, orig_port, Some(orig), peer, proc_info, ctx)
-            .await;
-    }
-
-    // Anything else (raw TCP, binary protocol, custom RPC) -> transparently forward untouched!
-    splice_passthrough_labeled(
-        stream,
-        &orig_ip,
-        &orig_ip,
-        orig_port,
-        peer,
-        &proc_info,
-        &ctx,
-        "TCP-PASSTHROUGH",
-        "non_http_passthrough",
-        "Non-HTTP protocol transparent passthrough",
-    )
-    .await
-}
-
-#[cfg(target_os = "linux")]
-fn get_original_dst(stream: &TcpStream) -> Option<SocketAddr> {
-    const SO_ORIGINAL_DST: libc::c_int = 80;
-    let fd = stream.as_raw_fd();
-    let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-    let mut len: libc::socklen_t = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_IP,
-            SO_ORIGINAL_DST,
-            (&mut addr as *mut libc::sockaddr_in).cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return None;
-    }
-    let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
-    let port = u16::from_be(addr.sin_port);
-    Some(SocketAddr::V4(SocketAddrV4::new(ip, port)))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn get_original_dst(_stream: &TcpStream) -> Option<SocketAddr> {
-    None
-}
-
-/// Minimal pure-Rust TLS ClientHello SNI parser (bounds-checked, panic-free on arbitrary input).
-pub fn parse_tls_sni(buf: &[u8]) -> Option<String> {
-    if buf.len() < 43 || buf[0] != 0x16 || buf[5] != 0x01 {
-        return None;
-    }
-    let mut pos = 5 + 4 + 2 + 32; // record(5) + hs_hdr(4) + ver(2) + random(32)
-    if pos >= buf.len() {
-        return None;
-    }
-    let sid_len = buf[pos] as usize;
-    pos = pos.checked_add(1)?.checked_add(sid_len)?;
-    if pos + 2 > buf.len() {
-        return None;
-    }
-    let cs_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-    pos = pos.checked_add(2)?.checked_add(cs_len)?;
-    if pos >= buf.len() {
-        return None;
-    }
-    let comp_len = buf[pos] as usize;
-    pos = pos.checked_add(1)?.checked_add(comp_len)?;
-    if pos + 2 > buf.len() {
-        return None;
-    }
-    let ext_total = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-    pos = pos.checked_add(2)?;
-    let ext_end = pos.saturating_add(ext_total).min(buf.len());
-    while pos + 4 <= ext_end {
-        let etype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
-        let elen = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
-        pos += 4;
-        if pos.saturating_add(elen) > ext_end {
-            break;
-        }
-        if etype == 0x0000 && elen >= 5 {
-            let mut ep = pos + 2; // list len
-            let ext_item_end = pos + elen;
-            while ep + 3 <= ext_item_end {
-                let name_type = buf[ep];
-                let name_len = u16::from_be_bytes([buf[ep + 1], buf[ep + 2]]) as usize;
-                ep += 3;
-                if name_type == 0x00 && ep.saturating_add(name_len) <= ext_item_end {
-                    return std::str::from_utf8(&buf[ep..ep + name_len])
-                        .ok()
-                        .map(|s| s.to_string());
-                }
-                ep = ep.saturating_add(name_len);
-            }
-        }
-        pos += elen;
-    }
-    None
-}
-
-/// Minimal pure-Rust TLS ClientHello ALPN parser (extension 0x0010, bounds-checked, panic-free).
-pub fn parse_tls_alpn(buf: &[u8]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    if buf.len() < 43 || buf[0] != 0x16 || buf[5] != 0x01 {
-        return out;
-    }
-    let mut pos = 5 + 4 + 2 + 32;
-    if pos >= buf.len() {
-        return out;
-    }
-    let sid_len = buf[pos] as usize;
-    let Some(p1) = pos.checked_add(1).and_then(|p| p.checked_add(sid_len)) else {
-        return out;
-    };
-    pos = p1;
-    if pos + 2 > buf.len() {
-        return out;
-    }
-    let cs_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-    let Some(p2) = pos.checked_add(2).and_then(|p| p.checked_add(cs_len)) else {
-        return out;
-    };
-    pos = p2;
-    if pos >= buf.len() {
-        return out;
-    }
-    let comp_len = buf[pos] as usize;
-    let Some(p3) = pos.checked_add(1).and_then(|p| p.checked_add(comp_len)) else {
-        return out;
-    };
-    pos = p3;
-    if pos + 2 > buf.len() {
-        return out;
-    }
-    let ext_total = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-    pos += 2;
-    let ext_end = pos.saturating_add(ext_total).min(buf.len());
-    while pos + 4 <= ext_end {
-        let etype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
-        let elen = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
-        pos += 4;
-        if pos.saturating_add(elen) > ext_end {
-            break;
-        }
-        if etype == 0x0010 && elen >= 3 {
-            let list_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-            let mut ep = pos + 2;
-            let list_end = ep.saturating_add(list_len).min(pos + elen);
-            while ep < list_end && out.len() < 8 {
-                let plen = buf[ep] as usize;
-                ep += 1;
-                if plen == 0 || ep.saturating_add(plen) > list_end {
-                    break;
-                }
-                out.push(buf[ep..ep + plen].to_vec());
-                ep += plen;
-            }
-            return out;
-        }
-        pos += elen;
-    }
-    out
-}
+#[allow(unused_imports)]
+pub use listeners::{parse_tls_alpn, parse_tls_sni};
+use listeners::{handle_socks5_conn, handle_transparent_conn};
+pub use pool::{GovernedReplayInput, ReplayError, execute_governed_replay};
+use pool::send_upstream_request_with_addr;
 
 #[allow(clippy::too_many_arguments)]
 fn apply_header_rewrites(
@@ -4576,7 +3947,11 @@ fn apply_body_rewrites_predecoded(
                 ));
             }
     }
-    if hits.is_empty() || hits.iter().all(|h| h.action == "block" || h.action == "sinkhole") {
+    if hits.is_empty()
+        || hits
+            .iter()
+            .all(|h| matches!(h.action.as_str(), "block" | "sinkhole" | "respond"))
+    {
         (raw.to_vec(), cur, hits)
     } else {
         let re_encoded = recompress_body(&cur, enc_kind);
@@ -4724,7 +4099,10 @@ fn rule_local_response(rules: &[RewriteRule], rule_id: &str, host: &str, path: &
         let mut builder = Response::builder().status(local.status);
         for (k,v) in &headers { builder = builder.header(k,v); }
         let wire = if method == "HEAD" { Vec::new() } else { body.clone() };
-        return (builder.body(ProxyBody::from_bytes(wire)).expect("validated local response"), body, headers);
+        let resp = builder
+            .body(ProxyBody::from_bytes(wire))
+            .unwrap_or_else(|_| Response::new(ProxyBody::empty()));
+        return (resp, body, headers);
     }
     sinkhole_response(host, path, rule_name)
 }

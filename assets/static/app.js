@@ -341,7 +341,7 @@
     const inSidebar = Boolean(btn.closest('#sidebar'));
     let left;
     let top;
-    if (inSidebar && state.sidebarCollapsed && btn.id !== 'sidebar-collapse-btn') {
+    if (inSidebar && btn.id !== 'sidebar-collapse-btn') {
       left = rect.right + 10;
       top = rect.top + rect.height / 2 - ph / 2;
     } else {
@@ -361,6 +361,9 @@
       }
       tipState.pinnedBtn = btn;
       btn.classList.add('tip-pinned');
+      pop.classList.add('tip-pinned');
+    } else {
+      pop.classList.remove('tip-pinned');
     }
   }
 
@@ -370,6 +373,7 @@
       tipState.pinnedBtn.classList.remove('tip-pinned');
       tipState.pinnedBtn = null;
     }
+    $('tip-popover').classList.remove('tip-pinned');
     $('tip-popover').classList.add('hidden');
   }
 

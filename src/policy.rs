@@ -27,9 +27,16 @@ fn cached_path_regex(pattern: &str) -> Option<Regex> {
         return entry.clone();
     }
     if map.len() > 2048 {
-        map.clear();
+        let drop_keys: Vec<String> = map.iter().take(128).map(|e| e.key().clone()).collect();
+        for k in drop_keys {
+            map.remove(&k);
+        }
     }
-    let compiled = Regex::new(pattern).ok();
+    let compiled = regex::RegexBuilder::new(pattern)
+        .size_limit(2 * 1024 * 1024)
+        .dfa_size_limit(2 * 1024 * 1024)
+        .build()
+        .ok();
     map.insert(pattern.to_string(), compiled.clone());
     compiled
 }

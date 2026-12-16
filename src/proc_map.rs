@@ -3,31 +3,10 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{OnceLock, RwLock};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-static RECENT_PIDS: OnceLock<RwLock<VecDeque<u32>>> = OnceLock::new();
-
-fn remember_recent_pid(pid: u32) {
-    if pid == 0 {
-        return;
-    }
-    let lock = RECENT_PIDS.get_or_init(|| RwLock::new(VecDeque::with_capacity(24)));
-    if let Ok(mut q) = lock.write() {
-        q.retain(|&p| p != pid);
-        q.push_front(pid);
-        if q.len() > 24 {
-            q.pop_back();
-        }
-    }
-}
-
-fn snapshot_recent_pids() -> Vec<u32> {
-    let lock = RECENT_PIDS.get_or_init(|| RwLock::new(VecDeque::with_capacity(24)));
-    lock.read()
-        .map(|q| q.iter().copied().collect())
-        .unwrap_or_default()
-}
+// Recent active PIDs are tracked per ProcessMapper instance.
 
 #[derive(Debug, Clone)]
 pub struct ProcessInfo {
@@ -50,6 +29,7 @@ impl Default for ProcessInfo {
 
 pub struct ProcessMapper {
     cache: DashMap<u16, (Instant, ProcessInfo)>,
+    recent_pids: RwLock<VecDeque<u32>>,
     ttl: Duration,
 }
 
@@ -57,8 +37,29 @@ impl ProcessMapper {
     pub fn new(ttl_secs: u64) -> Self {
         Self {
             cache: DashMap::new(),
+            recent_pids: RwLock::new(VecDeque::with_capacity(24)),
             ttl: Duration::from_secs(ttl_secs.max(1)),
         }
+    }
+
+    fn remember_pid(&self, pid: u32) {
+        if pid == 0 {
+            return;
+        }
+        if let Ok(mut q) = self.recent_pids.write() {
+            q.retain(|&p| p != pid);
+            q.push_front(pid);
+            if q.len() > 24 {
+                q.pop_back();
+            }
+        }
+    }
+
+    fn snapshot_recent(&self) -> Vec<u32> {
+        self.recent_pids
+            .read()
+            .map(|q| q.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     pub fn resolve_peer(&self, peer: SocketAddr) -> ProcessInfo {
@@ -68,10 +69,14 @@ impl ProcessMapper {
         }
         let now = Instant::now();
         if let Some(entry) = self.cache.get(&port)
-            && now.duration_since(entry.0) < self.ttl {
-                return entry.1.clone();
-            }
-        let resolved = resolve_port_from_proc(port).unwrap_or_else(|| {
+            && now.duration_since(entry.0) < self.ttl
+        {
+            return entry.1.clone();
+        }
+        let recent = self.snapshot_recent();
+        let resolved = resolve_port_from_proc(port, &recent)
+            .inspect(|info| self.remember_pid(info.pid))
+            .unwrap_or_else(|| {
             // If client came from a non-loopback bridge IP (e.g. Docker/Podman container),
             // label it cleanly even when /proc belongs to another namespace.
             if !peer.ip().is_loopback() {
@@ -193,7 +198,6 @@ fn check_pid_inodes(pid: u32, inodes: &HashSet<String>, uids: &HashSet<u32>) -> 
     };
 
     if matched {
-        remember_recent_pid(pid);
         let comm = fs::read_to_string(proc_dir.join("comm"))
             .ok()
             .map(|s| s.trim().to_string())
@@ -210,15 +214,176 @@ fn check_pid_inodes(pid: u32, inodes: &HashSet<String>, uids: &HashSet<u32>) -> 
     None
 }
 
-fn resolve_port_from_proc(local_port: u16) -> Option<ProcessInfo> {
-    let mut inodes: HashSet<String> = HashSet::new();
-    let mut uids: HashSet<u32> = HashSet::new();
+#[cfg(target_os = "linux")]
+fn query_sock_diag_tcp_port(local_port: u16) -> (HashSet<String>, HashSet<u32>) {
+    const NETLINK_SOCK_DIAG: libc::c_int = 4;
+    const SOCK_DIAG_BY_FAMILY: u16 = 20;
+    const NLM_F_REQUEST: u16 = 0x01;
+    const NLM_F_DUMP: u16 = 0x300;
+    const NLMSG_DONE: u16 = 3;
+    const NLMSG_ERROR: u16 = 2;
 
-    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if let Ok(content) = fs::read_to_string(path) {
-            let (in_set, uid_set) = parse_proc_net_inodes(&content, local_port);
-            inodes.extend(in_set);
-            uids.extend(uid_set);
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct NlMsgHdr {
+        nlmsg_len: u32,
+        nlmsg_type: u16,
+        nlmsg_flags: u16,
+        nlmsg_seq: u32,
+        nlmsg_pid: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct InetDiagSockId {
+        idiag_sport: u16,
+        idiag_dport: u16,
+        idiag_src: [u32; 4],
+        idiag_dst: [u32; 4],
+        idiag_if: u32,
+        idiag_cookie: [u32; 2],
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct InetDiagReqV2 {
+        sdiag_family: u8,
+        sdiag_protocol: u8,
+        idiag_ext: u8,
+        pad: u8,
+        idiag_states: u32,
+        id: InetDiagSockId,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct InetDiagMsg {
+        idiag_family: u8,
+        idiag_state: u8,
+        idiag_timer: u8,
+        idiag_retrans: u8,
+        id: InetDiagSockId,
+        idiag_expires: u32,
+        idiag_rqueue: u32,
+        idiag_wqueue: u32,
+        idiag_uid: u32,
+        idiag_inode: u32,
+    }
+
+    #[repr(C)]
+    struct ReqPacket {
+        nlh: NlMsgHdr,
+        req: InetDiagReqV2,
+    }
+
+    let mut inodes = HashSet::new();
+    let mut uids = HashSet::new();
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            NETLINK_SOCK_DIAG,
+        )
+    };
+    if fd < 0 {
+        return (inodes, uids);
+    }
+
+    let sport_be = local_port.to_be();
+    for family in [libc::AF_INET as u8, libc::AF_INET6 as u8] {
+        let pkt = ReqPacket {
+            nlh: NlMsgHdr {
+                nlmsg_len: std::mem::size_of::<ReqPacket>() as u32,
+                nlmsg_type: SOCK_DIAG_BY_FAMILY,
+                nlmsg_flags: NLM_F_REQUEST | NLM_F_DUMP,
+                nlmsg_seq: 1,
+                nlmsg_pid: 0,
+            },
+            req: InetDiagReqV2 {
+                sdiag_family: family,
+                sdiag_protocol: libc::IPPROTO_TCP as u8,
+                idiag_ext: 0,
+                pad: 0,
+                idiag_states: 0x0FFF,
+                id: InetDiagSockId {
+                    idiag_sport: sport_be,
+                    idiag_dport: 0,
+                    idiag_src: [0; 4],
+                    idiag_dst: [0; 4],
+                    idiag_if: 0,
+                    idiag_cookie: [u32::MAX, u32::MAX],
+                },
+            },
+        };
+        let sent = unsafe {
+            libc::send(
+                fd,
+                (&pkt as *const ReqPacket).cast(),
+                std::mem::size_of::<ReqPacket>(),
+                0,
+            )
+        };
+        if sent < 0 {
+            continue;
+        }
+        let mut buf = [0u8; 8192];
+        'recv_loop: loop {
+            let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if n <= 0 {
+                break;
+            }
+            let n = n as usize;
+            let mut off = 0usize;
+            while off + std::mem::size_of::<NlMsgHdr>() <= n {
+                let hdr: NlMsgHdr =
+                    unsafe { std::ptr::read_unaligned(buf[off..].as_ptr().cast()) };
+                let msg_len = hdr.nlmsg_len as usize;
+                if msg_len < std::mem::size_of::<NlMsgHdr>() || off + msg_len > n {
+                    break 'recv_loop;
+                }
+                if hdr.nlmsg_type == NLMSG_DONE || hdr.nlmsg_type == NLMSG_ERROR {
+                    break 'recv_loop;
+                }
+                if hdr.nlmsg_type == SOCK_DIAG_BY_FAMILY
+                    && msg_len >= std::mem::size_of::<NlMsgHdr>() + std::mem::size_of::<InetDiagMsg>()
+                {
+                    let msg: InetDiagMsg = unsafe {
+                        std::ptr::read_unaligned(
+                            buf[off + std::mem::size_of::<NlMsgHdr>()..].as_ptr().cast(),
+                        )
+                    };
+                    if msg.id.idiag_sport == sport_be && msg.idiag_inode != 0 {
+                        inodes.insert(format!("socket:[{}]", msg.idiag_inode));
+                        uids.insert(msg.idiag_uid);
+                    }
+                }
+                off += (msg_len + 3) & !3;
+            }
+        }
+        if !inodes.is_empty() {
+            break;
+        }
+    }
+    unsafe {
+        libc::close(fd);
+    }
+    (inodes, uids)
+}
+
+fn resolve_port_from_proc(local_port: u16, recent: &[u32]) -> Option<ProcessInfo> {
+    #[cfg(target_os = "linux")]
+    let (mut inodes, mut uids) = query_sock_diag_tcp_port(local_port);
+    #[cfg(not(target_os = "linux"))]
+    let (mut inodes, mut uids): (HashSet<String>, HashSet<u32>) =
+        (HashSet::new(), HashSet::new());
+
+    if inodes.is_empty() {
+        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            if let Ok(content) = fs::read_to_string(path) {
+                let (in_set, uid_set) = parse_proc_net_inodes(&content, local_port);
+                inodes.extend(in_set);
+                uids.extend(uid_set);
+            }
         }
     }
 
@@ -227,8 +392,7 @@ fn resolve_port_from_proc(local_port: u16) -> Option<ProcessInfo> {
     }
 
     // Fast path: check recently active PIDs first (avoids scanning 400+ /proc/<pid> dirs on every socket)
-    let recent = snapshot_recent_pids();
-    for &pid in &recent {
+    for &pid in recent {
         if let Some(info) = check_pid_inodes(pid, &inodes, &uids) {
             return Some(info);
         }

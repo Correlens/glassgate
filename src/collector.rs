@@ -460,15 +460,31 @@ struct ActivePcapRecorder {
     bytes_written: u64,
 }
 
+enum PersistJob {
+    RecordFlow {
+        flow: Box<FlowRecord>,
+        archive: bool,
+        max_archived: usize,
+        violation: bool,
+        rewrite_hits: bool,
+    },
+    ArchiveOnly {
+        flow: Box<FlowRecord>,
+        max_archived: usize,
+    },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
 pub struct FlowCollector {
     inner: RwLock<Inner>,
     paths: AppPaths,
     tx: broadcast::Sender<Value>,
-    pcap: Mutex<Option<ActivePcapRecorder>>,
-    archived_files: Mutex<VecDeque<PathBuf>>,
+    pcap: Arc<Mutex<Option<ActivePcapRecorder>>>,
+    archived_files: Arc<Mutex<VecDeque<PathBuf>>>,
     fingerprint_rules: RwLock<Vec<FingerprintRule>>,
     bg_eval_tx: RwLock<Option<mpsc::Sender<FlowRecord>>>,
     flows_jsonl: RwLock<Option<Arc<FlowsJsonlWriter>>>,
+    persist_tx: Option<std::sync::mpsc::SyncSender<PersistJob>>,
 }
 
 const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -645,12 +661,45 @@ pub fn mask_flow(mut flow: FlowRecord) -> FlowRecord {
             }
         })
         .collect();
+    flow.path = mask_secret_text(&flow.path);
+    flow.reason = mask_secret_text(&flow.reason);
     flow.req_body_preview = mask_secret_text(&flow.req_body_preview);
     flow.resp_body_preview = mask_secret_text(&flow.resp_body_preview);
     flow.req_body_b64 = None;
     flow.resp_body_b64 = None;
+    flow.rewrites = flow.rewrites.into_iter().map(mask_rewrite_hit).collect();
+    for fp in &mut flow.matched_fingerprints {
+        fp.excerpt = mask_secret_text(&fp.excerpt);
+    }
     flow.dissection = flow.dissection.as_ref().map(mask_json_value);
     flow
+}
+
+pub fn mask_rewrite_hit(mut hit: RewriteHit) -> RewriteHit {
+    hit.path = mask_secret_text(&hit.path);
+    hit.before_snippet = mask_secret_text(&hit.before_snippet);
+    hit.after_snippet = mask_secret_text(&hit.after_snippet);
+    hit.matched_samples = hit
+        .matched_samples
+        .into_iter()
+        .map(|s| mask_secret_text(&s))
+        .collect();
+    hit.replaced_samples = hit
+        .replaced_samples
+        .into_iter()
+        .map(|s| mask_secret_text(&s))
+        .collect();
+    hit
+}
+
+pub fn mask_ai_decision_item(mut item: AiDecisionItem) -> AiDecisionItem {
+    item.path = mask_secret_text(&item.path);
+    item.summary = mask_secret_text(&item.summary);
+    item.enforced_action_detail = item
+        .enforced_action_detail
+        .map(|d| mask_secret_text(&d));
+    item.error = item.error.map(|e| mask_secret_text(&e));
+    item
 }
 
 impl FlowCollector {
@@ -680,6 +729,13 @@ impl FlowCollector {
             }
         }
         let archived_queue = init_archived_files_queue(&paths.archive_flows_dir);
+        let pcap = Arc::new(Mutex::new(None));
+        let archived_files = Arc::new(Mutex::new(archived_queue));
+        let persist_tx = Some(spawn_persist_worker(
+            paths.clone(),
+            pcap.clone(),
+            archived_files.clone(),
+        ));
         Arc::new(Self {
             inner: RwLock::new(Inner {
                 flows: VecDeque::with_capacity(ring_capacity.max(32)),
@@ -697,11 +753,12 @@ impl FlowCollector {
             }),
             paths,
             tx,
-            pcap: Mutex::new(None),
-            archived_files: Mutex::new(archived_queue),
+            pcap,
+            archived_files,
             fingerprint_rules: RwLock::new(Vec::new()),
             bg_eval_tx: RwLock::new(None),
             flows_jsonl: RwLock::new(None),
+            persist_tx,
         })
     }
 
@@ -732,11 +789,12 @@ impl FlowCollector {
             }),
             paths,
             tx,
-            pcap: Mutex::new(None),
-            archived_files: Mutex::new(VecDeque::new()),
+            pcap: Arc::new(Mutex::new(None)),
+            archived_files: Arc::new(Mutex::new(VecDeque::new())),
             fingerprint_rules: RwLock::new(Vec::new()),
             bg_eval_tx: RwLock::new(None),
             flows_jsonl: RwLock::new(Some(flows_jsonl)),
+            persist_tx: None,
         })
     }
 
@@ -869,6 +927,7 @@ impl FlowCollector {
     }
 
     pub fn stop_pcap_recording(&self) -> PcapRecordingStatus {
+        self.flush_persistence();
         let mut guard = self.pcap.lock().unwrap_or_else(|e| e.into_inner());
         match guard.take() {
             Some(mut rec) => {
@@ -896,149 +955,7 @@ impl FlowCollector {
     }
 
     fn write_flow_to_pcap(&self, flow: &FlowRecord) {
-        let mut guard = self.pcap.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rec) = guard.as_mut() else { return };
-
-        let dst_ip = flow
-            .dst_ip
-            .parse::<Ipv4Addr>()
-            .unwrap_or(Ipv4Addr::new(198, 18, 0, 1));
-        let src_ip = Ipv4Addr::new(127, 0, 0, 1);
-        let src_port = if flow.src_port == 0 {
-            49152
-        } else {
-            flow.src_port
-        };
-        let dst_port = if flow.dst_port == 0 {
-            80
-        } else {
-            flow.dst_port
-        };
-
-        // Reconstruct HTTP/1.1 request wire payload for Wireshark/sharkd L7 dissection
-        let mut req_payload = format!(
-            "{} {} HTTP/1.1\r\n",
-            flow.method,
-            if flow.path.is_empty() {
-                "/"
-            } else {
-                &flow.path
-            }
-        );
-        let mut has_host = false;
-        for (k, v) in &flow.req_headers {
-            if k.eq_ignore_ascii_case("host") {
-                has_host = true;
-            }
-            req_payload.push_str(&format!("{k}: {v}\r\n"));
-        }
-        if !has_host && !flow.host.is_empty() {
-            req_payload.push_str(&format!("Host: {}\r\n", flow.host));
-        }
-        req_payload.push_str(&format!(
-            "X-Glassgate-Process: {} (pid {})\r\n",
-            flow.process, flow.pid
-        ));
-        req_payload.push_str(&format!(
-            "X-Glassgate-Verdict: {} ({})\r\n",
-            flow.verdict, flow.rule_name
-        ));
-        req_payload.push_str("\r\n");
-        req_payload.push_str(&flow.req_body_preview);
-
-        let mut resp_payload = format!(
-            "HTTP/1.1 {} {}\r\n",
-            if flow.status_code == 0 {
-                200
-            } else {
-                flow.status_code
-            },
-            if flow.verdict == "BLOCKED" {
-                "Forbidden"
-            } else {
-                "OK"
-            }
-        );
-        for (k, v) in &flow.resp_headers {
-            resp_payload.push_str(&format!("{k}: {v}\r\n"));
-        }
-        resp_payload.push_str("\r\n");
-        resp_payload.push_str(&flow.resp_body_preview);
-
-        let ts_sec = flow.ts_epoch.trunc().max(0.0) as u32;
-        let ts_usec = ((flow.ts_epoch.fract().max(0.0)) * 1_000_000.0) as u32;
-        let req_bytes = req_payload.as_bytes();
-        let resp_bytes = resp_payload.as_bytes();
-
-        // Write TCP handshake + PSH/ACK request + PSH/ACK response chunks (max 1400 B per segment)
-        let mut c_seq: u32 = 1000;
-        let mut s_seq: u32 = 5000;
-        type TcpSegment<'a> = (Ipv4Addr, u16, Ipv4Addr, u16, u32, u32, u8, &'a [u8]);
-        let frames: Vec<TcpSegment<'_>> = {
-            let mut f = vec![
-                (src_ip, src_port, dst_ip, dst_port, c_seq, 0, 0x02, &[][..]), // SYN
-                (
-                    dst_ip,
-                    dst_port,
-                    src_ip,
-                    src_port,
-                    s_seq,
-                    c_seq + 1,
-                    0x12,
-                    &[][..],
-                ), // SYN-ACK
-                (
-                    src_ip,
-                    src_port,
-                    dst_ip,
-                    dst_port,
-                    c_seq + 1,
-                    s_seq + 1,
-                    0x10,
-                    &[][..],
-                ), // ACK
-            ];
-            c_seq += 1;
-            s_seq += 1;
-            for chunk in req_bytes.chunks(1400) {
-                f.push((
-                    src_ip, src_port, dst_ip, dst_port, c_seq, s_seq, 0x18, chunk,
-                ));
-                c_seq = c_seq.wrapping_add(chunk.len() as u32);
-            }
-            for chunk in resp_bytes.chunks(1400) {
-                f.push((
-                    dst_ip, dst_port, src_ip, src_port, s_seq, c_seq, 0x18, chunk,
-                ));
-                s_seq = s_seq.wrapping_add(chunk.len() as u32);
-            }
-            f.push((
-                src_ip,
-                src_port,
-                dst_ip,
-                dst_port,
-                c_seq,
-                s_seq,
-                0x11,
-                &[][..],
-            )); // FIN-ACK
-            f
-        };
-
-        for (sip, sp, dip, dp, seq, ack, flags, payload) in frames {
-            let pkt = build_eth_ipv4_tcp_frame(sip, sp, dip, dp, seq, ack, flags, payload);
-            let len = pkt.len() as u32;
-            let mut rec_hdr = [0u8; 16];
-            rec_hdr[0..4].copy_from_slice(&ts_sec.to_le_bytes());
-            rec_hdr[4..8].copy_from_slice(&ts_usec.to_le_bytes());
-            rec_hdr[8..12].copy_from_slice(&len.to_le_bytes());
-            rec_hdr[12..16].copy_from_slice(&len.to_le_bytes());
-            if rec.writer.write_all(&rec_hdr).is_ok() && rec.writer.write_all(&pkt).is_ok() {
-                rec.packet_count += 1;
-                rec.bytes_written += 16 + pkt.len() as u64;
-            }
-        }
-        let _ = rec.writer.flush();
+        persist_flow_to_pcap(&self.pcap, flow);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -1130,33 +1047,51 @@ impl FlowCollector {
             )
         };
 
-        // Selective disk persistence based on LoggingMode
-        match mode {
-            LoggingMode::Memory => {}
-            LoggingMode::Flagged => {
-                if is_flagged {
+        // Selective disk persistence + PCAP session recording offloaded to background worker
+        let (do_archive, do_violation, do_rewrites) = match mode {
+            LoggingMode::Memory => (false, false, false),
+            LoggingMode::Flagged => (is_flagged, is_blocked, is_rewritten),
+            LoggingMode::Full => (true, is_blocked, is_rewritten),
+        };
+        let pcap_active = self
+            .pcap
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if do_archive || do_violation || do_rewrites || pcap_active {
+            if let Some(ref ptx) = self.persist_tx {
+                let job = PersistJob::RecordFlow {
+                    flow: Box::new(flow.clone()),
+                    archive: do_archive,
+                    max_archived,
+                    violation: do_violation,
+                    rewrite_hits: do_rewrites,
+                };
+                if ptx.try_send(job).is_err() {
+                    if do_archive {
+                        let _ = self.archive_flow(&flow, max_archived);
+                    }
+                    if do_violation {
+                        self.append_violation_log(&flow);
+                    }
+                    if do_rewrites {
+                        self.append_rewrite_hits(&flow.rewrites);
+                    }
+                    self.write_flow_to_pcap(&flow);
+                }
+            } else {
+                if do_archive {
                     let _ = self.archive_flow(&flow, max_archived);
                 }
-                if is_blocked {
+                if do_violation {
                     self.append_violation_log(&flow);
                 }
-                if is_rewritten {
+                if do_rewrites {
                     self.append_rewrite_hits(&flow.rewrites);
                 }
-            }
-            LoggingMode::Full => {
-                let _ = self.archive_flow(&flow, max_archived);
-                if is_blocked {
-                    self.append_violation_log(&flow);
-                }
-                if is_rewritten {
-                    self.append_rewrite_hits(&flow.rewrites);
-                }
+                self.write_flow_to_pcap(&flow);
             }
         }
-
-        // Stream to active PCAP session recorder if enabled
-        self.write_flow_to_pcap(&flow);
 
         // Append to headless router NDJSON ledger if attached
         if let Ok(fj) = self.flows_jsonl.read()
@@ -1215,68 +1150,45 @@ impl FlowCollector {
             }
         }
         if let Some(ref f) = found
-            && pinned {
+            && pinned
+        {
+            if let Some(ref ptx) = self.persist_tx {
+                if ptx
+                    .try_send(PersistJob::ArchiveOnly {
+                        flow: Box::new(f.clone()),
+                        max_archived: max_arch,
+                    })
+                    .is_err()
+                {
+                    let _ = self.archive_flow(f, max_arch);
+                }
+            } else {
                 let _ = self.archive_flow(f, max_arch);
             }
+        }
         found
     }
 
-    fn archive_flow(&self, flow: &FlowRecord, max_archived: usize) -> anyhow::Result<()> {
-        fs::create_dir_all(&self.paths.archive_flows_dir)?;
-        let safe_id: String = flow
-            .id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        let dst = self.paths.archive_flows_dir.join(format!("{safe_id}.json"));
-        let serialized = serde_json::to_string(flow)?;
-        atomic_write_text(&dst, &serialized, 0o600)?;
-
-        // O(1) in-memory ring pruning for archived files
-        let mut q = self
-            .archived_files
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if !q.iter().any(|p| p == &dst) {
-            q.push_back(dst);
-        }
-        while q.len() > max_archived {
-            if let Some(old) = q.pop_front() {
-                let _ = fs::remove_file(old);
+    /// Blocks briefly until queued background disk persistence jobs (archive JSON, violation/rewrite logs, PCAP) complete.
+    pub fn flush_persistence(&self) {
+        if let Some(ref ptx) = self.persist_tx {
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            if ptx.send(PersistJob::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv_timeout(std::time::Duration::from_secs(5));
             }
         }
-        Ok(())
+    }
+
+    fn archive_flow(&self, flow: &FlowRecord, max_archived: usize) -> anyhow::Result<()> {
+        persist_archive_flow(&self.paths, &self.archived_files, flow, max_archived)
     }
 
     fn append_violation_log(&self, flow: &FlowRecord) {
-        let _ = fs::create_dir_all(&self.paths.logs_dir);
-        rotate_log_if_needed(&self.paths.violations_log, MAX_LOG_FILE_BYTES);
-        if let Ok(mut f) = open_private_append(&self.paths.violations_log) {
-            let _ = writeln!(
-                f,
-                "{} [{}] {}:{} -> {}{} ({}: {})",
-                flow.timestamp,
-                flow.verdict,
-                flow.process,
-                flow.pid,
-                flow.host,
-                flow.path,
-                flow.rule_name,
-                flow.reason
-            );
-        }
+        persist_violation_log(&self.paths, flow);
     }
 
     fn append_rewrite_hits(&self, hits: &[RewriteHit]) {
-        let _ = fs::create_dir_all(&self.paths.logs_dir);
-        rotate_log_if_needed(&self.paths.rewrite_hits_log, MAX_LOG_FILE_BYTES);
-        if let Ok(mut f) = open_private_append(&self.paths.rewrite_hits_log) {
-            for hit in hits {
-                if let Ok(line) = serde_json::to_string(hit) {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
-        }
+        persist_rewrite_hits(&self.paths, hits);
     }
 
     pub fn get_flow(&self, id: &str, mask: bool) -> Option<FlowRecord> {
@@ -1297,6 +1209,9 @@ impl FlowCollector {
             return None;
         }
         let path = self.paths.archive_flows_dir.join(format!("{safe_id}.json"));
+        if !path.exists() {
+            self.flush_persistence();
+        }
         let raw = fs::read_to_string(path).ok()?;
         serde_json::from_str::<FlowRecord>(&raw).ok()
     }
@@ -1311,7 +1226,14 @@ impl FlowCollector {
             q.q.as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .and_then(|s| Regex::new(&format!("(?i){s}")).ok());
+                .and_then(|s| {
+                    regex::RegexBuilder::new(s)
+                        .case_insensitive(true)
+                        .size_limit(2 * 1024 * 1024)
+                        .dfa_size_limit(2 * 1024 * 1024)
+                        .build()
+                        .ok()
+                });
         let limit = if q.limit == 0 { 250 } else { q.limit.min(2000) };
 
         let matches_query = |f: &FlowRecord| -> bool {
@@ -1430,45 +1352,40 @@ impl FlowCollector {
             || q.rewritten_only
             || q.min_up > 0;
 
-        if has_filter && out.len() < limit
-            && let Ok(entries) = fs::read_dir(&self.paths.archive_flows_dir) {
-                let mut files: Vec<_> = entries
-                    .flatten()
-                    .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
-                    .filter_map(|e| {
-                        let mtime = e.metadata().ok()?.modified().ok()?;
-                        Some((mtime, e.path()))
-                    })
-                    .collect();
-                files.sort_by_key(|b| std::cmp::Reverse(b.0));
-                for (_, path) in files {
-                    if out.len() >= limit {
-                        break;
-                    }
-                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                        continue;
-                    };
-                    if seen_ids.contains(stem) {
-                        continue;
-                    }
-                    let Ok(raw) = fs::read_to_string(&path) else {
-                        continue;
-                    };
-                    let Ok(f) = serde_json::from_str::<FlowRecord>(&raw) else {
-                        continue;
-                    };
-                    if seen_ids.contains(&f.id) || !matches_query(&f) {
-                        continue;
-                    }
-                    seen_ids.insert(f.id.clone());
-                    let item = if q.mask_secrets {
-                        flow_to_summary_json(&mask_flow(f))
-                    } else {
-                        flow_to_summary_json(&f)
-                    };
-                    out.push(item);
+        if has_filter && out.len() < limit {
+            let queued_paths: Vec<PathBuf> = self
+                .archived_files
+                .lock()
+                .map(|q| q.iter().rev().cloned().collect())
+                .unwrap_or_default();
+            for path in queued_paths {
+                if out.len() >= limit {
+                    break;
                 }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if seen_ids.contains(stem) {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(f) = serde_json::from_str::<FlowRecord>(&raw) else {
+                    continue;
+                };
+                if seen_ids.contains(&f.id) || !matches_query(&f) {
+                    continue;
+                }
+                seen_ids.insert(f.id.clone());
+                let item = if q.mask_secrets {
+                    flow_to_summary_json(&mask_flow(f))
+                } else {
+                    flow_to_summary_json(&f)
+                };
+                out.push(item);
             }
+        }
         out
     }
 
@@ -1644,12 +1561,218 @@ impl FlowCollector {
     }
 
     pub fn read_violation_log(&self, max_lines: usize) -> Vec<String> {
+        self.flush_persistence();
         let Ok(raw) = fs::read_to_string(&self.paths.violations_log) else {
             return Vec::new();
         };
         let lines: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
         let skip = lines.len().saturating_sub(max_lines);
         lines.into_iter().skip(skip).rev().collect()
+    }
+}
+
+fn spawn_persist_worker(
+    paths: AppPaths,
+    pcap: Arc<Mutex<Option<ActivePcapRecorder>>>,
+    archived_files: Arc<Mutex<VecDeque<PathBuf>>>,
+) -> std::sync::mpsc::SyncSender<PersistJob> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<PersistJob>(1024);
+    let _ = std::thread::Builder::new()
+        .name("ggate-persist".into())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                match job {
+                    PersistJob::RecordFlow {
+                        flow,
+                        archive,
+                        max_archived,
+                        violation,
+                        rewrite_hits,
+                    } => {
+                        if archive {
+                            let _ = persist_archive_flow(&paths, &archived_files, &flow, max_archived);
+                        }
+                        if violation {
+                            persist_violation_log(&paths, &flow);
+                        }
+                        if rewrite_hits {
+                            persist_rewrite_hits(&paths, &flow.rewrites);
+                        }
+                        persist_flow_to_pcap(&pcap, &flow);
+                    }
+                    PersistJob::ArchiveOnly { flow, max_archived } => {
+                        let _ = persist_archive_flow(&paths, &archived_files, &flow, max_archived);
+                    }
+                    PersistJob::Flush(ack) => {
+                        if let Ok(mut guard) = pcap.lock()
+                            && let Some(rec) = guard.as_mut()
+                        {
+                            let _ = rec.writer.flush();
+                        }
+                        let _ = ack.send(());
+                    }
+                }
+            }
+        });
+    tx
+}
+
+fn persist_archive_flow(
+    paths: &AppPaths,
+    archived_files: &Mutex<VecDeque<PathBuf>>,
+    flow: &FlowRecord,
+    max_archived: usize,
+) -> anyhow::Result<()> {
+    fs::create_dir_all(&paths.archive_flows_dir)?;
+    let safe_id: String = flow
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let dst = paths.archive_flows_dir.join(format!("{safe_id}.json"));
+    let serialized = serde_json::to_string(flow)?;
+    atomic_write_text(&dst, &serialized, 0o600)?;
+
+    let mut q = archived_files.lock().unwrap_or_else(|e| e.into_inner());
+    if !q.iter().any(|p| p == &dst) {
+        q.push_back(dst);
+    }
+    while q.len() > max_archived {
+        if let Some(old) = q.pop_front() {
+            let _ = fs::remove_file(old);
+        }
+    }
+    Ok(())
+}
+
+fn persist_violation_log(paths: &AppPaths, flow: &FlowRecord) {
+    let _ = fs::create_dir_all(&paths.logs_dir);
+    rotate_log_if_needed(&paths.violations_log, MAX_LOG_FILE_BYTES);
+    if let Ok(mut f) = open_private_append(&paths.violations_log) {
+        let _ = writeln!(
+            f,
+            "{} [{}] {}:{} -> {}{} ({}: {})",
+            flow.timestamp,
+            flow.verdict,
+            flow.process,
+            flow.pid,
+            flow.host,
+            flow.path,
+            flow.rule_name,
+            flow.reason
+        );
+    }
+}
+
+fn persist_rewrite_hits(paths: &AppPaths, hits: &[RewriteHit]) {
+    let _ = fs::create_dir_all(&paths.logs_dir);
+    rotate_log_if_needed(&paths.rewrite_hits_log, MAX_LOG_FILE_BYTES);
+    if let Ok(mut f) = open_private_append(&paths.rewrite_hits_log) {
+        for hit in hits {
+            if let Ok(line) = serde_json::to_string(hit) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+}
+
+fn persist_flow_to_pcap(pcap: &Mutex<Option<ActivePcapRecorder>>, flow: &FlowRecord) {
+    let mut guard = pcap.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(rec) = guard.as_mut() else { return };
+
+    let dst_ip = flow
+        .dst_ip
+        .parse::<Ipv4Addr>()
+        .unwrap_or(Ipv4Addr::new(198, 18, 0, 1));
+    let src_ip = Ipv4Addr::new(127, 0, 0, 1);
+    let src_port = if flow.src_port == 0 {
+        49152
+    } else {
+        flow.src_port
+    };
+    let dst_port = if flow.dst_port == 0 {
+        80
+    } else {
+        flow.dst_port
+    };
+
+    let mut req_payload = format!(
+        "{} {} HTTP/1.1\r\n",
+        flow.method,
+        if flow.path.is_empty() { "/" } else { &flow.path }
+    );
+    let mut has_host = false;
+    for (k, v) in &flow.req_headers {
+        if k.eq_ignore_ascii_case("host") {
+            has_host = true;
+        }
+        req_payload.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !has_host && !flow.host.is_empty() {
+        req_payload.push_str(&format!("Host: {}\r\n", flow.host));
+    }
+    req_payload.push_str(&format!(
+        "X-Glassgate-Process: {} (pid {})\r\n",
+        flow.process, flow.pid
+    ));
+    req_payload.push_str(&format!(
+        "X-Glassgate-Verdict: {} ({})\r\n",
+        flow.verdict, flow.rule_name
+    ));
+    req_payload.push_str("\r\n");
+    req_payload.push_str(&flow.req_body_preview);
+
+    let mut resp_payload = format!(
+        "HTTP/1.1 {} {}\r\n",
+        if flow.status_code == 0 { 200 } else { flow.status_code },
+        if flow.verdict == "BLOCKED" { "Forbidden" } else { "OK" }
+    );
+    for (k, v) in &flow.resp_headers {
+        resp_payload.push_str(&format!("{k}: {v}\r\n"));
+    }
+    resp_payload.push_str("\r\n");
+    resp_payload.push_str(&flow.resp_body_preview);
+
+    let ts_sec = flow.ts_epoch.trunc().max(0.0) as u32;
+    let ts_usec = ((flow.ts_epoch.fract().max(0.0)) * 1_000_000.0) as u32;
+    let req_bytes = req_payload.as_bytes();
+    let resp_bytes = resp_payload.as_bytes();
+
+    let mut c_seq: u32 = 1000;
+    let mut s_seq: u32 = 5000;
+    type TcpSegment<'a> = (Ipv4Addr, u16, Ipv4Addr, u16, u32, u32, u8, &'a [u8]);
+    let frames: Vec<TcpSegment<'_>> = {
+        let mut f = vec![
+            (src_ip, src_port, dst_ip, dst_port, c_seq, 0, 0x02, &[][..]),
+            (dst_ip, dst_port, src_ip, src_port, s_seq, c_seq + 1, 0x12, &[][..]),
+            (src_ip, src_port, dst_ip, dst_port, c_seq + 1, s_seq + 1, 0x10, &[][..]),
+        ];
+        c_seq += 1;
+        s_seq += 1;
+        for chunk in req_bytes.chunks(1400) {
+            f.push((src_ip, src_port, dst_ip, dst_port, c_seq, s_seq, 0x18, chunk));
+            c_seq = c_seq.wrapping_add(chunk.len() as u32);
+        }
+        for chunk in resp_bytes.chunks(1400) {
+            f.push((dst_ip, dst_port, src_ip, src_port, s_seq, c_seq, 0x18, chunk));
+            s_seq = s_seq.wrapping_add(chunk.len() as u32);
+        }
+        f.push((src_ip, src_port, dst_ip, dst_port, c_seq, s_seq, 0x11, &[][..]));
+        f
+    };
+
+    for (sip, sp, dip, dp, seq, ack, flags, payload) in frames {
+        let pkt = build_eth_ipv4_tcp_frame(sip, sp, dip, dp, seq, ack, flags, payload);
+        let len = pkt.len() as u32;
+        let mut rec_hdr = [0u8; 16];
+        rec_hdr[0..4].copy_from_slice(&ts_sec.to_le_bytes());
+        rec_hdr[4..8].copy_from_slice(&ts_usec.to_le_bytes());
+        rec_hdr[8..12].copy_from_slice(&len.to_le_bytes());
+        rec_hdr[12..16].copy_from_slice(&len.to_le_bytes());
+        if rec.writer.write_all(&rec_hdr).is_ok() && rec.writer.write_all(&pkt).is_ok() {
+            rec.packet_count += 1;
+            rec.bytes_written += 16 + pkt.len() as u64;
+        }
     }
 }
 

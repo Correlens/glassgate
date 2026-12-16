@@ -231,7 +231,11 @@ impl CaAuthority {
 
         let arc = Arc::new(server_cfg);
         if self.cache.len() > 2048 {
-            self.cache.clear();
+            let drop_keys: Vec<String> =
+                self.cache.iter().take(128).map(|e| e.key().clone()).collect();
+            for k in drop_keys {
+                self.cache.remove(&k);
+            }
         }
         self.cache.insert(cache_key, arc.clone());
         Ok(arc)

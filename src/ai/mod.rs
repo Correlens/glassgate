@@ -790,6 +790,17 @@ fn ai_tls_connector() -> &'static TlsConnector {
     })
 }
 
+static AI_SOCKET_MARK: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x1337);
+
+pub fn set_ai_socket_mark(mark: u32) {
+    AI_SOCKET_MARK.store(mark, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn current_ai_socket_mark() -> u32 {
+    AI_SOCKET_MARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
     let addrs = tokio::net::lookup_host((host, port))
         .await
@@ -809,17 +820,20 @@ async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
         };
         #[cfg(target_os = "linux")]
         {
-            use std::os::fd::AsRawFd;
-            let fd = socket.as_raw_fd();
-            let mark: libc::c_int = 0x1337;
-            unsafe {
-                let _ = libc::setsockopt(
-                    fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_MARK,
-                    &mark as *const _ as *const libc::c_void,
-                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                );
+            let cur_mark = current_ai_socket_mark();
+            if cur_mark > 0 {
+                use std::os::fd::AsRawFd;
+                let fd = socket.as_raw_fd();
+                let mark = cur_mark as libc::c_int;
+                unsafe {
+                    let _ = libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_MARK,
+                        &mark as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
             }
         }
         match socket.connect(addr).await {

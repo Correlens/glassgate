@@ -598,6 +598,7 @@ async fn test_live_http_proxy_rewrite_and_web_api() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let supervisor = ProxySupervisor::new(ctx.clone());
     supervisor.start().await.unwrap();
@@ -621,7 +622,8 @@ async fn test_live_http_proxy_rewrite_and_web_api() {
         "rewrite did not apply: {resp_txt}"
     );
 
-    // Verify flow was recorded & archived (flagged mode archives rewritten flows)
+    // Verify flow was recorded & archived (flagged mode archives rewritten flows via background worker)
+    collector.flush_persistence();
     let flows = collector.query_flows(&FlowQuery::default());
     assert_eq!(flows.len(), 1);
     assert_eq!(flows[0]["rewrite_count"], 1);
@@ -900,6 +902,7 @@ async fn test_live_https_mitm_find_and_block_and_alt_svc_strip() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let supervisor = ProxySupervisor::new(ctx.clone());
     supervisor.start().await.unwrap();
@@ -1062,6 +1065,7 @@ async fn test_auto_port_fallback_and_manifest_sync() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx);
     let st = sup.start().await.unwrap();
@@ -1463,6 +1467,7 @@ async fn test_websocket_101_mitm_and_passthrough_resilience() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx);
     sup.start().await.unwrap();
@@ -1612,6 +1617,7 @@ async fn test_http2_h2c_with_grpc_trailers_end_to_end() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx);
     sup.start().await.unwrap();
@@ -1755,6 +1761,7 @@ async fn test_http2_large_response_headers_exceeding_16kib() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx);
     sup.start().await.unwrap();
@@ -2378,6 +2385,7 @@ async fn test_ai_web_api_secret_preservation_and_doctor_probe() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx.clone());
     let token = "test-bearer-token-ai".to_string();
@@ -2553,6 +2561,7 @@ async fn test_multibyte_utf8_boundary_dlp_and_protobuf_overflow_resilience() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let probe_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let p_port = probe_l.local_addr().unwrap().port();
@@ -2865,6 +2874,7 @@ async fn test_match_and_replace_url_headers_req_body_and_gzip_resp_body_e2e() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx);
     sup.start().await.unwrap();
@@ -3099,6 +3109,7 @@ async fn test_ai_decision_queue_and_rewrite_suggester_redact_all_secrets() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx.clone());
     let token = "test-ai-queue-token".to_string();
@@ -3463,6 +3474,7 @@ async fn test_phase1_ai_workbench_endpoints_end_to_end() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx.clone());
     let token = "test-workbench-token".to_string();
@@ -4811,6 +4823,7 @@ async fn test_agent_tool_protocol_chat_loop_openai_and_anthropic() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: false,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let sup = ProxySupervisor::new(ctx.clone());
     let token = "test-agent-token".to_string();
@@ -5599,6 +5612,7 @@ async fn test_router_ignore_hosts_tls_fail_threshold_and_upstream_insecure() {
         capture_mode: TransparentCaptureMode::Auto,
         skip_proc_lookup: true,
         strict_ports: true,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
 
     // Simulate 3 consecutive TLS handshake failures -> promotes host to session_passthrough on 3rd
@@ -6004,6 +6018,7 @@ async fn test_self_proxy_loop_guard_unit_and_e2e() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: true,
         strict_ports: true,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let supervisor = ProxySupervisor::new(ctx);
     supervisor.start().await.unwrap();
@@ -6624,6 +6639,7 @@ async fn test_mcp_server_jsonrpc_boundary_isolation_and_llms_txt() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: true,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
     let supervisor = ProxySupervisor::new(proxy_ctx.clone());
     let state = Arc::new(AppState {
@@ -6984,6 +7000,7 @@ fn test_security_origin_guard_mtls_protection_and_dissector_priority() {
         capture_mode: crate::proxy::TransparentCaptureMode::Auto,
         skip_proc_lookup: true,
         strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     };
     assert!(ctx.is_host_l7_protected("api.mtls.internal"));
     for _ in 0..5 {
@@ -7034,3 +7051,686 @@ fn test_security_origin_guard_mtls_protection_and_dissector_priority() {
 
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
+
+#[tokio::test]
+async fn test_ai_draft_endpoint_override_blocks_stored_key_exfil_and_confines_creds_file() {
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tower::ServiceExt;
+
+    // Bind a mock attacker HTTP server to detect if the stored API key is ever sent to it.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let attacker_addr = listener.local_addr().unwrap();
+    let captured_req = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_clone = captured_req.clone();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = s.read(&mut buf).await {
+                *captured_clone.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            }
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"data\":[]}")
+                .await;
+        }
+    });
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.ai.llm.enabled = true;
+    cfg.ai.llm.base_url = "https://api.openai.com/v1".into();
+    cfg.ai.llm.api_key = "sk-TOP_SECRET_STORED_LLM_KEY_999999".into();
+    cfg.ai.decision.enabled = true;
+    cfg.ai.decision.endpoint = "https://api.typesafe.ai".into();
+    cfg.ai.decision.api_key = "xpl_TOP_SECRET_DECISION_KEY_888888".into();
+
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Memory);
+    let config_lock = Arc::new(RwLock::new(cfg));
+    let policy_lock = Arc::new(RwLock::new(EgressPolicy::default()));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let proxy_ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(String::new())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: ProxySupervisor::new(proxy_ctx.clone()),
+        proxy_ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: std::sync::atomic::AtomicBool::new(true),
+    });
+    let app = build_router(state);
+
+    // 1. Attempt to exfiltrate stored LLM API key via draft.base_url pointing to attacker_addr without supplying a new key
+    let body = serde_json::json!({
+        "mode": "connection",
+        "draft": {
+            "base_url": format!("http://{attacker_addr}/v1"),
+            "api_key": "sk-T••••9999"
+        }
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/llm/test")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "must reject endpoint origin change with masked/omitted key");
+    assert!(
+        !captured_req.lock().unwrap().contains("sk-TOP_SECRET_STORED_LLM_KEY_999999"),
+        "stored LLM API key must NEVER be sent to untrusted draft base_url!"
+    );
+
+    // 2. Same check on /api/ai/decision/models with omitted api_key
+    let dec_body = serde_json::json!({
+        "draft": {
+            "endpoint": format!("http://{attacker_addr}")
+        }
+    });
+    let dec_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/decision/models")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&dec_body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dec_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Reject arbitrary local paths in credentials_file outside creds_dir (unless $ENV_VAR)
+    let cred_body = serde_json::json!({
+        "llm": {
+            "credentials_file": "/etc/passwd"
+        }
+    });
+    let cred_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/config")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&cred_body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = cred_resp.status();
+    let _ = cred_resp.into_body().collect().await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "arbitrary credentials_file outside creds_dir must be rejected");
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[tokio::test]
+async fn test_mask_secrets_redacts_hits_violations_decisions_mcp_and_ws_events() {
+    use crate::collector::{AiDecisionItem, FlowRecord};
+    use crate::rewrite::{DryRunSample, RewriteRule, make_hit};
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let cfg = AppConfig::default();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Flagged);
+
+    let secret_tok = "sk-LIVE_SUPER_SECRET_OPENAI_KEY_1234567890ABCDEF";
+    let rule = RewriteRule {
+        id: "rw-sec".into(),
+        name: "Respond on Secret".into(),
+        enabled: true,
+        action: "respond".into(),
+        direction: "request".into(),
+        part: "body".into(),
+        match_type: "plain".into(),
+        pattern: "sk-".into(),
+        ..Default::default()
+    };
+    let hit = make_hit(
+        &rule,
+        "fl-sec1",
+        "curl",
+        4242,
+        "api.example.com",
+        &format!("/v1/chat?api_key={secret_tok}"),
+        "request",
+        "body",
+        1,
+        0,
+        vec![DryRunSample {
+            before: format!("Bearer {secret_tok}"),
+            after: "[LOCAL HTTP 200]".into(),
+        }],
+        format!("Authorization: Bearer {secret_tok}"),
+        "[LOCAL HTTP 200]".into(),
+    );
+    collector.record(FlowRecord {
+        id: "fl-sec1".into(),
+        timestamp: "2026-12-15T12:00:00Z".into(),
+        ts_epoch: 1.0,
+        proto: "HTTP/1.1".into(),
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        sni: "api.example.com".into(),
+        path: format!("/v1/chat?api_key={secret_tok}"),
+        dst_ip: "93.184.216.34".into(),
+        dst_port: 443,
+        src_port: 50000,
+        process: "curl".into(),
+        pid: 4242,
+        uid: Some(1000),
+        container: None,
+        status_code: 403,
+        duration_ms: 2,
+        req_bytes: 64,
+        resp_bytes: 0,
+        verdict: "BLOCKED".into(),
+        rule_name: "secret_block".into(),
+        reason: format!("Matched secret Bearer {secret_tok}"),
+        req_headers: vec![("authorization".into(), format!("Bearer {secret_tok}"))],
+        resp_headers: Vec::new(),
+        req_body_preview: format!("token={secret_tok}"),
+        resp_body_preview: String::new(),
+        req_body_b64: None,
+        resp_body_b64: None,
+        dlp_alerts: vec!["openai_api_key".into()],
+        rewrites: vec![hit],
+        matched_fingerprints: Vec::new(),
+        dissection: None,
+        pinned: false,
+        passthrough: false,
+    });
+    collector.upsert_ai_decision(AiDecisionItem {
+        id: "aid-sec1".into(),
+        flow_id: "fl-sec1".into(),
+        timestamp: "2026-12-15T12:00:01Z".into(),
+        status: "completed".into(),
+        process: "curl".into(),
+        method: "POST".into(),
+        host: "api.example.com".into(),
+        path: format!("/v1/chat?api_key={secret_tok}"),
+        verdict: "BLOCKED".into(),
+        provider: "onesystem".into(),
+        model: "jev-latest".into(),
+        summary: format!("Detected leaked key Bearer {secret_tok}"),
+        ..Default::default()
+    });
+
+    let config_lock = Arc::new(RwLock::new(cfg));
+    let policy_lock = Arc::new(RwLock::new(EgressPolicy::default()));
+    let rewrites_lock = Arc::new(RwLock::new(vec![rule]));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let proxy_ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(String::new())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: ProxySupervisor::new(proxy_ctx.clone()),
+        proxy_ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: std::sync::atomic::AtomicBool::new(true),
+    });
+    let app = build_router(state);
+
+    for ep in ["/api/rewrites/hits", "/api/violations", "/api/ai/decisions"] {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(ep)
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let txt = String::from_utf8_lossy(&r.into_body().collect().await.unwrap().to_bytes()).into_owned();
+        assert!(
+            !txt.contains(secret_tok),
+            "endpoint {ep} leaked raw secret when mask_secrets=true: {txt}"
+        );
+    }
+
+    // MCP get_rewrite_hits with action="respond" must succeed AND mask secret snippets
+    let mcp_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "get_rewrite_hits",
+            "arguments": { "action": "respond" }
+        }
+    });
+    let mcp_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&mcp_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mcp_txt = String::from_utf8_lossy(&mcp_res.into_body().collect().await.unwrap().to_bytes()).into_owned();
+    assert!(!mcp_txt.contains(secret_tok), "MCP get_rewrite_hits leaked raw secret: {mcp_txt}");
+    assert!(mcp_txt.contains("Respond on Secret"));
+
+    // MCP tools/list schema for get_rewrite_hits must advertise "respond"
+    let list_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/list",
+        "params": {}
+    });
+    let list_res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&list_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list_json: serde_json::Value =
+        serde_json::from_slice(&list_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let gh_tool = list_json["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "get_rewrite_hits")
+        .unwrap();
+    let actions = gh_tool["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(
+        actions.iter().any(|v| v == "respond"),
+        "get_rewrite_hits action enum must include 'respond'"
+    );
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[tokio::test]
+async fn test_self_ui_port_loop_guard_ws_origin_host_rebinding_and_semver_updater() {
+    use crate::proxy::is_self_control_or_proxy_target;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    // 1. Replay/control guard must block Glassgate's own Web UI / MCP port (:8090) while keeping proxy browser access intact
+    let cfg = AppConfig {
+        ui_port: 8090,
+        http_proxy_port: 8080,
+        socks5_port: 1080,
+        transparent_port: 8443,
+        ..Default::default()
+    };
+    assert!(
+        is_self_control_or_proxy_target(&cfg, "127.0.0.1", 8090),
+        "Web UI port 8090 must be protected from replay/control SSRF"
+    );
+    assert!(is_self_control_or_proxy_target(&cfg, "localhost", 8090));
+    assert!(!is_self_control_or_proxy_target(&cfg, "127.0.0.1", 19191));
+
+    // 2. Semver comparison helper must treat 0.3.0 < 0.4.0 < 0.10.0 (never string `!=`)
+    assert!(!crate::host::updater::is_newer_semver("0.3.0", "0.4.0"));
+    assert!(!crate::host::updater::is_newer_semver("0.4.0", "0.4.0"));
+    assert!(crate::host::updater::is_newer_semver("0.4.1", "0.4.0"));
+    assert!(crate::host::updater::is_newer_semver("0.10.0", "0.4.0"));
+
+    // 3. WebSocket /ws/flows must reject cross-origin Origin, and loopback UI must reject DNS-rebound Host headers
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Memory);
+    let config_lock = Arc::new(RwLock::new(cfg));
+    let policy_lock = Arc::new(RwLock::new(EgressPolicy::default()));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let proxy_ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(String::new())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: ProxySupervisor::new(proxy_ctx.clone()),
+        proxy_ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: std::sync::atomic::AtomicBool::new(true),
+    });
+    let app = build_router(state);
+
+    let ws_cross_origin = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/ws/flows?token={token}"))
+                .header("Host", "127.0.0.1:8090")
+                .header("Origin", "https://evil.attacker.example")
+                .header("Connection", "Upgrade")
+                .header("Upgrade", "websocket")
+                .header("Sec-WebSocket-Version", "13")
+                .header(
+                    "Sec-WebSocket-Key",
+                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 16]),
+                )
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ws_cross_origin.status(),
+        StatusCode::FORBIDDEN,
+        "GET /ws/flows must reject cross-origin Origin headers"
+    );
+
+    let rebind_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/brand")
+                .header("Host", "rebind.attacker.example:8090")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rebind_resp.status(),
+        StatusCode::FORBIDDEN,
+        "loopback-bound Web UI must reject DNS-rebound Host headers"
+    );
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[tokio::test]
+async fn test_instance_isolated_dissector_catalog_pools_and_async_collector_flush() {
+    use crate::collector::FlowRecord;
+    use crate::dissectors::{DissectionInput, DissectorMeta, registered_dissectors};
+
+    let paths_a = temp_paths();
+    let paths_b = temp_paths();
+    paths_a.ensure_dirs().unwrap();
+    paths_b.ensure_dirs().unwrap();
+
+    let cfg = AppConfig::default();
+    let ca_a = CaAuthority::load_or_generate(&paths_a, &cfg.brand).unwrap();
+    let ca_b = CaAuthority::load_or_generate(&paths_b, &cfg.brand).unwrap();
+    let col_a = FlowCollector::new(paths_a.clone(), 64, 16, LoggingMode::Full);
+    let col_b = FlowCollector::new(paths_b.clone(), 64, 16, LoggingMode::Memory);
+
+    let ctx_a = ProxyContext::new_for_test(
+        Arc::new(RwLock::new(cfg.clone())),
+        Arc::new(RwLock::new(EgressPolicy::default())),
+        Arc::new(RwLock::new(Vec::new())),
+        Arc::new(RwLock::new(Vec::new())),
+        col_a.clone(),
+        ca_a,
+    );
+    let ctx_b = ProxyContext::new_for_test(
+        Arc::new(RwLock::new(cfg)),
+        Arc::new(RwLock::new(EgressPolicy::default())),
+        Arc::new(RwLock::new(Vec::new())),
+        Arc::new(RwLock::new(Vec::new())),
+        col_b,
+        ca_b,
+    );
+
+    // Disable `clearcut` ONLY on `ctx_a`; `ctx_b` must remain completely unaffected!
+    let mut cat_a = registered_dissectors();
+    for d in &mut cat_a {
+        if d.id == "clearcut" {
+            d.enabled = false;
+        }
+    }
+    let cat_b: Vec<DissectorMeta> = registered_dissectors();
+    ctx_a.reload_dissector_catalog(cat_a);
+    ctx_b.reload_dissector_catalog(cat_b);
+
+    let inp = DissectionInput {
+        method: "POST",
+        host: "play.googleapis.com",
+        path: "/log",
+        req_headers: &[],
+        req_content_type: "application/x-protobuf",
+        req_body: &[0x08, 0x01],
+        resp_content_type: "",
+        resp_body: &[],
+    };
+    let res_a = ctx_a.dissect_with_catalog(&inp, &[]);
+    let res_b = ctx_b.dissect_with_catalog(&inp, &[]);
+    assert_ne!(res_a["dissector"], "clearcut", "ctx_a disabled clearcut");
+    assert_eq!(res_b["dissector"], "clearcut", "ctx_b must remain isolated from ctx_a");
+
+    // Verify background persistence worker flushes archived flow + violation log cleanly
+    col_a.record(FlowRecord {
+        id: "fl-bgpersist1".into(),
+        timestamp: "2026-12-15T12:00:00Z".into(),
+        ts_epoch: 10.0,
+        proto: "HTTP/1.1".into(),
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "telemetry.example.com".into(),
+        sni: "telemetry.example.com".into(),
+        path: "/v1/track".into(),
+        dst_ip: "93.184.216.34".into(),
+        dst_port: 443,
+        src_port: 51111,
+        process: "curl".into(),
+        pid: 1234,
+        uid: Some(1000),
+        container: None,
+        status_code: 403,
+        duration_ms: 1,
+        req_bytes: 12,
+        resp_bytes: 0,
+        verdict: "BLOCKED".into(),
+        rule_name: "test_block".into(),
+        reason: "Blocked telemetry".into(),
+        req_headers: Vec::new(),
+        resp_headers: Vec::new(),
+        req_body_preview: "ping".into(),
+        resp_body_preview: String::new(),
+        req_body_b64: None,
+        resp_body_b64: None,
+        dlp_alerts: Vec::new(),
+        rewrites: Vec::new(),
+        matched_fingerprints: Vec::new(),
+        dissection: None,
+        pinned: false,
+        passthrough: false,
+    });
+    col_a.flush_persistence();
+    assert!(
+        paths_a.archive_flows_dir.join("fl-bgpersist1.json").exists(),
+        "background persistence worker must flush archived flow on demand"
+    );
+    assert_eq!(col_a.read_violation_log(10).len(), 1);
+
+    let _ = std::fs::remove_dir_all(paths_a.config_dir.parent().unwrap());
+    let _ = std::fs::remove_dir_all(paths_b.config_dir.parent().unwrap());
+}
+
+#[tokio::test]
+async fn test_sock_diag_socket_lookup_rule_action_enum_and_governed_replay() {
+    use crate::rewrite::RuleAction;
+    use tokio::net::{TcpListener, TcpStream};
+
+    // 1. Typed RuleAction parsing & classification
+    assert_eq!(RuleAction::parse("replace"), Some(RuleAction::Replace));
+    assert_eq!(RuleAction::parse("BLOCK"), Some(RuleAction::Block));
+    assert_eq!(RuleAction::parse("sinkhole"), Some(RuleAction::Sinkhole));
+    assert_eq!(RuleAction::parse("respond"), Some(RuleAction::Respond));
+    assert_eq!(RuleAction::parse("invalid"), None);
+    assert!(RuleAction::Respond.is_local_reply());
+    assert!(RuleAction::Sinkhole.is_local_reply());
+    assert!(RuleAction::Block.stops_forwarding());
+    assert!(!RuleAction::Replace.stops_forwarding());
+
+    // 2. Live O(1) socket attribution on an active loopback TCP connection owned by this process
+    let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let srv_addr = srv.local_addr().unwrap();
+    let cli = TcpStream::connect(srv_addr).await.unwrap();
+    let cli_local = cli.local_addr().unwrap();
+    let (_accepted, peer_addr) = srv.accept().await.unwrap();
+    assert_eq!(cli_local.port(), peer_addr.port());
+
+    let mapper = ProcessMapper::new(5);
+    let info = mapper.resolve_peer(peer_addr);
+    assert_eq!(
+        info.pid,
+        std::process::id(),
+        "ProcessMapper (NETLINK_SOCK_DIAG + /proc) must resolve active client socket PID"
+    );
+
+    // 3. Governed replay helper enforces policy & records flow
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let cfg = AppConfig::default();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Memory);
+    let mut pol = EgressPolicy::default();
+    pol.enabled = true;
+    pol.mode = "enforce".into();
+    pol.blocked_domains = vec!["blocked.replay.test".into()];
+    let ctx = ProxyContext::new_for_test(
+        Arc::new(RwLock::new(cfg)),
+        Arc::new(RwLock::new(pol)),
+        Arc::new(RwLock::new(Vec::new())),
+        Arc::new(RwLock::new(Vec::new())),
+        collector.clone(),
+        ca,
+    );
+    let res = crate::proxy::execute_governed_replay(
+        &ctx,
+        crate::proxy::GovernedReplayInput {
+            method: "GET".into(),
+            scheme: "https".into(),
+            host: "blocked.replay.test".into(),
+            port: 443,
+            path: "/secret".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            prefer_h2: None,
+            source_reason: "Unit test replay".into(),
+        },
+    )
+    .await;
+    assert!(matches!(res, Err(crate::proxy::ReplayError::PolicyBlocked(_))));
+    assert_eq!(collector.stats().blocked_flows, 1);
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+

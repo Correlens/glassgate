@@ -978,6 +978,7 @@ async fn async_main() -> Result<()> {
                 return Ok(());
             }
 
+            crate::ai::set_ai_socket_mark(cfg.socket_mark);
             // Probe and ensure CAP_NET_ADMIN before launching proxy listeners
             let _ = crate::host::privilege::probe_and_ensure_cap_net_admin(&cfg);
 
@@ -1112,9 +1113,9 @@ async fn async_main() -> Result<()> {
             let (pol, pol_raw) = load_or_seed_policy(&paths.policy_file)?;
             let rewrites = load_or_seed_rules(&paths.rewrites_file)?;
             let (custom_file, custom_raw) = load_or_seed_custom_rules(&paths.custom_rules_file)?;
-            crate::proxy::reload_dissector_catalog(crate::dissectors::load_dissector_catalog(
-                &paths.dissectors_dir,
-            ));
+            let initial_dissectors =
+                crate::dissectors::load_dissector_catalog(&paths.dissectors_dir);
+            crate::proxy::reload_dissector_catalog(initial_dissectors.clone());
             let fingerprints = load_or_seed_fingerprints(&paths.fingerprints_file)?;
             let dlp_catalog =
                 crate::fingerprints::load_or_seed_dlp_catalog(&paths.dlp_catalog_file);
@@ -1166,7 +1167,9 @@ async fn async_main() -> Result<()> {
                 capture_mode: crate::proxy::TransparentCaptureMode::Auto,
                 skip_proc_lookup: false,
                 strict_ports,
+                pools: Arc::new(crate::proxy::ProxyPools::default()),
             });
+            proxy_ctx.reload_dissector_catalog(initial_dissectors);
             let supervisor = ProxySupervisor::new(proxy_ctx.clone());
 
             if !no_proxy && cfg.proxy_enabled_on_start {

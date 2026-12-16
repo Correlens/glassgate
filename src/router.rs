@@ -519,6 +519,7 @@ pub async fn spawn_dns_forwarder(
     let upstreams_udp = upstreams.clone();
     let collector_udp = collector.clone();
     let mut shutdown_udp = shutdown_rx.clone();
+    let dns_sem = Arc::new(tokio::sync::Semaphore::new(256));
     tokio::spawn(async move {
         let mut buf = vec![0u8; 4096];
         loop {
@@ -531,11 +532,15 @@ pub async fn spawn_dns_forwarder(
                 res = udp_sock_loop.recv_from(&mut buf) => {
                     match res {
                         Ok((len, peer)) => {
+                            let Ok(permit) = dns_sem.clone().try_acquire_owned() else {
+                                continue;
+                            };
                             let pkt = buf[..len].to_vec();
                             let sock = udp_sock_loop.clone();
                             let ups = upstreams_udp.clone();
                             let col = collector_udp.clone();
                             tokio::spawn(async move {
+                                let _permit = permit;
                                 let qname = parse_dns_qname(&pkt);
                                 let fallback_upstream = ups
                                     .first()
@@ -631,6 +636,7 @@ pub async fn run_router(args: RouterArgs) -> Result<()> {
         capture_mode: rcfg.capture_mode,
         skip_proc_lookup: true,
         strict_ports: true,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
     });
 
     let transparent_listener = TcpListener::bind(rcfg.listen_transparent)

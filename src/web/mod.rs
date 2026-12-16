@@ -1,3 +1,5 @@
+mod auth;
+mod mcp;
 use crate::ai::{
     AiModelInfo, AuthMode, DecisionConfig, LlmApiKind, LlmConfig, ThinkingEffort,
     build_ai_config_view,
@@ -21,8 +23,8 @@ use crate::ai::{
 };
 use crate::brand::{BuildInfo, CHANGELOG_MD, README_MD, SKILL_MD};
 use crate::collector::{
-    FlowCollector, FlowQuery, FlowRecord, current_dlp_catalog_state, mask_secret_text,
-    reload_dlp_engine, scan_dlp, synthesize_flow_pcap_bytes, synthesize_http_pcap_bytes,
+    FlowCollector, FlowQuery, current_dlp_catalog_state, mask_secret_text, reload_dlp_engine,
+    synthesize_flow_pcap_bytes, synthesize_http_pcap_bytes,
 };
 use crate::config::{
     AppConfig, AppPaths, DnsProvider, LoggingMode, atomic_write_text, save_config,
@@ -58,18 +60,15 @@ use crate::policy::{
 use crate::proxy::ProxyContext;
 use crate::proxy::ProxySupervisor;
 use crate::proxy::ca::CaAuthority;
-use crate::proxy::{
-    dissect_with_active_catalog, is_self_proxy_target, reload_dissector_catalog,
-    send_upstream_request,
-};
+use crate::proxy::{GovernedReplayInput, ReplayError, execute_governed_replay};
 use crate::rewrite::{
     RewriteRule, atomic_save_rules, built_in_templates, dry_run_test, normalize_rule,
 };
 use crate::sharkd::SharkdBridge;
-use crate::time_util::{now_rfc3339, now_rfc3339_and_epoch};
+use crate::time_util::now_rfc3339;
 use anyhow::{Context, Result};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, Request as AxumRequest, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request as AxumRequest, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -150,103 +149,10 @@ pub struct AppState {
     pub mask_secrets: AtomicBool,
 }
 
-pub fn load_or_create_token(path: &Path) -> Result<String> {
-    if path.exists() {
-        let existing = fs::read_to_string(path)
-            .with_context(|| format!("read token file {}", path.display()))?;
-        let trimmed = existing.trim();
-        if trimmed.len() >= 32 {
-            return Ok(trimmed.to_string());
-        }
-    }
-    rotate_token(path)
-}
-
-pub fn rotate_token(path: &Path) -> Result<String> {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    let token = hex::encode(bytes);
-    atomic_write_text(path, &format!("{token}\n"), 0o600)?;
-    Ok(token)
-}
-
-fn check_auth(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) -> bool {
-    let expected = state.token.read().unwrap().clone();
-    if let Some(auth) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        && let Some(tok) = auth
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
-            && constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()) {
-                return true;
-            }
-    if let Some(tok) = query_token
-        && constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()) {
-            return true;
-        }
-    false
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Additional CSRF/Origin guard for state-changing routes:
-/// if a browser sends an `Origin` header, its parsed host MUST be strictly loopback
-/// (`127.0.0.1`, `localhost`, or `[::1]` / `::1`) — never a prefix match like `localhost.evil.com`.
-pub(crate) fn check_same_origin(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
-        return true;
-    };
-    let trimmed = origin.trim();
-    let Ok(uri) = trimmed.parse::<Uri>() else {
-        return false;
-    };
-    let scheme_ok = matches!(uri.scheme_str(), Some("http" | "https"));
-    let Some(host) = uri.host() else {
-        return false;
-    };
-    let clean_host = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase();
-    scheme_ok && matches!(clean_host.as_str(), "127.0.0.1" | "localhost" | "::1")
-}
-
-async fn enforce_loopback_origin_middleware(req: AxumRequest, next: Next) -> Response {
-    if matches!(
-        *req.method(),
-        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
-    ) && !check_same_origin(req.headers())
-    {
-        return forbidden_origin();
-    }
-    next.run(req).await
-}
-
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({ "error": "unauthorized", "message": "Valid Bearer token required" })),
-    )
-        .into_response()
-}
-
-fn forbidden_origin() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({ "error": "forbidden_origin", "message": "Cross-origin privileged request rejected" })),
-    )
-        .into_response()
-}
+pub use auth::{load_or_create_token, rotate_token};
+pub(crate) use auth::check_same_origin;
+use auth::{check_auth, enforce_loopback_origin_middleware, forbidden_origin, unauthorized};
+use mcp::{api_mcp_discovery, api_mcp_jsonrpc};
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     let csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
@@ -399,7 +305,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Embedded offline SPA assets
         .route("/", get(serve_index))
         .route("/{*path}", get(serve_static))
-        .layer(middleware::from_fn(enforce_loopback_origin_middleware))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_loopback_origin_middleware,
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(csp),
@@ -1433,14 +1343,97 @@ struct AiConfigUpdatePayload {
     llm: Option<LlmPatch>,
 }
 
-fn apply_decision_patch(target: &mut DecisionConfig, patch: DecisionPatch) {
+fn url_origin_key(raw: &str) -> Option<(String, String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let uri = trimmed.parse::<Uri>().ok()?;
+    let scheme = uri.scheme_str()?.to_ascii_lowercase();
+    let host = uri
+        .host()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let port = uri
+        .port_u16()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme, host, port))
+}
+
+fn has_fresh_secret(spec: Option<&str>) -> bool {
+    let Some(raw) = spec.map(str::trim) else {
+        return false;
+    };
+    !raw.is_empty() && !raw.contains("••••")
+}
+
+fn validate_confined_credentials_file(raw: &str, creds_dir: &Path) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('$') {
+        return Ok(trimmed.to_string());
+    }
+    let p = Path::new(trimmed);
+    for comp in p.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("credentials_file must not contain '..' path traversal".into());
+        }
+    }
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        creds_dir.join(p)
+    };
+    let canon_creds = fs::canonicalize(creds_dir).unwrap_or_else(|_| creds_dir.to_path_buf());
+    let check_parent = candidate
+        .parent()
+        .and_then(|par| fs::canonicalize(par).ok())
+        .unwrap_or_else(|| candidate.parent().unwrap_or(Path::new("/")).to_path_buf());
+    if !check_parent.starts_with(&canon_creds) {
+        return Err(format!(
+            "credentials_file must be an $ENV_VAR or reside inside {}",
+            creds_dir.display()
+        ));
+    }
+    Ok(candidate.display().to_string())
+}
+
+fn apply_decision_patch(target: &mut DecisionConfig, patch: DecisionPatch) -> Result<(), String> {
     target.schema_version = SCHEMA_VERSION;
+    let prev_origin = url_origin_key(&target.endpoint);
+    let had_stored_secret =
+        !target.api_key.trim().is_empty() && !target.api_key.trim().starts_with('$');
+    let fresh_key = has_fresh_secret(patch.api_key.as_deref());
+
+    if let Some(ref v) = patch.endpoint {
+        let next = v.trim();
+        if had_stored_secret
+            && patch.clear_api_key != Some(true)
+            && !fresh_key
+            && url_origin_key(next) != prev_origin
+        {
+            return Err(
+                "Changing the Decision provider endpoint requires re-entering the API key (or clearing it first).".into(),
+            );
+        }
+        target.endpoint = next.to_string();
+    }
     if let Some(v) = patch.enabled {
         target.enabled = v;
     }
     if let Some(v) = patch.provider {
         let clean = v.trim().to_ascii_lowercase();
         if !clean.is_empty() {
+            if had_stored_secret
+                && patch.clear_api_key != Some(true)
+                && !fresh_key
+                && target.endpoint.trim().is_empty()
+                && clean != target.provider
+            {
+                return Err(
+                    "Switching the Decision provider with a saved API key requires re-entering the API key.".into(),
+                );
+            }
             target.provider = clean;
         }
     }
@@ -1454,9 +1447,6 @@ fn apply_decision_patch(target: &mut DecisionConfig, patch: DecisionPatch) {
         if !t.contains("••••") {
             target.api_key = t.to_string();
         }
-    }
-    if let Some(v) = patch.endpoint {
-        target.endpoint = v.trim().to_string();
     }
     if let Some(v) = patch.account_id {
         let t = v.trim();
@@ -1472,9 +1462,35 @@ fn apply_decision_patch(target: &mut DecisionConfig, patch: DecisionPatch) {
     if let Some(v) = patch.models {
         target.models = v;
     }
+    Ok(())
 }
 
-fn apply_llm_patch(target: &mut LlmConfig, patch: LlmPatch) {
+fn apply_llm_patch(
+    target: &mut LlmConfig,
+    patch: LlmPatch,
+    creds_dir: &Path,
+) -> Result<(), String> {
+    let prev_origin = url_origin_key(&target.base_url);
+    let had_stored_secret =
+        !target.api_key.trim().is_empty() && !target.api_key.trim().starts_with('$');
+    let fresh_key = has_fresh_secret(patch.api_key.as_deref());
+
+    if let Some(ref v) = patch.base_url {
+        let next = v.trim();
+        if had_stored_secret
+            && patch.clear_api_key != Some(true)
+            && !fresh_key
+            && url_origin_key(next) != prev_origin
+        {
+            return Err(
+                "Changing the LLM endpoint URL requires re-entering the API key (or clearing it first).".into(),
+            );
+        }
+        target.base_url = next.to_string();
+    }
+    if let Some(v) = patch.credentials_file {
+        target.credentials_file = validate_confined_credentials_file(&v, creds_dir)?;
+    }
     if let Some(v) = patch.enabled {
         target.enabled = v;
     }
@@ -1483,9 +1499,6 @@ fn apply_llm_patch(target: &mut LlmConfig, patch: LlmPatch) {
     }
     if let Some(v) = patch.name {
         target.name = v.trim().to_string();
-    }
-    if let Some(v) = patch.base_url {
-        target.base_url = v.trim().to_string();
     }
     if let Some(v) = patch.auth_mode {
         target.auth_mode = v;
@@ -1500,9 +1513,6 @@ fn apply_llm_patch(target: &mut LlmConfig, patch: LlmPatch) {
     }
     if let Some(v) = patch.auth_header {
         target.auth_header = v;
-    }
-    if let Some(v) = patch.credentials_file {
-        target.credentials_file = v.trim().to_string();
     }
     if let Some(v) = patch.gcp_project {
         target.gcp_project = v.trim().to_string();
@@ -1537,6 +1547,7 @@ fn apply_llm_patch(target: &mut LlmConfig, patch: LlmPatch) {
     if let Some(v) = patch.models {
         target.models = v;
     }
+    Ok(())
 }
 
 async fn api_get_ai_config(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1564,13 +1575,19 @@ async fn api_update_ai_config(
     }
     let updated = {
         let mut cfg = state.config.write().unwrap();
-        if let Some(dp) = payload.decision {
-            apply_decision_patch(&mut cfg.ai.decision, dp);
+        let mut next = cfg.clone();
+        if let Some(dp) = payload.decision
+            && let Err(e) = apply_decision_patch(&mut next.ai.decision, dp)
+        {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
         }
-        if let Some(lp) = payload.llm {
-            apply_llm_patch(&mut cfg.ai.llm, lp);
+        if let Some(lp) = payload.llm
+            && let Err(e) = apply_llm_patch(&mut next.ai.llm, lp, &state.paths.creds_dir)
+        {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
         }
-        cfg.clone()
+        *cfg = next.clone();
+        next
     };
     if let Err(e) = save_config(&updated, &state.paths.config_file) {
         return (
@@ -1604,8 +1621,10 @@ async fn api_ai_llm_models(
         return unauthorized();
     }
     let mut llm_cfg = state.config.read().unwrap().ai.llm.clone();
-    if let Some(draft) = payload.draft {
-        apply_llm_patch(&mut llm_cfg, draft);
+    if let Some(draft) = payload.draft
+        && let Err(e) = apply_llm_patch(&mut llm_cfg, draft, &state.paths.creds_dir)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response();
     }
     let res = refresh_llm_models(&llm_cfg).await;
     if payload.save && res.ok && !res.models.is_empty() {
@@ -1642,8 +1661,10 @@ async fn api_ai_llm_test(
         return unauthorized();
     }
     let mut llm_cfg = state.config.read().unwrap().ai.llm.clone();
-    if let Some(draft) = payload.draft {
-        apply_llm_patch(&mut llm_cfg, draft);
+    if let Some(draft) = payload.draft
+        && let Err(e) = apply_llm_patch(&mut llm_cfg, draft, &state.paths.creds_dir)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response();
     }
     let res = if payload.mode.eq_ignore_ascii_case("connection") {
         probe_llm_connection(&llm_cfg).await
@@ -1670,8 +1691,10 @@ async fn api_ai_decision_models(
         return unauthorized();
     }
     let mut dec_cfg = state.config.read().unwrap().ai.decision.clone();
-    if let Some(draft) = payload.draft {
-        apply_decision_patch(&mut dec_cfg, draft);
+    if let Some(draft) = payload.draft
+        && let Err(e) = apply_decision_patch(&mut dec_cfg, draft)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response();
     }
     let res = list_decision_models(&dec_cfg).await;
     if payload.save && res.ok && !res.models.is_empty() {
@@ -1710,8 +1733,10 @@ async fn api_ai_decision_test(
         return unauthorized();
     }
     let mut dec_cfg = state.config.read().unwrap().ai.decision.clone();
-    if let Some(draft) = payload.draft {
-        apply_decision_patch(&mut dec_cfg, draft);
+    if let Some(draft) = payload.draft
+        && let Err(e) = apply_decision_patch(&mut dec_cfg, draft)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response();
     }
     if payload.mode.eq_ignore_ascii_case("connection") {
         let res = list_decision_models(&dec_cfg).await;
@@ -1742,8 +1767,16 @@ async fn api_get_ai_decisions(State(state): State<Arc<AppState>>, headers: Heade
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
+    let mask = state.mask_secrets.load(Ordering::Relaxed);
+    let mut decisions = state.collector.ai_decisions(200);
+    if mask {
+        decisions = decisions
+            .into_iter()
+            .map(crate::collector::mask_ai_decision_item)
+            .collect();
+    }
     Json(json!({
-        "decisions": state.collector.ai_decisions(200),
+        "decisions": decisions,
     }))
     .into_response()
 }
@@ -2739,7 +2772,7 @@ async fn api_flow_detail(
                 resp_content_type: &resp_ct,
                 resp_body: &resp_body,
             };
-            flow.dissection = Some(dissect_with_active_catalog(&inp, &custom_rules));
+            flow.dissection = Some(state.proxy_ctx.dissect_with_catalog(&inp, &custom_rules));
         }
         return Json(json!({ "flow": flow, "source": "snapshot" })).into_response();
     }
@@ -2834,235 +2867,42 @@ async fn api_flow_replay(
         Vec::new()
     };
 
-    let is_tls = body.scheme.eq_ignore_ascii_case("https")
-        || body.scheme.eq_ignore_ascii_case("wss")
-        || body.port == 443;
-    {
-        let cfg_snap = state
-            .config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if is_self_proxy_target(&cfg_snap, &body.host, body.port) {
-            return (
-                StatusCode::LOOP_DETECTED,
-                Json(json!({
-                    "error": format!("Refused self-proxy replay loop targeting {}:{}", body.host, body.port)
-                })),
-            )
-                .into_response();
-        }
-    }
-    let eval = {
-        let pol = state.policy.read().unwrap_or_else(|e| e.into_inner());
-        evaluate_policy(
-            &pol,
-            &body.host,
-            Some("ggate-replay"),
-            is_tls.then_some(body.host.as_str()),
-            Some(&body.path),
-        )
-    };
-    let req_preview = crate::proxy::preview_bytes(&raw_body, 65_536);
-    let dlp_alerts = scan_dlp(&body.headers, &req_preview);
-    if !eval.allowed {
-        let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
-        state.collector.record(FlowRecord {
-            id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-            timestamp,
-            ts_epoch,
-            proto: "HTTP/1.1".to_string(),
-            method: body.method.clone(),
-            scheme: body.scheme.clone(),
-            host: body.host.clone(),
-            sni: if is_tls { body.host.clone() } else { String::new() },
-            path: body.path.clone(),
-            dst_ip: String::new(),
-            dst_port: body.port,
-            src_port: 0,
-            process: "ggate-replay".to_string(),
-            pid: std::process::id(),
-            uid: None,
-            container: None,
-            status_code: 403,
-            duration_ms: 0,
-            req_bytes: raw_body.len(),
-            resp_bytes: 0,
-            verdict: "BLOCKED".to_string(),
-            rule_name: eval.rule_name.clone(),
-            reason: eval.reason.clone(),
-            req_headers: body.headers,
-            resp_headers: Vec::new(),
-            req_body_preview: req_preview,
-            resp_body_preview: String::new(),
-            req_body_b64: None,
-            resp_body_b64: None,
-            dlp_alerts,
-            rewrites: Vec::new(),
-            matched_fingerprints: Vec::new(),
-            dissection: None,
-            pinned: false,
-            passthrough: false,
-        });
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": format!("Replay blocked by egress policy ({}): {}", eval.rule_name, eval.reason)
-            })),
-        )
-            .into_response();
-    }
-
-    let req_ct = body
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
-    let req_ct_l = req_ct.to_ascii_lowercase();
-    let prefer_h2 = body.prefer_h2.unwrap_or_else(|| {
-        req_ct_l.contains("application/grpc") || req_ct_l.contains("application/connect+")
-    });
-
-    let started = Instant::now();
-    let res = send_upstream_request(
+    match execute_governed_replay(
         &state.proxy_ctx,
-        is_tls,
-        prefer_h2,
-        &body.host,
-        body.port,
-        &body.method,
-        &body.path,
-        &body.headers,
-        raw_body.clone(),
+        GovernedReplayInput {
+            method: body.method,
+            scheme: body.scheme,
+            host: body.host,
+            port: body.port,
+            path: body.path,
+            headers: body.headers,
+            body: raw_body,
+            prefer_h2: body.prefer_h2,
+            source_reason: "Replayed flow via Web Inspector".to_string(),
+        },
     )
-    .await;
-
-    match res {
-        Ok((resp, dst_ip, negotiated_h2)) => {
-            let status = resp.status().as_u16();
-            let mut resp_headers: Vec<(String, String)> = resp
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
-                .collect();
-
-            use crate::proxy::MAX_BUFFERED_BODY_BYTES;
-            use http_body_util::BodyExt;
-            use http_body_util::Limited;
-
-            let (body_bytes, trailers) =
-                match Limited::new(resp.into_body(), MAX_BUFFERED_BODY_BYTES)
-                    .collect()
-                    .await
-                {
-                    Ok(c) => {
-                        let tr = c.trailers().cloned();
-                        (c.to_bytes().to_vec(), tr)
-                    }
-                    Err(_e) => (Vec::new(), None),
-                };
-
-            if let Some(ref tr) = trailers {
-                for (k, v) in tr.iter() {
-                    resp_headers.push((
-                        format!("trailer:{}", k.as_str()),
-                        v.to_str().unwrap_or("").to_string(),
-                    ));
-                }
-            }
-
-            let b64_body = if body_bytes.len() <= 1024 * 1024 {
-                Some(B64.encode(&body_bytes))
-            } else {
-                None
-            };
-            let body_preview = crate::proxy::preview_bytes(&body_bytes, 65536);
-            let resp_ct = resp_headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            let dissection = {
-                let custom = state
-                    .custom_rules
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
-                dissect_with_active_catalog(
-                    &DissectionInput {
-                        method: &body.method,
-                        host: &body.host,
-                        path: &body.path,
-                        req_headers: &body.headers,
-                        req_content_type: &req_ct,
-                        req_body: &raw_body,
-                        resp_content_type: &resp_ct,
-                        resp_body: &body_bytes,
-                    },
-                    &custom,
-                )
-            };
-
-            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
-            state.collector.record(FlowRecord {
-                id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-                timestamp,
-                ts_epoch,
-                proto: if negotiated_h2 { "HTTP/2" } else { "HTTP/1.1" }.to_string(),
-                method: body.method,
-                scheme: body.scheme,
-                host: body.host,
-                sni: String::new(),
-                path: body.path,
-                dst_ip: dst_ip.clone(),
-                dst_port: body.port,
-                src_port: 0,
-                process: "ggate-replay".to_string(),
-                pid: std::process::id(),
-                uid: None,
-                container: None,
-                status_code: status,
-                duration_ms: started.elapsed().as_millis() as u64,
-                req_bytes: raw_body.len(),
-                resp_bytes: body_bytes.len(),
-                verdict: if !dlp_alerts.is_empty() && eval.verdict == "ALLOWED" {
-                    "DLP_ALERT".to_string()
-                } else {
-                    eval.verdict
-                },
-                rule_name: eval.rule_name,
-                reason: "Replayed flow via Web Inspector".to_string(),
-                req_headers: body.headers,
-                resp_headers: resp_headers.clone(),
-                req_body_preview: req_preview,
-                resp_body_preview: body_preview.clone(),
-                req_body_b64: (raw_body.len() <= 131_072).then(|| B64.encode(&raw_body)),
-                resp_body_b64: (body_bytes.len() <= 131_072).then(|| B64.encode(&body_bytes)),
-                dlp_alerts,
-                rewrites: Vec::new(),
-                matched_fingerprints: Vec::new(),
-                dissection: Some(dissection.clone()),
-                pinned: false,
-                passthrough: false,
-            });
-
-            Json(json!({
-                "ok": true,
-                "status_code": status,
-                "headers": resp_headers,
-                "body_preview": body_preview,
-                "body_b64": b64_body,
-                "dissection": dissection,
-                "dst_ip": dst_ip,
-                "negotiated_h2": negotiated_h2,
-            }))
-            .into_response()
+    .await
+    {
+        Ok(out) => Json(json!({
+            "ok": true,
+            "status_code": out.status_code,
+            "headers": out.headers,
+            "body_preview": out.body_preview,
+            "body_b64": out.body_b64,
+            "dissection": out.dissection,
+            "dst_ip": out.dst_ip,
+            "negotiated_h2": out.negotiated_h2,
+        }))
+        .into_response(),
+        Err(ReplayError::SelfLoop(msg)) => {
+            (StatusCode::LOOP_DETECTED, Json(json!({ "error": msg }))).into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(ReplayError::PolicyBlocked(msg)) => {
+            (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response()
+        }
+        Err(ReplayError::Upstream(msg)) => {
+            (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response()
+        }
     }
 }
 
@@ -3137,7 +2977,14 @@ async fn api_violations(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let lines = state.collector.read_violation_log(200);
+    let mask = state.mask_secrets.load(Ordering::Relaxed);
+    let mut lines = state.collector.read_violation_log(200);
+    if mask {
+        lines = lines
+            .into_iter()
+            .map(|l| crate::collector::mask_secret_text(&l))
+            .collect();
+    }
     Json(json!({ "lines": lines })).into_response()
 }
 
@@ -3433,7 +3280,14 @@ async fn api_rewrite_hits(State(state): State<Arc<AppState>>, headers: HeaderMap
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let hits = state.collector.rewrite_hits(200);
+    let mask = state.mask_secrets.load(Ordering::Relaxed);
+    let mut hits = state.collector.rewrite_hits(200);
+    if mask {
+        hits = hits
+            .into_iter()
+            .map(crate::collector::mask_rewrite_hit)
+            .collect();
+    }
     Json(json!({ "hits": hits })).into_response()
 }
 
@@ -3453,7 +3307,7 @@ async fn api_get_dissectors(State(state): State<Arc<AppState>>, headers: HeaderM
         return unauthorized();
     }
     let plugins = load_dissector_catalog(&state.paths.dissectors_dir);
-    reload_dissector_catalog(plugins.clone());
+    state.proxy_ctx.reload_dissector_catalog(plugins.clone());
     let optional_plugins = list_optional_dissector_plugins(&state.paths.dissectors_dir);
     let custom_raw = state.custom_rules_raw.read().unwrap().clone();
     let custom = state.custom_rules.read().unwrap().clone();
@@ -3500,7 +3354,7 @@ async fn api_install_dissector_plugin(
     }
     match install_dissector_plugin(&state.paths.dissectors_dir, &body.id) {
         Ok((installed, catalog)) => {
-            reload_dissector_catalog(catalog.clone());
+            state.proxy_ctx.reload_dissector_catalog(catalog.clone());
             let optional_plugins = list_optional_dissector_plugins(&state.paths.dissectors_dir);
             Json(json!({
                 "ok": true,
@@ -3537,7 +3391,7 @@ async fn api_toggle_dissector(
     }
     match set_dissector_enabled(&state.paths.dissectors_dir, &id, body.enabled) {
         Ok((entry, catalog)) => {
-            reload_dissector_catalog(catalog.clone());
+            state.proxy_ctx.reload_dissector_catalog(catalog.clone());
             Json(json!({ "ok": true, "dissector": entry, "dissectors": catalog })).into_response()
         }
         Err(e) => (
@@ -3561,7 +3415,7 @@ async fn api_save_dissector_folder(
     }
     match upsert_dissector_folder(&state.paths.dissectors_dir, entry) {
         Ok((saved, catalog)) => {
-            reload_dissector_catalog(catalog.clone());
+            state.proxy_ctx.reload_dissector_catalog(catalog.clone());
             Json(json!({ "ok": true, "dissector": saved, "dissectors": catalog })).into_response()
         }
         Err(e) => (
@@ -3585,7 +3439,7 @@ async fn api_delete_dissector_folder(
     }
     match delete_dissector_folder(&state.paths.dissectors_dir, &id) {
         Ok(catalog) => {
-            reload_dissector_catalog(catalog.clone());
+            state.proxy_ctx.reload_dissector_catalog(catalog.clone());
             Json(json!({ "ok": true, "dissectors": catalog })).into_response()
         }
         Err(e) => (
@@ -3707,7 +3561,7 @@ async fn api_test_dissector(
         _ => body.payload.as_bytes().to_vec(),
     };
     let custom = state.custom_rules.read().unwrap().clone();
-    let mut res = dissect_with_active_catalog(
+    let mut res = state.proxy_ctx.dissect_with_catalog(
         &DissectionInput {
             method: "POST",
             host: &body.host,
@@ -4621,304 +4475,15 @@ async fn api_manage_dlp_catalog(
     }
 }
 
-/// Boundary-isolated MCP tool allowlist: exposes L7 inspection, match-and-block/sinkhole rule creation,
-/// telemetry fixtures, DLP catalog management, and flow replay, while strictly excluding host/kernel
-/// privilege escalation (`nftables`/`iptables`, Root CA installation, systemd services, token rotation).
-pub const MCP_BOUNDARY_FORBIDDEN_TOOLS: &[&str] = &[
-    "firewall_enable",
-    "firewall_disable",
-    "mode_transparent",
-    "ca_install",
-    "ca_uninstall",
-    "service_install",
-    "dns_route_host",
-    "token_rotate",
-    "rollback_host",
-];
-
-async fn api_mcp_discovery(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    if !check_auth(&state, &headers, None) {
-        return unauthorized();
-    }
-    let cfg = state.config.read().unwrap().clone();
-    let scheme = &cfg.brand.slug;
-    let app_name = &cfg.brand.app_name;
-    let tools: Vec<Value> = published_tool_defs()
-        .into_iter()
-        .map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.description,
-                "inputSchema": t.parameters,
-            })
-        })
-        .collect();
-    Json(json!({
-        "protocol": "mcp-streamable-http",
-        "protocolVersion": "2024-11-05",
-        "serverInfo": {
-            "name": cfg.brand.slug,
-            "title": cfg.brand.app_name,
-            "version": crate::brand::APP_VERSION,
-        },
-        "boundary_isolation": {
-            "allowed_plane": "L7 flow inspection, match-and-block/replace/sinkhole rules, telemetry fixtures, DLP catalog, PCAP analysis, and flow replay",
-            "cli_only_plane": MCP_BOUNDARY_FORBIDDEN_TOOLS,
-        },
-        "tools": tools,
-        "resources": [
-            { "uri": format!("{scheme}://docs/skill.md"), "name": format!("{app_name} Agent Skill Runbook"), "mimeType": "text/markdown" },
-            { "uri": format!("{scheme}://docs/llms.txt"), "name": "LLM Discovery Index", "mimeType": "text/plain" },
-            { "uri": format!("{scheme}://status/summary"), "name": "Live Traffic & Engine Stats Summary", "mimeType": "application/json" },
-            { "uri": format!("{scheme}://policy/egress.yaml"), "name": "Active Egress Policy YAML", "mimeType": "text/yaml" },
-            { "uri": format!("{scheme}://rules/rewrites.yaml"), "name": "Active Match & Replace / Find & Block Rules", "mimeType": "text/yaml" }
-        ]
-    }))
-    .into_response()
-}
-
-#[derive(Deserialize)]
-struct JsonRpcRequest {
-    #[allow(dead_code)]
-    #[serde(default)]
-    jsonrpc: String,
-    #[serde(default)]
-    id: Option<Value>,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
-
-async fn api_mcp_jsonrpc(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(req): Json<JsonRpcRequest>,
-) -> Response {
-    if !check_auth(&state, &headers, None) {
-        return unauthorized();
-    }
-    // notifications/initialized has no id and expects 202 Accepted or empty 200
-    if req.method.starts_with("notifications/") && req.id.is_none() {
-        return StatusCode::ACCEPTED.into_response();
-    }
-    let rpc_id = req.id.clone().unwrap_or(Value::Null);
-    let ok_resp = |result: Value| -> Response {
-        Json(json!({
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "result": result,
-        }))
-        .into_response()
-    };
-    let err_resp = |code: i32, message: String| -> Response {
-        Json(json!({
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "error": {
-                "code": code,
-                "message": message,
-            }
-        }))
-        .into_response()
-    };
-
-    match req.method.as_str() {
-        "initialize" => {
-            let cfg = state.config.read().unwrap().clone();
-            let client_ver = req
-                .params
-                .get("protocolVersion")
-                .and_then(|v| v.as_str())
-                .unwrap_or("2024-11-05");
-            ok_resp(json!({
-                "protocolVersion": client_ver,
-                "capabilities": {
-                    "tools": { "listChanged": false },
-                    "resources": { "subscribe": false, "listChanged": false },
-                    "prompts": { "listChanged": false }
-                },
-                "serverInfo": {
-                    "name": cfg.brand.slug,
-                    "version": crate::brand::APP_VERSION
-                },
-                "instructions": format!(
-                    "{} MCP Server (boundary-isolated L7 inspection & rule plane). Use create_find_and_block_rule to plant a match-and-block rule, query_flows or get_rewrite_hits to monitor live traffic hits, and apply_telemetry_fixture to load telemetry blacklists/sinkholes. Host firewall/CA/service mutations are restricted to the local CLI.",
-                    cfg.brand.app_name
-                )
-            }))
-        }
-        "ping" => ok_resp(json!({})),
-        "tools/list" => {
-            let tools: Vec<Value> = published_tool_defs()
-                .into_iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "inputSchema": t.parameters,
-                    })
-                })
-                .collect();
-            ok_resp(json!({ "tools": tools }))
-        }
-        "tools/call" => {
-            let tool_name = req
-                .params
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if tool_name.is_empty() {
-                return err_resp(-32602, "Missing tool 'name' in tools/call params".into());
-            }
-            if MCP_BOUNDARY_FORBIDDEN_TOOLS
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(&tool_name))
-            {
-                let cli = state.config.read().unwrap().brand.cli_alias.clone();
-                return ok_resp(json!({
-                    "isError": true,
-                    "content": [{
-                        "type": "text",
-                        "text": format!("Boundary Isolation Policy: Tool '{tool_name}' mutates host kernel/CA/service state and is restricted to the local CLI (`{cli} mode`, `{cli} ca`, `{cli} service`).")
-                    }]
-                }));
-            }
-            let args = req
-                .params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let harness = ToolHarness {
-                config: state.config.clone(),
-                paths: state.paths.clone(),
-                policy: state.policy.clone(),
-                policy_raw: state.policy_raw.clone(),
-                rewrites: state.rewrites.clone(),
-                custom_rules: state.custom_rules.clone(),
-                custom_rules_raw: state.custom_rules_raw.clone(),
-                fingerprints: state.fingerprints.clone(),
-                semantic_rules: state.semantic_rules.clone(),
-                collector: state.collector.clone(),
-                proxy_ctx: state.proxy_ctx.clone(),
-                sharkd: state.sharkd.clone(),
-            };
-            let call = crate::ai::llm::LlmToolCall {
-                id: format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-                name: tool_name,
-                arguments: args,
-            };
-            let mask = state.mask_secrets.load(Ordering::Relaxed);
-            let mut ui_actions = Vec::new();
-            // External MCP agents execute L7 rule mutations directly (`auto_execute_mutations = true`)
-            // within the L7 boundary and broadcast UI refresh actions over WebSocket.
-            match execute_tool(&harness, &call, mask, true, &mut ui_actions).await {
-                Ok(val) => {
-                    for act in &ui_actions {
-                        state.collector.broadcast_event(json!({
-                            "type": "ui_action",
-                            "action": act,
-                        }));
-                    }
-                    let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
-                    ok_resp(json!({
-                        "isError": false,
-                        "content": [{
-                            "type": "text",
-                            "text": pretty,
-                        }],
-                        "structuredContent": val,
-                    }))
-                }
-                Err(err_msg) => ok_resp(json!({
-                    "isError": true,
-                    "content": [{
-                        "type": "text",
-                        "text": err_msg,
-                    }]
-                })),
-            }
-        }
-        "resources/list" => {
-            let brand = state.config.read().unwrap().brand.clone();
-            let scheme = &brand.slug;
-            let app_name = &brand.app_name;
-            ok_resp(json!({
-                "resources": [
-                    { "uri": format!("{scheme}://docs/skill.md"), "name": format!("{app_name} Agent Skill Runbook"), "mimeType": "text/markdown" },
-                    { "uri": format!("{scheme}://docs/llms.txt"), "name": "LLM Discovery Index", "mimeType": "text/plain" },
-                    { "uri": format!("{scheme}://status/summary"), "name": "Live Traffic & Engine Stats Summary", "mimeType": "application/json" },
-                    { "uri": format!("{scheme}://policy/egress.yaml"), "name": "Active Egress Policy YAML", "mimeType": "text/yaml" },
-                    { "uri": format!("{scheme}://rules/rewrites.yaml"), "name": "Active Match & Replace / Find & Block Rules", "mimeType": "text/yaml" }
-                ]
-            }))
-        }
-        "resources/read" => {
-            let uri = req
-                .params
-                .get("uri")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let slug = state.config.read().unwrap().brand.slug.clone();
-            let path = uri
-                .strip_prefix(&format!("{slug}://"))
-                .unwrap_or("");
-            match path {
-                "docs/skill.md" => ok_resp(json!({
-                    "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": SKILL_MD }]
-                })),
-                "docs/llms.txt" => ok_resp(json!({
-                    "contents": [{ "uri": uri, "mimeType": "text/plain", "text": SKILL_MD }]
-                })),
-                "status/summary" => {
-                    let st = state.collector.stats();
-                    let txt = serde_json::to_string_pretty(&st).unwrap_or_default();
-                    ok_resp(json!({
-                        "contents": [{ "uri": uri, "mimeType": "application/json", "text": txt }]
-                    }))
-                }
-                "policy/egress.yaml" => {
-                    let raw = state.policy_raw.read().unwrap().clone();
-                    ok_resp(json!({
-                        "contents": [{ "uri": uri, "mimeType": "text/yaml", "text": raw }]
-                    }))
-                }
-                "rules/rewrites.yaml" => {
-                    let rules = state.rewrites.read().unwrap().clone();
-                    let txt = serde_saphyr::to_string(&rules).unwrap_or_default();
-                    ok_resp(json!({
-                        "contents": [{ "uri": uri, "mimeType": "text/yaml", "text": txt }]
-                    }))
-                }
-                _ => err_resp(-32602, format!("Unknown resource URI '{uri}'")),
-            }
-        }
-        "prompts/list" => ok_resp(json!({
-            "prompts": [
-                {
-                    "name": "block-pattern-and-monitor",
-                    "description": "Set an active Find & Block rule across URI/headers/body and monitor live traffic for hits."
-                },
-                {
-                    "name": "sinkhole-telemetry-endpoints",
-                    "description": "Load vendored telemetry fixtures and sinkhole noisy beacon endpoints with synthetic 200 OK."
-                }
-            ]
-        })),
-        other => err_resp(-32601, format!("Method '{other}' not found on MCP server")),
-    }
-}
-
 async fn ws_flows(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    if !check_same_origin(&headers) {
+        return forbidden_origin();
+    }
     if !check_auth(&state, &headers, q.get("token").map(|s| s.as_str())) {
         return unauthorized();
     }
@@ -4932,7 +4497,12 @@ async fn handle_ws_client(mut socket: WebSocket, state: Arc<AppState>) {
             msg = rx.recv() => {
                 match msg {
                     Ok(val) => {
-                        let txt = val.to_string();
+                        let out_val = if state.mask_secrets.load(Ordering::Relaxed) {
+                            crate::collector::mask_json_value(&val)
+                        } else {
+                            val
+                        };
+                        let txt = out_val.to_string();
                         if socket.send(Message::Text(txt.into())).await.is_err() {
                             break;
                         }

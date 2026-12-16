@@ -4,26 +4,22 @@ use crate::ai::semantic::{
 };
 use crate::ai::workbench::{LlmTelemetryMeta, PROMPT_INJECTION_GUARD_SYSTEM};
 use crate::collector::{
-    FlowQuery, FlowRecord, mask_json_value, mask_secret_text, scan_dlp, synthesize_flow_pcap_bytes,
+    FlowQuery, FlowRecord, mask_json_value, mask_secret_text, synthesize_flow_pcap_bytes,
 };
 use crate::config::{AppConfig, AppPaths, save_config};
 use crate::dissectors::{
-    CustomRule, CustomRulesFile, DissectionInput, delete_dissector_folder,
-    install_dissector_plugin, list_optional_dissector_plugins, load_dissector_catalog,
-    save_custom_rules, set_dissector_enabled,
+    CustomRule, CustomRulesFile, delete_dissector_folder, install_dissector_plugin,
+    list_optional_dissector_plugins, load_dissector_catalog, save_custom_rules,
+    set_dissector_enabled,
 };
 use crate::fingerprints::{
     FingerprintRule, atomic_save_fingerprints, evaluate_fingerprints, normalize_fingerprint_rule,
 };
-use crate::policy::{EgressPolicy, atomic_save_policy, build_rule_preview, evaluate_policy};
-use crate::proxy::{
-    MAX_BUFFERED_BODY_BYTES, ProxyContext, dissect_with_active_catalog, is_self_proxy_target,
-    reload_dissector_catalog, send_upstream_request,
-};
+use crate::policy::{EgressPolicy, atomic_save_policy, build_rule_preview};
+use crate::proxy::{GovernedReplayInput, ProxyContext, ReplayError, execute_governed_replay};
 use crate::rewrite::{RewriteRule, atomic_save_rules, dry_run_test, normalize_rule};
 use crate::sharkd::SharkdBridge;
-use crate::time_util::{now_rfc3339, now_rfc3339_and_epoch};
-use http_body_util::{BodyExt, Limited};
+use crate::time_util::now_rfc3339;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -500,7 +496,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
                 "properties": {
                     "limit": { "type": "integer", "default": 50 },
                     "rule_name": { "type": "string", "description": "Optional filter by rule name or ID" },
-                    "action": { "type": "string", "enum": ["replace", "block", "sinkhole"] }
+                    "action": { "type": "string", "enum": ["replace", "block", "sinkhole", "respond"] }
                 }
             }),
         },
@@ -880,172 +876,30 @@ pub async fn execute_tool(
                     .map(|f| f.req_body_preview.as_bytes().to_vec())
                     .unwrap_or_default()
             };
-            let is_tls = scheme.eq_ignore_ascii_case("https") || port == 443;
-            {
-                let cfg_snap = harness
-                    .config
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if is_self_proxy_target(&cfg_snap, &host, port) {
-                    return Err(format!(
-                        "Refused self-proxy replay loop targeting own proxy listener ({host}:{port})"
-                    ));
-                }
-            }
-            let eval = {
-                let pol = harness.policy.read().unwrap_or_else(|e| e.into_inner());
-                evaluate_policy(
-                    &pol,
-                    &host,
-                    Some("ggate-replay"),
-                    is_tls.then_some(host.as_str()),
-                    Some(&path),
-                )
-            };
-            let req_preview = crate::proxy::preview_bytes(&body_bytes, 65_536);
-            let dlp_alerts = scan_dlp(&headers, &req_preview);
-            if !eval.allowed {
-                let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
-                harness.collector.record(FlowRecord {
-                    id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-                    timestamp,
-                    ts_epoch,
-                    proto: "HTTP/1.1".to_string(),
+            let out = execute_governed_replay(
+                &harness.proxy_ctx,
+                GovernedReplayInput {
                     method: method.clone(),
                     scheme: scheme.clone(),
                     host: host.clone(),
-                    sni: if is_tls { host.clone() } else { String::new() },
+                    port,
                     path: path.clone(),
-                    dst_ip: String::new(),
-                    dst_port: port,
-                    src_port: 0,
-                    process: "ggate-replay".to_string(),
-                    pid: std::process::id(),
-                    uid: None,
-                    container: None,
-                    status_code: 403,
-                    duration_ms: 0,
-                    req_bytes: body_bytes.len(),
-                    resp_bytes: 0,
-                    verdict: "BLOCKED".to_string(),
-                    rule_name: eval.rule_name.clone(),
-                    reason: eval.reason.clone(),
-                    req_headers: headers,
-                    resp_headers: Vec::new(),
-                    req_body_preview: req_preview,
-                    resp_body_preview: String::new(),
-                    req_body_b64: None,
-                    resp_body_b64: None,
-                    dlp_alerts,
-                    rewrites: Vec::new(),
-                    matched_fingerprints: Vec::new(),
-                    dissection: None,
-                    pinned: false,
-                    passthrough: false,
-                });
-                return Err(format!(
-                    "Replay blocked by egress policy ({}): {}",
-                    eval.rule_name, eval.reason
-                ));
-            }
-
-            let req_ct = headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            let prefer_h2 = req_ct.to_ascii_lowercase().contains("application/grpc")
-                || req_ct.to_ascii_lowercase().contains("application/connect+");
-            let started = std::time::Instant::now();
-            let (resp, dst_ip, h2) = send_upstream_request(
-                &harness.proxy_ctx,
-                is_tls,
-                prefer_h2,
-                &host,
-                port,
-                &method,
-                &path,
-                &headers,
-                body_bytes.clone(),
+                    headers,
+                    body: body_bytes,
+                    prefer_h2: None,
+                    source_reason: "Replayed flow via AI/MCP tool".to_string(),
+                },
             )
             .await
-            .map_err(|e| format!("Replay failed: {e}"))?;
-            let status = resp.status().as_u16();
-            let mut r_hdrs: Vec<(String, String)> = resp
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
-                .collect();
-            let collected = Limited::new(resp.into_body(), MAX_BUFFERED_BODY_BYTES)
-                .collect()
-                .await
-                .map(|c| c.to_bytes().to_vec())
-                .unwrap_or_default();
-            let resp_ct = r_hdrs
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            let dissection = {
-                let custom = harness.custom_rules.read().unwrap_or_else(|e| e.into_inner());
-                dissect_with_active_catalog(
-                    &DissectionInput {
-                        method: &method,
-                        host: &host,
-                        path: &path,
-                        req_headers: &headers,
-                        req_content_type: &req_ct,
-                        req_body: &body_bytes,
-                        resp_content_type: &resp_ct,
-                        resp_body: &collected,
-                    },
-                    &custom,
-                )
-            };
-            let preview = crate::proxy::preview_bytes(&collected, 8000);
-            let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
-            harness.collector.record(FlowRecord {
-                id: format!("fl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-                timestamp,
-                ts_epoch,
-                proto: if h2 { "HTTP/2" } else { "HTTP/1.1" }.to_string(),
-                method: method.clone(),
-                scheme: scheme.clone(),
-                host: host.clone(),
-                sni: if is_tls { host.clone() } else { String::new() },
-                path: path.clone(),
-                dst_ip: dst_ip.clone(),
-                dst_port: port,
-                src_port: 0,
-                process: "ggate-replay".to_string(),
-                pid: std::process::id(),
-                uid: None,
-                container: None,
-                status_code: status,
-                duration_ms: started.elapsed().as_millis() as u64,
-                req_bytes: body_bytes.len(),
-                resp_bytes: collected.len(),
-                verdict: if !dlp_alerts.is_empty() && eval.verdict == "ALLOWED" {
-                    "DLP_ALERT".to_string()
-                } else {
-                    eval.verdict
-                },
-                rule_name: eval.rule_name,
-                reason: "Replayed flow via AI/MCP tool".to_string(),
-                req_headers: headers,
-                resp_headers: r_hdrs.clone(),
-                req_body_preview: req_preview,
-                resp_body_preview: preview.clone(),
-                req_body_b64: None,
-                resp_body_b64: None,
-                dlp_alerts,
-                rewrites: Vec::new(),
-                matched_fingerprints: Vec::new(),
-                dissection: Some(dissection),
-                pinned: false,
-                passthrough: false,
-            });
+            .map_err(|e| match e {
+                ReplayError::SelfLoop(m) | ReplayError::PolicyBlocked(m) => m,
+                ReplayError::Upstream(m) => format!("Replay failed: {m}"),
+            })?;
+            let status = out.status_code;
+            let dst_ip = out.dst_ip;
+            let h2 = out.negotiated_h2;
+            let mut r_hdrs = out.headers;
+            let preview = crate::proxy::preview_bytes(&out.body, 8000);
             let safe_preview = if mask_secrets {
                 mask_secret_text(&preview)
             } else {
@@ -1705,7 +1559,7 @@ pub async fn execute_tool(
                 enabled,
             )
             .map_err(|e| e.to_string())?;
-            reload_dissector_catalog(catalog.clone());
+            harness.proxy_ctx.reload_dissector_catalog(catalog.clone());
             ui_actions.push(json!({ "type": "refresh_rules", "layer": "dissectors" }));
             Ok(json!({ "ok": true, "dissector": updated, "count": catalog.len() }))
         }
@@ -1722,7 +1576,7 @@ pub async fn execute_tool(
                     let (installed, catalog) =
                         install_dissector_plugin(&harness.paths.dissectors_dir, &id)
                             .map_err(|e| e.to_string())?;
-                    reload_dissector_catalog(catalog.clone());
+                    harness.proxy_ctx.reload_dissector_catalog(catalog.clone());
                     ui_actions.push(json!({ "type": "refresh_rules", "layer": "dissectors" }));
                     Ok(json!({
                         "installed": true,
@@ -1735,7 +1589,7 @@ pub async fn execute_tool(
                         .ok_or_else(|| "id is required for remove".to_string())?;
                     let catalog = delete_dissector_folder(&harness.paths.dissectors_dir, &id)
                         .map_err(|e| e.to_string())?;
-                    reload_dissector_catalog(catalog.clone());
+                    harness.proxy_ctx.reload_dissector_catalog(catalog.clone());
                     ui_actions.push(json!({ "type": "refresh_rules", "layer": "dissectors" }));
                     Ok(json!({
                         "removed": id,
@@ -1871,6 +1725,13 @@ pub async fn execute_tool(
                         .is_none_or(|af| h.action.eq_ignore_ascii_case(af))
                 })
                 .take(limit)
+                .map(|h| {
+                    if mask_secrets {
+                        crate::collector::mask_rewrite_hit(h)
+                    } else {
+                        h
+                    }
+                })
                 .collect();
             Ok(json!({ "count": hits.len(), "hits": hits }))
         }

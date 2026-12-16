@@ -2541,7 +2541,9 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
   box-shadow: var(--shadow);
   font-size: 0.8rem;
   line-height: 1.5;
+  pointer-events: none;
 }
+.tip-popover.tip-pinned { pointer-events: auto; }
 .tip-popover-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; }
 .tip-popover-head strong { font-size: 0.84rem; color: var(--accent-ink); }
 .tip-close { background: transparent; border: none; color: var(--ink-3); cursor: pointer; font-size: 1.1rem; line-height: 1; padding: 0 2px; }

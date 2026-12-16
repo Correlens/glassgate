@@ -3,7 +3,7 @@ use crate::config::{AppConfig, AppPaths, effective_user_home};
 use crate::host::manifest::{AlterationKind, SystemManifest};
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, Limited};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
@@ -59,7 +59,7 @@ pub async fn check_for_update(cfg: &AppConfig) -> UpdateCheckResult {
                 .trim_start_matches('v')
                 .to_string();
             let html_url = parsed["html_url"].as_str().map(String::from);
-            let newer = !tag.is_empty() && tag != APP_VERSION;
+            let newer = is_newer_semver(&tag, APP_VERSION);
             UpdateCheckResult {
                 current_version: APP_VERSION.to_string(),
                 latest_version: if tag.is_empty() {
@@ -209,10 +209,13 @@ async fn fetch_github_json(path: &str, token: Option<&str>) -> Result<(u16, Stri
     .await
     .context("connect timeout")??;
     let server_name = "api.github.com".try_into().context("server name")?;
-    let tls = connector
-        .connect(server_name, tcp)
-        .await
-        .context("tls handshake")?;
+    let tls = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        connector.connect(server_name, tcp),
+    )
+    .await
+    .context("tls handshake timeout")?
+    .context("tls handshake")?;
 
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
     tokio::spawn(async move {
@@ -232,6 +235,34 @@ async fn fetch_github_json(path: &str, token: Option<&str>) -> Result<(u16, Stri
         .send_request(req.body(Empty::<Bytes>::new())?)
         .await?;
     let status = resp.status().as_u16();
-    let body = resp.into_body().collect().await?.to_bytes();
+    let body = Limited::new(resp.into_body(), 2 * 1024 * 1024)
+        .collect()
+        .await
+        .map_err(|e| anyhow::anyhow!("read GitHub release body: {e}"))?
+        .to_bytes();
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
+}
+
+fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64, bool)> {
+    let clean = v.trim().trim_start_matches('v');
+    if clean.is_empty() {
+        return None;
+    }
+    let (core, prerelease) = match clean.split_once('-') {
+        Some((c, pre)) => (c, !pre.is_empty()),
+        None => (clean.split('+').next().unwrap_or(clean), false),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch, !prerelease))
+}
+
+/// Returns true strictly when candidate is a higher semantic version than current.
+pub fn is_newer_semver(candidate: &str, current: &str) -> bool {
+    match (parse_semver_tuple(candidate), parse_semver_tuple(current)) {
+        (Some(cand), Some(cur)) => cand > cur,
+        _ => false,
+    }
 }

@@ -165,6 +165,45 @@ fn default_rule_action() -> String {
     "replace".to_string()
 }
 
+/// Typed rule action classification for Match & Act rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleAction {
+    Replace,
+    Block,
+    Sinkhole,
+    Respond,
+}
+
+impl RuleAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "replace" => Some(Self::Replace),
+            "block" => Some(Self::Block),
+            "sinkhole" => Some(Self::Sinkhole),
+            "respond" => Some(Self::Respond),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Block => "block",
+            Self::Sinkhole => "sinkhole",
+            Self::Respond => "respond",
+        }
+    }
+
+    pub fn is_local_reply(self) -> bool {
+        matches!(self, Self::Sinkhole | Self::Respond)
+    }
+
+    pub fn stops_forwarding(self) -> bool {
+        matches!(self, Self::Block | Self::Sinkhole | Self::Respond)
+    }
+}
+
 /// Explicit HTTP response returned locally; never interpreted as executable content.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalResponse {
@@ -230,12 +269,16 @@ pub struct RewriteRule {
 }
 
 impl RewriteRule {
+    pub fn parsed_action(&self) -> RuleAction {
+        RuleAction::parse(&self.action).unwrap_or(RuleAction::Replace)
+    }
+
     pub fn is_block(&self) -> bool {
-        self.action.eq_ignore_ascii_case("block") || self.is_sinkhole()
+        self.parsed_action().stops_forwarding()
     }
 
     pub fn is_sinkhole(&self) -> bool {
-        self.action.eq_ignore_ascii_case("sinkhole") || self.action.eq_ignore_ascii_case("respond")
+        self.parsed_action().is_local_reply()
     }
 }
 
@@ -493,9 +536,10 @@ pub fn normalize_rule(mut r: RewriteRule) -> Result<RewriteRule> {
     if r.action.is_empty() {
         r.action = "replace".to_string();
     }
-    if !matches!(r.action.as_str(), "replace" | "block" | "sinkhole" | "respond") {
+    let Some(act_enum) = RuleAction::parse(&r.action) else {
         anyhow::bail!("action must be replace, block, sinkhole, or respond");
-    }
+    };
+    r.action = act_enum.as_str().to_string();
     if r.action == "respond" && r.local_response.is_none() { anyhow::bail!("Respond locally requires local_response"); }
     if let Some(ref response) = r.local_response {
         response.validate()?;
@@ -517,6 +561,8 @@ pub fn normalize_rule(mut r: RewriteRule) -> Result<RewriteRule> {
         "regex" => {
             RegexBuilder::new(&r.pattern)
                 .case_insensitive(!r.case_sensitive)
+                .size_limit(2 * 1024 * 1024)
+                .dfa_size_limit(2 * 1024 * 1024)
                 .build()
                 .map_err(|e| anyhow::anyhow!("Invalid regex: {e}"))?;
         }
