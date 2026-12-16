@@ -44,7 +44,7 @@ tower-http = { version = "0.6", features = ["set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.13", features = ["v4"] }
-webpki-roots = "0.26"
+webpki-roots = "1.0"
 zstd = "0.13"
 
 [build-dependencies]
