@@ -5,6 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
+### Security
+
+- **Protected saved AI keys on endpoint edits**: Changing an LLM or Decision endpoint URL now requires re-entering (or clearing) the API key so a stored key is never sent to a different host, and credential files are confined to `$ENV_VAR` or `creds/`.
+- **Complete `Mask: ON` redaction**: Secret masking now covers live WebSocket flow updates, Match & Act rule hits, violation logs, AI Decision summaries, and MCP `get_rewrite_hits` (which also supports `action: "respond"`).
+- **Loopback & DNS-rebinding guards**: Blocked replay and upstream connections targeting Glassgate's Web UI port, loopback DNS rebinding, and `169.254.169.254`; enforced `Origin` checks on `/ws/flows`, loopback `Host` checks, `16 MiB` API body limits, and `2 MiB` regex compilation limits.
+
+### Performance & Reliability
+
+- **Background persistence & isolated pools**: Moved flow archiving, log appends, and PCAP writes onto a background worker thread, and isolated upstream HTTP/1.1, HTTP/2, mTLS, and dissector state per proxy instance.
+- **Fast Linux socket attribution & unified replay**: Added a `NETLINK_SOCK_DIAG` kernel lookup fast path before `/proc` fallback, bounded router UDP DNS concurrency, unified Web and MCP governed replay, and split `proxy` and `web` internals into focused submodules.
+- **UI & updater polish**: Kept sidebar hover tooltips clear of adjacent navigation items and switched `ggate update --check` to semantic version comparison.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
