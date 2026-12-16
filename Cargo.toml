@@ -45,7 +45,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.13", features = ["v4"] }
 webpki-roots = "0.26"
-zstd = "0.13"
+zstd = "0.14"
 
 [build-dependencies]
 toml = "0.8"
