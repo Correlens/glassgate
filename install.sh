@@ -141,8 +141,17 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
     exit 1
   fi
 
-  # Try prebuilt Linux release tarball first unless --source was requested
-  if [[ "$FORCE_SOURCE" -eq 0 && "$UNAME_S" == "Linux" ]] && command -v curl >/dev/null 2>&1; then
+  # macOS never silently falls back to a source build.
+  macos_release_error() {
+    printf 'Error: %s\n' "$1" >&2
+    echo "Check https://github.com/Correlens/glassgate/releases/latest for macOS assets." >&2
+    echo "To build explicitly with Xcode tools, Git and Rust/Cargo, replace '| bash' with '| bash -s -- --source'." >&2
+    exit 1
+  }
+
+  REL_OS=""
+  case "$UNAME_S" in Linux) REL_OS=linux ;; Darwin) REL_OS=macos ;; esac
+  if [[ "$FORCE_SOURCE" -eq 0 && -n "$REL_OS" ]] && command -v curl >/dev/null 2>&1; then
     REL_ARCH=""
     case "$UNAME_M" in
       x86_64|amd64) REL_ARCH="x86_64" ;;
@@ -150,19 +159,44 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
     esac
     if [[ -n "$REL_ARCH" ]]; then
       TAG_NAME="$(curl -fsSL "$RELEASE_API" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+      if [[ "$REL_OS" == "macos" && ! "$TAG_NAME" =~ ^v[[:alnum:]][[:alnum:]._-]*$ ]]; then
+        macos_release_error "Could not resolve a valid latest release tag."
+      fi
       if [[ -n "$TAG_NAME" ]]; then
         TMP_REL="$(mktemp -d)"
-        TAR_NAME="glassgate-${TAG_NAME}-linux-${REL_ARCH}.tar.gz"
+        trap 'rm -rf -- "$TMP_REL"' EXIT
+        TAR_NAME="glassgate-${TAG_NAME}-${REL_OS}-${REL_ARCH}.tar.gz"
         BASE_DL="https://github.com/Correlens/glassgate/releases/download/${TAG_NAME}"
         if curl -fsSL "${BASE_DL}/${TAR_NAME}" -o "${TMP_REL}/${TAR_NAME}" 2>/dev/null; then
-          if curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
-            (cd "$TMP_REL" && sha256sum -c "${TAR_NAME}.sha256")
+          if [[ "$REL_OS" == "macos" ]]; then
+            if ! curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
+              macos_release_error "Required checksum not available for ${TAR_NAME}; nothing installed."
+            fi
+            EXPECTED_SHA="$(awk 'NR==1 { print tolower($1) }' "${TMP_REL}/${TAR_NAME}.sha256")"
+            if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+              macos_release_error "Invalid SHA-256 checksum for ${TAR_NAME}; nothing installed."
+            fi
+            if ! ACTUAL_SHA="$(shasum -a 256 "${TMP_REL}/${TAR_NAME}" | awk '{ print $1 }')" ||
+               [[ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]]; then
+              macos_release_error "SHA-256 checksum mismatch for ${TAR_NAME}; nothing installed."
+            fi
+            echo "==> Verified SHA-256 for ${TAR_NAME}"
+            # Extract only the expected payload and do not write archive member paths.
+            if ! tar -xOzf "${TMP_REL}/${TAR_NAME}" glassgate > "${TMP_REL}/glassgate" ||
+               [[ ! -s "${TMP_REL}/glassgate" ]]; then
+              macos_release_error "Missing glassgate binary in ${TAR_NAME}; nothing installed."
+            fi
+          else
+            if curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
+              (cd "$TMP_REL" && sha256sum -c "${TAR_NAME}.sha256")
+            fi
+            tar -xzf "${TMP_REL}/${TAR_NAME}" -C "$TMP_REL" glassgate
           fi
-          tar -xzf "${TMP_REL}/${TAR_NAME}" -C "$TMP_REL" glassgate
           chmod +x "${TMP_REL}/glassgate"
           mkdir -p "$INSTALL_DIR"
           mv -f "${TMP_REL}/glassgate" "$TARGET_BIN"
           rm -rf "$TMP_REL"
+          trap - EXIT
           REL_INST_ARGS=(install --no-copy --bin-dir "$INSTALL_DIR")
           [[ "$AUTOSTART" -eq 1 ]] && REL_INST_ARGS+=(--autostart)
           [[ "$USE_SYSTEMD" -eq 1 ]] && REL_INST_ARGS+=(--systemd)
@@ -176,7 +210,7 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
           [[ "$TRUST_CA" -eq 1 ]] && REL_INST_ARGS+=(--trust-ca)
           [[ "$PROVISION_TOOLS" -eq 1 ]] && REL_INST_ARGS+=(--provision-tools)
           "$TARGET_BIN" "${REL_INST_ARGS[@]}"
-          if [[ "$APPLY_CAPS" == "yes" ]]; then
+          if [[ "$REL_OS" == "linux" && "$APPLY_CAPS" == "yes" ]]; then
             SETCAP_BIN="$(find_sbin_tool setcap || true)"
             if [[ -n "$SETCAP_BIN" ]]; then
               if [[ "$(id -u)" -eq 0 ]]; then
@@ -193,12 +227,20 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
           fi
           exit 0
         fi
+        if [[ "$REL_OS" == "macos" ]]; then
+          macos_release_error "Could not download macOS release asset ${TAR_NAME}; nothing installed."
+        fi
         rm -rf "$TMP_REL"
+        trap - EXIT
       fi
     fi
   fi
 
-  # Fallback (or --source / macOS): clone or update repo and run local source install
+  if [[ "$FORCE_SOURCE" -eq 0 && "$REL_OS" == "macos" ]]; then
+    macos_release_error "The macOS binary installer requires curl and an Apple silicon or Intel x86_64 Mac."
+  fi
+
+  # Linux fallback or explicit --source: clone/update and build locally.
   if ! command -v git >/dev/null 2>&1; then
     echo "Error: git is required to install Glassgate from source." >&2
     exit 1

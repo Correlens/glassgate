@@ -103,7 +103,21 @@ Install and configure Glassgate from https://github.com/Correlens/glassgate on t
 curl -fsSL https://raw.githubusercontent.com/Correlens/glassgate/main/install.sh | bash
 ```
 
-Pass `-s -- --source` to compile from source with Cargo, or pass `--systemd --enable` to configure and start a user service.
+On macOS this installs the latest published archive for Apple silicon or Intel and requires
+its matching SHA-256 file. A normal install needs neither Git, Rust/Cargo, nor Xcode
+Command Line Tools. If a macOS archive or checksum is missing or fails verification,
+the installer stops; it does not switch to a source build. Linux keeps its existing install behavior.
+
+To explicitly build from source, install the prerequisites above and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Correlens/glassgate/main/install.sh | bash -s -- --source
+```
+
+The **Build macOS release assets** workflow produces separate ARM64 and x86_64 archives
+with checksums. Run it at the intended release ref, then attach both archive/checksum pairs
+to that release before advertising a default macOS binary install. The workflow does not
+publish anything. For a Linux user service, pass `--systemd --enable` explicitly.
 
 ### Option 3: Windows (PowerShell + WSL2)
 

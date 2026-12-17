@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Exercise the release selection and failure paths without network or real binaries."""
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+
+INSTALLER = Path(__file__).resolve().parents[1] / "install.sh"
+CURL = """#!/bin/bash
+set -eu
+url=""; dest=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -fsSL) shift ;;
+    -o) dest="$2"; shift 2 ;;
+    https://*) url="$1"; shift ;;
+    *) exit 99 ;;
+  esac
+done
+printf '%s\\n' "$url" >> "$TEST_LOG"
+case "$url" in
+  https://api.github.com/repos/Correlens/glassgate/releases/latest)
+    case "$CASE" in
+      noapi) exit 22 ;;
+      badtag) printf '{"tag_name": "../invalid"}\\n' ;;
+      *) printf '{"tag_name": "v0.5.0"}\\n' ;;
+    esac ;;
+  https://github.com/Correlens/glassgate/releases/download/v0.5.0/*.tar.gz)
+    [ "$CASE" != missing ] || exit 22
+    case "$CASE" in
+      badtar) cp "$ASSETS/badtar-${url##*/}" "$dest" ;;
+      *) cp "$ASSETS/${url##*/}" "$dest" ;;
+    esac ;;
+  https://github.com/Correlens/glassgate/releases/download/v0.5.0/*.tar.gz.sha256)
+    case "$CASE" in
+      nochecksum) exit 22 ;;
+      bad) printf '%064d  archive\\n' 0 > "$dest" ;;
+      malformed) printf 'not-a-checksum\\n' > "$dest" ;;
+      badtar) cp "$ASSETS/badtar-${url##*/}" "$dest" ;;
+      upper) tr 'a-f' 'A-F' < "$ASSETS/${url##*/}" > "$dest" ;;
+      *) cp "$ASSETS/${url##*/}" "$dest" ;;
+    esac ;;
+  *) exit 99 ;;
+esac
+"""
+
+
+def tool(path, body):
+    path.write_text("#!/bin/bash\n" + body)
+    path.chmod(0o755)
+
+
+def run(os_name, arch, scenario, expected, *, keep_old=False, source=False):
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        tools = work / "bin"
+        tools.mkdir()
+        (work / "tmp").mkdir()
+        (work / "home").mkdir()
+        (tools / "curl").write_text(CURL)
+        (tools / "curl").chmod(0o755)
+        tool(tools / "uname", 'case "$1" in -s) echo "$OS_STUB";; -m) echo "$ARCH_STUB";; esac\n')
+        tool(tools / "git", 'echo source-git >> "$TEST_LOG"; exit 42\n')
+        tool(tools / "cargo", 'echo unexpected-cargo >> "$TEST_LOG"; exit 45\n')
+        body = b'#!/bin/bash\nprintf "fixture %s\\n" "$*" >> "$TEST_LOG"\n'
+        asset_os = "linux" if os_name == "Linux" else "macos"
+        asset_name = f"glassgate-v0.5.0-{asset_os}-{arch}.tar.gz"
+        archive = work / asset_name
+        with tarfile.open(archive, "w:gz") as tar:
+            for member_name, payload, mode in [
+                ("glassgate", body, 0o755),
+                ("LICENSE", b"Apache-2.0\n", 0o644),
+                ("../evil-traversal-test", b"nope\n", 0o644),
+            ]:
+                metadata = tarfile.TarInfo(member_name)
+                metadata.size = len(payload)
+                metadata.mode = mode
+                tar.addfile(metadata, io.BytesIO(payload))
+        archive.with_suffix(".gz.sha256").write_text(
+            hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + asset_name + "\n"
+        )
+        badtar_archive = work / f"badtar-{asset_name}"
+        with tarfile.open(badtar_archive, "w:gz") as tar:
+            metadata = tarfile.TarInfo("README.md")
+            metadata.size = 6
+            metadata.mode = 0o644
+            tar.addfile(metadata, io.BytesIO(b"hello\n"))
+        (work / f"badtar-{asset_name}.sha256").write_text(
+            hashlib.sha256(badtar_archive.read_bytes()).hexdigest() + "  " + asset_name + "\n"
+        )
+        log = work / "fetch.log"
+        home = work / "home"
+        installed = home / ".local/bin/glassgate"
+        if keep_old:
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(b"untouched\n")
+        env = dict(PATH=f"{tools}:/usr/bin:/bin", HOME=str(home), TMPDIR=str(work / "tmp"),
+                   TEST_LOG=str(log), OS_STUB=os_name, ARCH_STUB=arch, CASE=scenario, ASSETS=str(work))
+        result = subprocess.run(
+            ["/bin/bash", "-s", "--", *(["--source"] if source else [])],
+            input=INSTALLER.read_text(), text=True, capture_output=True, env=env, check=False,
+        )
+        stdout, stderr = result.stdout, result.stderr
+        requests = log.read_text() if log.exists() else ""
+        if expected == "success":
+            assert result.returncode == 0 and installed.read_bytes() == body, (stdout, stderr)
+            assert f"/{asset_name}\n" in requests, requests
+            assert f"fixture install --no-copy --bin-dir {home / '.local/bin'} --aliases\n" in requests, requests
+            assert not (work / "evil-traversal-test").exists()
+            assert not (home / ".local/bin/evil-traversal-test").exists()
+        elif expected == "source":
+            assert result.returncode == 42 and "source-git\n" in requests, (stdout, stderr, requests)
+        else:
+            assert result.returncode == 1 and expected in stderr, (stdout, stderr)
+            assert b"untouched\n" == installed.read_bytes() if keep_old else not installed.exists()
+        assert "unexpected-cargo" not in requests
+        assert ("source-git" in requests) == (expected == "source")
+        assert not list((work / "tmp").iterdir()), "release temp directory was not cleaned"
+        print(f"PASS {os_name} {arch}: {scenario} => {expected}")
+
+
+if __name__ == "__main__":
+    run("Darwin", "arm64", "good", "success")
+    run("Darwin", "arm64", "upper", "success")
+    run("Darwin", "x86_64", "good", "success")
+    run("Darwin", "arm64", "missing", "Could not download macOS release asset")
+    run("Darwin", "arm64", "nochecksum", "Required checksum not available")
+    run("Darwin", "arm64", "malformed", "Invalid SHA-256 checksum")
+    run("Darwin", "arm64", "bad", "SHA-256 checksum mismatch", keep_old=True)
+    run("Darwin", "arm64", "badtar", "Missing glassgate binary in", keep_old=True)
+    run("Darwin", "arm64", "noapi", "Could not resolve a valid latest release tag")
+    run("Darwin", "arm64", "badtag", "Could not resolve a valid latest release tag")
+    run("Darwin", "i386", "good", "requires curl and an Apple silicon or Intel x86_64 Mac")
+    run("Darwin", "arm64", "good", "source", source=True)
+    run("Linux", "x86_64", "good", "success")
+    run("Linux", "arm64", "good", "success")
+    run("Linux", "x86_64", "missing", "source")

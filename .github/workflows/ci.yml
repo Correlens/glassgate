@@ -40,6 +40,7 @@ jobs:
             bash -n "$f"
           done
           node --check assets/static/app.js docs/site/site.js docs/site/tui.js docs/site/preview-demo/demo.js
+          python3 scripts/test-binary-installer.py
 
       - name: Rust Clippy lints
         run: cargo clippy --all-targets --locked -- -D warnings
