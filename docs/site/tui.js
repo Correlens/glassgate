@@ -64,23 +64,31 @@
     updateStatus();
   }
 
+  function cleanUpModal(modal) {
+    if (!modalRef || modalRef.modal !== modal) return;
+    var opener = modalRef.opener;
+    modalRef = null;
+    modal.remove();
+    document.body.classList.remove("has-window");
+    if (opener && opener.isConnected) opener.focus();
+  }
+
   function closeModal() {
     if (!modalRef) return;
-    document.removeEventListener("keydown", modalRef.onKey, true);
-    modalRef.overlay.remove();
-    document.body.classList.remove("has-window");
-    if (modalRef.opener && typeof modalRef.opener.focus === "function") modalRef.opener.focus();
-    modalRef = null;
+    var modal = modalRef.modal;
+    if (modal.open) modal.close();
+    cleanUpModal(modal);
   }
 
   function openModal(opener) {
     closeModal();
     saveState();
-    var overlay = el("div", "win-overlay");
-    var modal = el("div", "win win-browser");
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-modal", "true");
+    var modal = el("dialog", "win win-browser");
     modal.setAttribute("aria-label", "Glassgate Web Inspector Preview");
+    if (typeof modal.showModal !== "function") {
+      window.location.assign(PREVIEW_HREF);
+      return;
+    }
 
     var bar = el("div", "win-bar");
     var id = el("div", "win-id");
@@ -111,14 +119,17 @@
     frame.title = "Glassgate Web Inspector preview";
     body.appendChild(frame);
     modal.appendChild(body);
-    overlay.appendChild(modal);
-    overlay.addEventListener("click", function (ev) { if (ev.target === overlay) closeModal(); });
-
-    function onKey(ev) { if (ev.key === "Escape") { ev.preventDefault(); closeModal(); } }
-    document.addEventListener("keydown", onKey, true);
-    document.body.appendChild(overlay);
+    modal.addEventListener("close", function () { cleanUpModal(modal); });
+    modal.addEventListener("click", function (ev) {
+      if (ev.target !== modal) return;
+      var rect = modal.getBoundingClientRect();
+      if (ev.clientX < rect.left || ev.clientX > rect.right ||
+          ev.clientY < rect.top || ev.clientY > rect.bottom) closeModal();
+    });
+    document.body.appendChild(modal);
+    modalRef = { modal: modal, frame: frame, opener: opener || null };
+    modal.showModal();
     document.body.classList.add("has-window");
-    modalRef = { overlay: overlay, frame: frame, onKey: onKey, opener: opener || null };
     close.focus();
   }
 
@@ -233,7 +244,7 @@
         verdict: "SINKHOLED",
         proto: "OTLP"
       });
-      pushLog("[ggate] Applied AI-era template 'all-learned-telemetry' (deduplicated)");
+      pushLog("[ggate] Applied egress template 'all-learned-telemetry' (deduplicated)");
       saveState();
       appendRow("good", "Merged template 'all-learned-telemetry' into egress.yaml (0 duplicates) and live-reloaded.");
     } else if (norm === "ggate dissectors list") {
@@ -256,7 +267,8 @@
 
   window.addEventListener("message", function (ev) {
     if (ev.origin !== window.location.origin) return;
-    if (!ev.source || (ev.source !== window.parent && ev.source !== window.frames[0])) return;
+    if (!modalRef || ev.source !== modalRef.frame.contentWindow) return;
+    if (ev.data && ev.data.type === "demo-close") { closeModal(); return; }
     if (ev.data && ev.data.type === "demo-state" && ev.data.state) {
       state = validatedState(ev.data.state);
       updateStatus();

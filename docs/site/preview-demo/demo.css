@@ -42,3 +42,8 @@ th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line
 th { font-family: var(--mono); font-size: 0.74rem; color: var(--ink-3); text-transform: uppercase; }
 .mono { font-family: var(--mono); }
 .logs { font-family: var(--mono); font-size: 0.8rem; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 4px; color: var(--ink-2); max-height: 150px; overflow-y: auto; }
+
+.table-region { max-width: 100%; overflow-x: auto; }
+.table-region table { min-width: 38rem; }
+.card, .head > *, .row > * { min-width: 0; }
+.row .sub, .logs { overflow-wrap: anywhere; }

@@ -67,6 +67,13 @@
     }
   });
 
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && window.parent !== window) {
+      ev.preventDefault();
+      window.parent.postMessage({ type: "demo-close" }, window.location.origin);
+    }
+  });
+
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -83,6 +90,7 @@
   function render() {
     var root = document.getElementById("app");
     if (!root) return;
+    var focusedControl = root.contains(document.activeElement) ? document.activeElement.getAttribute("data-control") : null;
     root.textContent = "";
 
     // 1. Engine & Mode Header
@@ -97,6 +105,7 @@
     ["proxy", "transparent", "portal"].forEach(function (m) {
       var b = el("button", state.running && state.mode === m ? "btn btn-accent" : "btn", m.toUpperCase());
       b.type = "button";
+      b.setAttribute("data-control", m);
       b.addEventListener("click", function () {
         state.running = true;
         state.mode = m;
@@ -108,6 +117,7 @@
     });
     var stopBtn = el("button", state.running ? "btn btn-crit" : "btn btn-accent", state.running ? "Stop Proxy" : "Start Proxy");
     stopBtn.type = "button";
+    stopBtn.setAttribute("data-control", "toggle-proxy");
     stopBtn.addEventListener("click", function () {
       state.running = !state.running;
       if (!state.running) state.mode = "off";
@@ -127,6 +137,7 @@
     fHead.appendChild(el("h2", "", "Live L7 Flows"));
     var simBtn = el("button", "btn btn-accent", "Simulate Blocked Request");
     simBtn.type = "button";
+    simBtn.setAttribute("data-control", "sample-request");
     simBtn.addEventListener("click", function () {
       state.flows.unshift({
         id: "f-" + (105 + state.flows.length),
@@ -164,26 +175,32 @@
       tbody.appendChild(tr);
     });
     tbl.appendChild(tbody);
-    flowsCard.appendChild(tbl);
+    var tableRegion = el("div", "table-region");
+    tableRegion.setAttribute("role", "region");
+    tableRegion.setAttribute("aria-label", "Sample flows table");
+    tableRegion.tabIndex = 0;
+    tableRegion.appendChild(tbl);
+    flowsCard.appendChild(tableRegion);
     root.appendChild(flowsCard);
 
     // 3. Find & Block Rules + Fixtures
     var rulesCard = el("section", "card");
     var rHead = el("div", "head");
-    rHead.appendChild(el("h2", "", "Find & Block Rules (" + (state.blockRules || []).length + ") · Fixtures: " + (state.fixturesApplied || []).join(", ")));
+    rHead.appendChild(el("h2", "", "Find & Block Rules (" + (state.blockRules || []).length + ") · Templates: " + (state.fixturesApplied || []).join(", ")));
     var addRuleBtn = el("button", "btn", "+ Add URI+Body Block Rule");
     addRuleBtn.type = "button";
+    addRuleBtn.setAttribute("data-control", "add-rule");
     addRuleBtn.addEventListener("click", function () {
       state.blockRules.unshift({
         id: "rw-" + (state.blockRules.length + 1),
-        name: "Block Bearer Leak",
+        name: "Block Sample Token",
         action: "block",
-        part: "headers,body",
+        part: "uri,body",
         pattern: "TEST_SECRET_[0-9]+",
         enabled: true,
         hits: 0
       });
-      state.logs.push("[panel] Added Find & Block rule 'Block Bearer Leak'");
+      state.logs.push("[panel] Added Find & Block rule 'Block Sample Token'");
       saveState();
       render();
     });
@@ -206,6 +223,12 @@
     (state.logs || []).slice(-10).forEach(function (line) { box.appendChild(el("div", "", line)); });
     logCard.appendChild(box);
     root.appendChild(logCard);
+    if (focusedControl) {
+      var replacement = Array.prototype.find.call(root.querySelectorAll("[data-control]"), function (node) {
+        return node.getAttribute("data-control") === focusedControl;
+      });
+      if (replacement) replacement.focus({ preventScroll: true });
+    }
   }
 
   render();

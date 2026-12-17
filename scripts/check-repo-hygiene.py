@@ -80,7 +80,7 @@ def main() -> int:
             rel_html = html_file.relative_to(ROOT)
             for tag_re, label in [
                 (r'<script[^>]+src=["\'](https?:|//)', "external script"),
-                (r'<link[^>]+href=["\'](https?:|//)', "external stylesheet/font link"),
+                (r'<link(?![^>]*\brel=["\']canonical["\'])[^>]+href=["\'](https?:|//)', "external stylesheet/font link"),
                 (r'<img[^>]+src=["\'](https?:|//)', "external image"),
             ]:
                 if re.search(tag_re, html_text, re.I):

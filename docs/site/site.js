@@ -48,6 +48,22 @@
     });
   }
 
+  var menu = document.querySelector(".mobile-menu");
+  if (menu) {
+    menu.addEventListener("click", function (ev) {
+      if (ev.target.closest("a")) menu.open = false;
+    });
+    document.addEventListener("click", function (ev) {
+      if (menu.open && !menu.contains(ev.target)) menu.open = false;
+    });
+    menu.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && menu.open) {
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      }
+    });
+  }
+
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       return navigator.clipboard.writeText(text);
@@ -67,18 +83,25 @@
     });
   }
 
+  var copyStatus = document.getElementById("copy-status");
   Array.prototype.forEach.call(document.querySelectorAll(".copy[data-copy]"), function (btn) {
     var original = btn.textContent;
+    var resetTimer;
     btn.addEventListener("click", function () {
       var target = document.getElementById(btn.getAttribute("data-copy"));
       if (!target) return;
+      clearTimeout(resetTimer);
+      if (copyStatus) copyStatus.textContent = "";
       copyText(target.textContent.trim()).then(function () {
+        if (copyStatus) copyStatus.textContent = target.id === "cmd-agent" ? "Agent prompt copied." : "Command copied.";
         btn.textContent = "Copied";
         btn.classList.add("is-done");
       }, function () {
+        btn.classList.remove("is-done");
         btn.textContent = "Select it";
+        if (copyStatus) copyStatus.textContent = "Copy failed. Select and copy the text manually.";
       }).then(function () {
-        setTimeout(function () {
+        resetTimer = setTimeout(function () {
           btn.textContent = original;
           btn.classList.remove("is-done");
         }, 1600);
@@ -110,9 +133,10 @@
         if (j !== null) { ev.preventDefault(); select(tabs[j], true); }
       });
     });
-    if ((navigator.userAgent || "").indexOf("Windows") !== -1) {
-      var win = tabs.filter(function (t) { return t.id === "tab-win"; })[0];
-      if (win) select(win, false);
-    }
+    var ua = navigator.userAgent || "";
+    var preferred = /Windows/.test(ua) ? "tab-win" :
+      (/Macintosh/.test(ua) && !/iPhone|iPad|iPod/.test(ua) && navigator.maxTouchPoints < 2) ? "tab-mac" : "tab-linux";
+    var platformTab = tabs.filter(function (t) { return t.id === preferred; })[0];
+    if (platformTab) select(platformTab, false);
   });
 })();
