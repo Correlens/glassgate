@@ -77,20 +77,34 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         name: "Privilege / Elevation".into(),
         status: if runtime.can_elevate_from_ui {
             CheckStatus::Pass
+        } else if cfg!(target_os = "macos") {
+            CheckStatus::Info
         } else {
             CheckStatus::Warn
         },
-        detail: format!(
-            "strategy={:?}, CAP_NET_ADMIN={}, CAP_DAC_READ_SEARCH={}, desktop={}, pkexec={}, polkit_policy={}",
-            runtime.elevation_strategy,
-            runtime.cap_net_admin,
-            runtime.cap_dac_read_search,
-            runtime.has_desktop,
-            runtime.pkexec_path.as_deref().unwrap_or("missing"),
-            runtime.polkit_policy_installed
-        ),
+        detail: if cfg!(target_os = "macos") {
+            format!(
+                "macOS (uid={}) — explicit HTTP/SOCKS5 proxy mode active; Linux CAP_NET_ADMIN/Polkit not applicable.",
+                runtime.uid
+            )
+        } else {
+            format!(
+                "strategy={:?}, CAP_NET_ADMIN={}, CAP_DAC_READ_SEARCH={}, desktop={}, pkexec={}, polkit_policy={}",
+                runtime.elevation_strategy,
+                runtime.cap_net_admin,
+                runtime.cap_dac_read_search,
+                runtime.has_desktop,
+                runtime.pkexec_path.as_deref().unwrap_or("missing"),
+                runtime.polkit_policy_installed
+            )
+        },
         remediation: if runtime.can_elevate_from_ui {
             None
+        } else if cfg!(target_os = "macos") {
+            Some(format!(
+                "Optional: install auto-start LaunchAgent via `{} install --launchd --enable`.",
+                cfg.brand.cli_alias
+            ))
         } else if runtime.is_container {
             Some("Add --cap-add=NET_ADMIN for transparent mode, or continue using explicit HTTP/SOCKS5 proxy.".into())
         } else {
@@ -101,7 +115,7 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         },
     });
 
-    if cfg.socket_mark > 0 && !runtime.is_container {
+    if cfg!(target_os = "linux") && cfg.socket_mark > 0 && !runtime.is_container {
         let exe_path = std::env::current_exe()
             .ok()
             .and_then(|p| p.canonicalize().ok().or(Some(p)))
@@ -477,22 +491,38 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
 
     if !runtime.is_container {
         let svc = probe_service_status(cfg);
+        let svc_label = if cfg!(target_os = "macos") {
+            "launchd Service"
+        } else {
+            "Systemd Service"
+        };
+        let svc_remediation = if !svc.installed {
+            if cfg!(target_os = "macos") {
+                Some(format!(
+                    "Optional: install auto-start LaunchAgent via `{} install --launchd --enable`.",
+                    cfg.brand.cli_alias
+                ))
+            } else {
+                Some(format!(
+                    "Optional: install auto-start service via `{} install --systemd --enable` or `sudo {} install --systemd-system --enable`.",
+                    cfg.brand.cli_alias, cfg.brand.cli_alias
+                ))
+            }
+        } else if !svc.enabled {
+            Some(format!("Enable auto-start via `{} service enable`.", cfg.brand.cli_alias))
+        } else {
+            None
+        };
         checks.push(DoctorCheck {
             category: "runtime".into(),
-            name: "Systemd Service".into(),
+            name: svc_label.into(),
             status: if svc.installed && svc.active {
                 CheckStatus::Pass
             } else {
                 CheckStatus::Info
             },
             detail: svc.summary,
-            remediation: if !svc.installed {
-                Some(format!("Optional: install auto-start service via `{} install --systemd --enable` or `sudo {} install --systemd-system --enable`.", cfg.brand.cli_alias, cfg.brand.cli_alias))
-            } else if !svc.enabled {
-                Some(format!("Enable auto-start via `{} service enable`.", cfg.brand.cli_alias))
-            } else {
-                None
-            },
+            remediation: svc_remediation,
         });
     }
 
@@ -540,7 +570,7 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         remediation: None,
     });
 
-    if !runtime.is_container {
+    if !runtime.is_container && !cfg!(target_os = "macos") {
         let dns = sidecar_status(cfg, Some(paths));
         checks.push(DoctorCheck {
             category: "network".into(),
@@ -580,6 +610,8 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         },
         remediation: if sharkd_ok {
             None
+        } else if cfg!(target_os = "macos") {
+            Some("Install via `brew install wireshark` (provides sharkd) to enable on-demand Tier 2 Wireshark deep dissection.".into())
         } else {
             Some("Install via `sudo apt install tshark` (provides /usr/bin/sharkd) to enable on-demand Tier 2 Wireshark deep dissection.".into())
         },

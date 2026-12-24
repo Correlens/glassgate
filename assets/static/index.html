@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
   <title>Glassgate</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e131b'/%3E%3Ctext x='16' y='21' font-family='monospace' font-size='14' font-weight='700' text-anchor='middle' fill='%2338d39f'%3Egg%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
@@ -1298,7 +1299,7 @@
                           </select>
                         </label>
                         <label><span>Timeout (secs)</span>
-                          <input id="ai-dec-timeout" type="number" min="3" max="120" value="15" />
+                          <input id="ai-dec-timeout" type="number" min="3" max="120" value="45" />
                         </label>
                       </div>
                       <label><span>Provider Endpoint</span>
@@ -1316,7 +1317,7 @@
                           <span id="ai-dec-models-count" class="subtle mono"></span>
                         </span>
                         <div class="es-combo" data-combo="ai-dec-model">
-                          <input id="ai-dec-model" class="es-combo-input mono" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="ai-dec-model-listbox" spellcheck="false" autocomplete="off" placeholder="Select or type model ID (e.g. jev-latest or gemini-decision-1)..." />
+                          <input id="ai-dec-model" class="es-combo-input mono" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="ai-dec-model-listbox" spellcheck="false" autocomplete="off" placeholder="Select or type model ID (e.g. jev-latest or gemini-2.5-flash)..." />
                           <button type="button" class="es-combo-toggle" tabindex="-1" aria-label="Toggle model list"></button>
                           <div id="ai-dec-model-listbox" class="es-combo-list hidden" role="listbox" aria-label="Available decision models"></div>
                         </div>

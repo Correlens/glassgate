@@ -109,6 +109,7 @@ impl CaAuthority {
         let ca_der = pem_to_der(&ca_cert_pem)
             .map(CertificateDer::from)
             .unwrap_or_else(|| ca_cert.der().clone());
+        crate::proxy::upstream::register_own_ca_der(ca_der.as_ref());
         let leaf_key = KeyPair::generate().context("generate leaf keypair")?;
         let leaf_key_der = leaf_key.serialize_der();
 
@@ -404,7 +405,9 @@ fn bin_exists(name: &str) -> bool {
 
 /// Returns `(optional_pkg_manager_plan, human_cli_command)` to install `certutil` on this Linux host.
 pub fn certutil_install_hint() -> String {
-    if bin_exists("apt-get") || Path::new("/etc/debian_version").exists() {
+    if cfg!(target_os = "macos") {
+        "brew install nss".to_string()
+    } else if bin_exists("apt-get") || Path::new("/etc/debian_version").exists() {
         "sudo apt update && sudo apt install -y libnss3-tools".to_string()
     } else if bin_exists("dnf") {
         "sudo dnf install -y nss-tools".to_string()
@@ -722,6 +725,22 @@ fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
 }
 
 pub fn system_ca_installed_path(slug: &str) -> Option<String> {
+    if cfg!(target_os = "macos") {
+        let nickname = ca_nss_nickname(slug);
+        if let Ok(out) = Command::new("security")
+            .args([
+                "find-certificate",
+                "-c",
+                &nickname,
+                "/Library/Keychains/System.keychain",
+            ])
+            .output()
+            && out.status.success()
+        {
+            return Some(format!("/Library/Keychains/System.keychain ({nickname})"));
+        }
+        return None;
+    }
     [
         format!("/usr/local/share/ca-certificates/{slug}-ca.crt"),
         format!("/etc/pki/ca-trust/source/anchors/{slug}-ca.crt"),
@@ -1101,6 +1120,73 @@ fn install_os_ca_only(
     slug: &str,
     manifest_path: Option<&Path>,
 ) -> Result<String> {
+    if cfg!(target_os = "macos") {
+        let keychain = "/Library/Keychains/System.keychain";
+        let mut child = Command::new("security")
+            .args([
+                "add-trusted-cert",
+                "-d",
+                "-r",
+                "trustRoot",
+                "-k",
+                keychain,
+                &cert_path.display().to_string(),
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("run macOS security add-trusted-cert")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let status = loop {
+            if let Some(st) = child.try_wait().context("poll security add-trusted-cert")? {
+                break Some(st);
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let Some(st) = status else {
+            anyhow::bail!(
+                "macOS System Keychain install timed out waiting for administrator authorization dialog. Run from an interactive macOS desktop session or trust {} manually in Keychain Access (or set SSL_CERT_FILE={}).",
+                cert_path.display(),
+                cert_path.display()
+            );
+        };
+        if !st.success() {
+            let mut err_buf = String::new();
+            if let Some(mut se) = child.stderr.take() {
+                use std::io::Read;
+                let _ = se.read_to_string(&mut err_buf);
+            }
+            let err = err_buf.trim();
+            anyhow::bail!(
+                "macOS System Keychain install failed ({err}). Re-run with `sudo` or add {} in Keychain Access.",
+                cert_path.display()
+            );
+        }
+        if let Some(mp) = manifest_path {
+            record_alteration(
+                mp,
+                slug,
+                format!("system_ca:{keychain}"),
+                AlterationKind::SystemCa,
+                keychain.to_string(),
+                true,
+                HashMap::from([
+                    ("store".into(), "macOS System Keychain".into()),
+                    ("nickname".into(), ca_nss_nickname(slug)),
+                ]),
+            );
+            chown_to_effective_user(mp);
+        }
+        return Ok(format!(
+            "OS trust store: installed {} into {keychain} (macOS)",
+            cert_path.display()
+        ));
+    }
     let stores = [
         (
             "/usr/local/share/ca-certificates",
@@ -1592,14 +1678,29 @@ pub fn uninstall_ca_everywhere(slug: &str, manifest_path: Option<&Path>) -> Resu
         ),
     ];
     let mut os_store_action = None;
-    for (dst, cmd, args) in candidates {
-        if Path::new(&dst).exists() {
-            fs::remove_file(&dst).with_context(|| format!("remove {dst} (run with sudo)"))?;
-            let _ = Command::new(cmd).args(args).status();
+    if cfg!(target_os = "macos") {
+        let nickname = ca_nss_nickname(slug);
+        let keychain = "/Library/Keychains/System.keychain";
+        let out = Command::new("security")
+            .args(["delete-certificate", "-c", &nickname, keychain])
+            .output();
+        if let Ok(o) = out
+            && o.status.success()
+        {
             os_store_action = Some(format!(
-                "OS trust store: removed {dst} and refreshed certificates"
+                "OS trust store: removed '{nickname}' from {keychain}"
             ));
-            break;
+        }
+    } else {
+        for (dst, cmd, args) in candidates {
+            if Path::new(&dst).exists() {
+                fs::remove_file(&dst).with_context(|| format!("remove {dst} (run with sudo)"))?;
+                let _ = Command::new(cmd).args(args).status();
+                os_store_action = Some(format!(
+                    "OS trust store: removed {dst} and refreshed certificates"
+                ));
+                break;
+            }
         }
     }
     if let Some(mp) = manifest_path {

@@ -10,6 +10,7 @@ blocked_domains:
   - collector.github.com
   - telemetry-logs.kimi.com
   - unleash.codeium.com
+  - statsig.anthropic.com
   - "*.ingest.sentry.io"
   - "*.ingest.us.sentry.io"
   - ingest.us.sentry.io

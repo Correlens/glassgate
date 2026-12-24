@@ -1,6 +1,7 @@
 mod listeners;
 pub mod pool;
 pub mod ca;
+pub mod upstream;
 
 use crate::collector::{FlowCollector, FlowRecord, scan_dlp};
 use crate::config::AppConfig;
@@ -112,15 +113,9 @@ pub fn shared_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
         .clone()
 }
 
-fn shared_webpki_roots() -> Arc<rustls::RootCertStore> {
-    static ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
-    ROOTS
-        .get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            Arc::new(roots)
-        })
-        .clone()
+#[allow(dead_code)]
+pub(crate) fn shared_webpki_roots() -> Arc<rustls::RootCertStore> {
+    upstream::build_upstream_root_store(None, None)
 }
 
 /// Parse every PEM block into `(label, DER bytes)`.
@@ -540,23 +535,7 @@ impl ProxyContext {
         alpn: Vec<Vec<u8>>,
         upstream_insecure: bool,
     ) -> TlsConnector {
-        let provider = shared_crypto_provider();
-        let mut cfg = if upstream_insecure {
-            ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .expect("TLS protocol versions")
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(InsecureServerCertVerifier::new()))
-                .with_no_client_auth()
-        } else {
-            ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .expect("TLS protocol versions")
-                .with_root_certificates(shared_webpki_roots())
-                .with_no_client_auth()
-        };
-        cfg.alpn_protocols = alpn;
-        TlsConnector::from(Arc::new(cfg))
+        upstream::build_upstream_tls_connector(alpn, upstream_insecure, None, None)
     }
 
     pub fn build_tls_connector_with_alpn_and_insecure_and_client_cert(
@@ -580,12 +559,38 @@ impl ProxyContext {
             ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .context("TLS protocol versions")?
-                .with_root_certificates(shared_webpki_roots())
+                .with_root_certificates(upstream::build_upstream_root_store(None, None))
                 .with_client_auth_cert(certs, key)
                 .map_err(|e| anyhow::anyhow!("invalid upstream client certificate/key: {e}"))?
         };
         cfg.alpn_protocols = alpn;
         Ok(TlsConnector::from(Arc::new(cfg)))
+    }
+
+    /// Return the effective upstream TLS connector for a host, respecting runtime
+    /// `upstream_insecure`, `upstream_ca_file`, and optional per-host mTLS identities.
+    pub fn effective_upstream_tls_connector(
+        &self,
+        host: &str,
+        alpn: Vec<Vec<u8>>,
+        fallback: &TlsConnector,
+    ) -> Result<TlsConnector> {
+        if let Some(mtls) = self.upstream_tls_connector_for_host(host, alpn.clone())? {
+            return Ok(mtls);
+        }
+        let (insecure, ca_file) = {
+            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+            (cfg.upstream_insecure, cfg.upstream_ca_file.clone())
+        };
+        if insecure || ca_file.is_some() {
+            return Ok(upstream::build_upstream_tls_connector(
+                alpn,
+                insecure,
+                ca_file.as_deref().map(Path::new),
+                None,
+            ));
+        }
+        Ok(fallback.clone())
     }
 
     /// Return a cached client-auth TLS connector for `host` when a configured upstream mTLS
@@ -684,18 +689,22 @@ impl ProxyContext {
         }
     }
 
+    #[cfg(test)]
     pub fn build_tls_connector_with_alpn(alpn: Vec<Vec<u8>>) -> TlsConnector {
         Self::build_tls_connector_with_alpn_and_insecure(alpn, false)
     }
 
+    #[cfg(test)]
     pub fn build_tls_connector_h1() -> TlsConnector {
         Self::build_tls_connector_with_alpn(vec![b"http/1.1".to_vec()])
     }
 
+    #[cfg(test)]
     pub fn build_tls_connector_h2() -> TlsConnector {
         Self::build_tls_connector_with_alpn(vec![b"h2".to_vec(), b"http/1.1".to_vec()])
     }
 
+    #[cfg(test)]
     pub fn build_tls_connector_raw() -> TlsConnector {
         Self::build_tls_connector_with_alpn(Vec::new())
     }
@@ -1556,6 +1565,10 @@ async fn connect_upstream_marked(
     port: u16,
     mark: u32,
 ) -> Result<TcpStream> {
+    let settings = upstream::transport_settings_from_config(cfg);
+    if let Some(proxy) = upstream::resolve_upstream_proxy(host, port, &settings) {
+        return upstream::connect_via_http_proxy(&proxy, host, port, mark).await;
+    }
     use tokio::net::lookup_host;
     let addrs = lookup_host((host, port))
         .await
@@ -1966,22 +1979,11 @@ where
             Some(p) => vec![p.clone()],
             None => Vec::new(),
         };
-        let mtls_conn = ctx.upstream_tls_connector_for_host(sni_host, alpn)?;
-        let upstream_insecure = ctx
-            .config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .upstream_insecure;
-        let connector = if let Some(c) = mtls_conn.as_ref() {
-            c.clone()
-        } else if let Some(ref custom_proto) = negotiated_alpn {
-            ProxyContext::build_tls_connector_with_alpn_and_insecure(
-                vec![custom_proto.clone()],
-                upstream_insecure,
-            )
-        } else {
-            ctx.tls_client_raw.clone()
-        };
+        let connector = ctx.effective_upstream_tls_connector(
+            sni_host,
+            alpn,
+            &ctx.tls_client_raw,
+        )?;
         let up_tls = tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
             .await
             .context("TLS tunnel upstream handshake timeout")??;
@@ -2216,7 +2218,10 @@ async fn process_http_exchange(
             error!(
                 "isolated panic in HTTP stream handler for {host_for_log}{path_for_log} (connection kept alive): {msg}"
             );
-            bad_gateway_response("Proxy stream handler error (isolated fail-safe)")
+            strip_body_for_head(
+                "",
+                bad_gateway_response("Proxy stream handler error (isolated fail-safe)"),
+            )
         }
     }
 }
@@ -2238,6 +2243,7 @@ async fn process_http_exchange_inner(
     let flow_id = format!("fl-{}", &Uuid::new_v4().simple().to_string()[..12]);
     let raw_uri_str = req.uri().to_string();
     let method = req.method().as_str().to_string();
+    let is_head = method.eq_ignore_ascii_case("HEAD");
     let req_version = req.version();
     let is_upgrade = is_upgrade_request(&req);
     let proto = if is_upgrade {
@@ -2389,7 +2395,11 @@ async fn process_http_exchange_inner(
                 panic_payload_message(&*payload)
             );
         }
-        return sink_resp;
+        return if is_head {
+            strip_body_for_head("HEAD", sink_resp)
+        } else {
+            sink_resp
+        };
     }
 
     if !eval.allowed {
@@ -2462,7 +2472,10 @@ async fn process_http_exchange_inner(
                 panic_payload_message(&*payload)
             );
         }
-        return blocked_response(&rule_name_ret, &reason_ret);
+        return strip_body_for_head(
+            if is_head { "HEAD" } else { "" },
+            blocked_response(&rule_name_ret, &reason_ret),
+        );
     }
 
     // Filter matching Match & Replace / Block rules without cloning inactive/unrelated rules
@@ -2676,7 +2689,7 @@ async fn process_http_exchange_inner(
             pinned: false,
             passthrough: false,
         });
-        return sink_resp;
+        return strip_body_for_head(if is_head { "HEAD" } else { "" }, sink_resp);
     }
 
     // Enforce request Match & Block (Exfiltration Guard) BEFORE sending anything upstream!
@@ -2746,7 +2759,10 @@ async fn process_http_exchange_inner(
             pinned: false,
             passthrough: false,
         });
-        return blocked_response(&block_rule_name, &block_reason);
+        return strip_body_for_head(
+            if is_head { "HEAD" } else { "" },
+            blocked_response(&block_rule_name, &block_reason),
+        );
     }
 
     let req_b64_opt = if req_dissect_bytes.len() <= 131_072 {
@@ -2823,11 +2839,10 @@ async fn process_http_exchange_inner(
                 pinned: false,
                 passthrough: false,
             });
-            return Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .header("content-type", "text/plain")
-                .body(ProxyBody::from_bytes(Bytes::from(msg)))
-                .unwrap_or_else(|_| Response::new(ProxyBody::empty()));
+            return strip_body_for_head(
+                if is_head { "HEAD" } else { "" },
+                bad_gateway_response(&msg),
+            );
         }
     };
 
@@ -3245,7 +3260,9 @@ async fn process_http_exchange_inner(
         );
     }
 
-    if let Some((response, _, _)) = local_result { return response; }
+    if let Some((response, _, _)) = local_result {
+        return strip_body_for_head(if is_head { "HEAD" } else { "" }, response);
+    }
 
     if let Some(bh) = resp_block_hit {
         let block_rule_name = format!("match_block:{}", bh.rule_name);
@@ -3253,7 +3270,10 @@ async fn process_http_exchange_inner(
             "Response blocked by Match & Block rule '{}' on response {}",
             bh.rule_name, bh.part
         );
-        return blocked_response(&block_rule_name, &client_block_reason);
+        return strip_body_for_head(
+            if is_head { "HEAD" } else { "" },
+            blocked_response(&block_rule_name, &client_block_reason),
+        );
     }
 
     // Build final HTTP response to client (preserving trailers for HTTP/2 gRPC)
@@ -3279,11 +3299,13 @@ async fn process_http_exchange_inner(
             builder = builder.header(hn, hv);
         }
     }
+    let body = if is_head {
+        ProxyBody::empty()
+    } else {
+        ProxyBody::with_trailers(Bytes::from(resp_body_bytes), resp_trailers)
+    };
     builder
-        .body(ProxyBody::with_trailers(
-            Bytes::from(resp_body_bytes),
-            resp_trailers,
-        ))
+        .body(body)
         .unwrap_or_else(|_| Response::new(ProxyBody::empty()))
 }
 
@@ -3533,9 +3555,12 @@ async fn handle_websocket_upgrade(
 
     let upstream_resp_res = if is_tls {
         match ServerName::try_from(host.clone()) {
-            Ok(sn) => match ctx.upstream_tls_connector_for_host(&host, vec![b"http/1.1".to_vec()]) {
-                Ok(custom) => {
-                    let connector = custom.as_ref().unwrap_or(&ctx.tls_client_h1);
+            Ok(sn) => match ctx.effective_upstream_tls_connector(
+                &host,
+                vec![b"http/1.1".to_vec()],
+                &ctx.tls_client_h1,
+            ) {
+                Ok(connector) => {
                     match tokio::time::timeout(Duration::from_secs(15), connector.connect(sn, tcp)).await {
                         Ok(Ok(tls)) => match hyper::client::conn::http1::handshake(TokioIo::new(tls)).await {
                             Ok((mut sender, conn)) => {
@@ -3809,6 +3834,18 @@ where
 
     let ((up, c2s_tap), (down, s2c_tap)) = tokio::join!(c2s_fut, s2c_fut);
     (up, down, c2s_tap, s2c_tap)
+}
+
+/// RFC 9110/9113: responses to `HEAD` must never transmit message body frames.
+/// Also strips `content-length` on locally generated error/sinkhole HEAD responses
+/// so strict HTTP/2 clients (`nghttp2`) never raise `PROTOCOL_ERROR` on empty bodies.
+fn strip_body_for_head(method: &str, resp: Response<ProxyBody>) -> Response<ProxyBody> {
+    if !method.eq_ignore_ascii_case("HEAD") {
+        return resp;
+    }
+    let (mut parts, _body) = resp.into_parts();
+    parts.headers.remove(http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, ProxyBody::empty())
 }
 
 fn bad_gateway_response(msg: &str) -> Response<ProxyBody> {

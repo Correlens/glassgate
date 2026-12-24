@@ -153,11 +153,37 @@ pub fn install_binary<C: CommandFactory>(
         );
     }
 
+    if cfg.brand.cli_alias != cfg.brand.slug {
+        let mut cmd_zsh_alias = C::command();
+        if let Ok(p) = generate_to(Shell::Zsh, &mut cmd_zsh_alias, &cfg.brand.cli_alias, &zsh_dir) {
+            chown_to_effective_user(&p);
+            actions.push(format!("Installed Zsh alias completion: {}", p.display()));
+            manifest.upsert(
+                format!("completion:{}", p.display()),
+                AlterationKind::Completion,
+                p.display().to_string(),
+                false,
+                HashMap::from([("shell".into(), "zsh".into())]),
+            );
+        }
+    }
+
     if opts.install_aliases {
-        let aliases_file = home.join(".bash_aliases");
+        let shell_env = std::env::var("SHELL").unwrap_or_default();
+        let use_zsh_rc = cfg!(target_os = "macos") || shell_env.ends_with("/zsh");
+        let aliases_file = if use_zsh_rc {
+            home.join(".zshrc")
+        } else {
+            home.join(".bash_aliases")
+        };
+        let path_line = format!(
+            "case \":$PATH:\" in *\":{0}\":*) ;; *) export PATH=\"{0}:$PATH\" ;; esac\n",
+            bin_dir.display()
+        );
         let block = format!(
             "{ALIAS_START}\n\
 # {} shell helpers (managed by `{} install --aliases`)\n\
+{path_line}\
 alias {}-env='eval \"$({} env)\"'\n\
 alias {}-off='eval \"$({} env --unset)\"'\n\
 {}-run() {{ {} run -- \"$@\"; }}\n\
@@ -660,14 +686,16 @@ pub fn uninstall_from_manifest(
         }
     }
 
-    // Fallback safety: if no shell block was tracked in an older install, still check ~/.bash_aliases
+    // Fallback safety: if no shell block was tracked in an older install, still check rc files
     let home = effective_user_home();
-    let aliases_file = home.join(".bash_aliases");
-    if remove_guarded_block(&aliases_file).unwrap_or(false) {
-        reverted.push(format!(
-            "Cleaned guarded helper block from {}",
-            aliases_file.display()
-        ));
+    for rc_name in [".bash_aliases", ".zshrc"] {
+        let aliases_file = home.join(rc_name);
+        if remove_guarded_block(&aliases_file).unwrap_or(false) {
+            reverted.push(format!(
+                "Cleaned guarded helper block from {}",
+                aliases_file.display()
+            ));
+        }
     }
 
     manifest.entries = remaining;

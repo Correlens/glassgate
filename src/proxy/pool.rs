@@ -382,17 +382,12 @@ pub(super) async fn send_upstream_request_with_addr(
         } else {
             vec![b"http/1.1".to_vec()]
         };
-        let custom_connector = ctx.upstream_tls_connector_for_host(host, alpn)?;
-        let connector = match custom_connector.as_ref() {
-            Some(c) => c,
-            None => {
-                if prefer_h2 {
-                    &ctx.tls_client_h2
-                } else {
-                    &ctx.tls_client_h1
-                }
-            }
+        let fallback = if prefer_h2 {
+            &ctx.tls_client_h2
+        } else {
+            &ctx.tls_client_h1
         };
+        let connector = ctx.effective_upstream_tls_connector(host, alpn, fallback)?;
         let tls =
             tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
                 .await

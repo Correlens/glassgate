@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -162,11 +162,11 @@ impl Default for DecisionConfig {
             enabled: false,
             schema_version: decisions::SCHEMA_VERSION,
             provider: "google".to_string(),
-            model: "gemini-decision-1".to_string(),
+            model: "gemini-2.5-flash".to_string(),
             api_key: "$GEMINI_API_KEY".to_string(),
             endpoint: "https://generativelanguage.googleapis.com".to_string(),
             account_id: None,
-            timeout_secs: 15,
+            timeout_secs: 45,
             models: Vec::new(),
         }
     }
@@ -774,20 +774,14 @@ impl RawHttpResponse {
     }
 }
 
-fn ai_tls_connector() -> &'static TlsConnector {
-    static CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
-    CONNECTOR.get_or_init(|| {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut cfg =
-            rustls::ClientConfig::builder_with_provider(crate::proxy::shared_crypto_provider())
-                .with_safe_default_protocol_versions()
-                .expect("TLS protocol versions")
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-        TlsConnector::from(Arc::new(cfg))
-    })
+fn ai_tls_connector() -> TlsConnector {
+    let settings = crate::proxy::upstream::global_transport_settings();
+    crate::proxy::upstream::build_upstream_tls_connector(
+        vec![b"http/1.1".to_vec()],
+        settings.insecure,
+        settings.ca_file.as_deref().map(Path::new),
+        None,
+    )
 }
 
 static AI_SOCKET_MARK: std::sync::atomic::AtomicU32 =
@@ -802,6 +796,11 @@ pub fn current_ai_socket_mark() -> u32 {
 }
 
 async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
+    let settings = crate::proxy::upstream::global_transport_settings();
+    let cur_mark = current_ai_socket_mark();
+    if let Some(proxy) = crate::proxy::upstream::resolve_upstream_proxy(host, port, &settings) {
+        return crate::proxy::upstream::connect_via_http_proxy(&proxy, host, port, cur_mark).await;
+    }
     let addrs = tokio::net::lookup_host((host, port))
         .await
         .with_context(|| format!("DNS lookup failed for {host}:{port}"))?;
@@ -820,7 +819,6 @@ async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
         };
         #[cfg(target_os = "linux")]
         {
-            let cur_mark = current_ai_socket_mark();
             if cur_mark > 0 {
                 use std::os::fd::AsRawFd;
                 let fd = socket.as_raw_fd();

@@ -7734,3 +7734,204 @@ async fn test_sock_diag_socket_lookup_rule_action_enum_and_governed_replay() {
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[test]
+fn test_upstream_proxy_parsing_and_self_loop_guard() {
+    use crate::proxy::upstream::{
+        UpstreamTransportSettings, host_matches_no_proxy, parse_http_proxy_url,
+        resolve_upstream_proxy,
+    };
+
+    let p = parse_http_proxy_url("http://user:pass@proxy.corp.local:3128").unwrap();
+    assert_eq!(p.host, "proxy.corp.local");
+    assert_eq!(p.port, 3128);
+    assert_eq!(p.raw_redacted, "http://proxy.corp.local:3128");
+    assert!(!p.raw_redacted.contains("pass"));
+    assert!(p.auth_header.as_deref().unwrap().starts_with("Basic "));
+
+    assert!(host_matches_no_proxy(
+        "internal.corp.local",
+        443,
+        &[".corp.local".into()]
+    ));
+    assert!(host_matches_no_proxy(
+        "127.0.0.1",
+        8080,
+        &["localhost,127.0.0.1".into()]
+    ));
+    assert!(!host_matches_no_proxy(
+        "example.com",
+        443,
+        &["localhost,127.0.0.1".into()]
+    ));
+
+    // Self-proxy loop must be refused even when explicitly configured
+    let self_settings = UpstreamTransportSettings {
+        proxy: Some("http://127.0.0.1:8080".into()),
+        self_proxy_ports: vec![("127.0.0.1".into(), 8080)],
+        ..Default::default()
+    };
+    assert!(resolve_upstream_proxy("example.com", 443, &self_settings).is_none());
+
+    // Non-self upstream proxy resolves cleanly
+    let corp_settings = UpstreamTransportSettings {
+        proxy: Some("http://127.0.0.1:3128".into()),
+        self_proxy_ports: vec![("127.0.0.1".into(), 8080)],
+        ..Default::default()
+    };
+    let resolved = resolve_upstream_proxy("example.com", 443, &corp_settings).unwrap();
+    assert_eq!(resolved.port, 3128);
+}
+
+#[test]
+fn test_upstream_root_store_excludes_own_ca_der() {
+    use crate::proxy::upstream::{
+        build_upstream_root_store, clear_own_ca_ders_for_test, is_own_ca_der, register_own_ca_der,
+    };
+
+    let fake_der = b"glassgate-test-own-ca-der-bytes-unique-99";
+    register_own_ca_der(fake_der);
+    assert!(is_own_ca_der(fake_der));
+
+    let store = build_upstream_root_store(None, None);
+    assert!(store.len() > 10);
+
+    let custom_dir = std::env::temp_dir().join(format!("gg-ca-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let cfg = AppConfig::default();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let own_der = ca.ca_cert_der().to_vec();
+    assert!(
+        is_own_ca_der(&own_der),
+        "CaAuthority::finish_init must register own CA DER for exclusion"
+    );
+
+    // Passing Glassgate's own ca.crt as extra_ca_file MUST NOT trust it upstream
+    let before_len = build_upstream_root_store(None, None).len();
+    let after_len = build_upstream_root_store(Some(&paths.ca_cert), None).len();
+    assert_eq!(
+        before_len, after_len,
+        "own MITM CA must never be added to upstream root store"
+    );
+
+    let _ = std::fs::remove_dir_all(&custom_dir);
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+    clear_own_ca_ders_for_test();
+}
+
+#[test]
+fn test_mcp_snippet_formats_and_cli_regressions() {
+    let mcp_json =
+        crate::build_mcp_snippet("glassgate", "http://127.0.0.1:8090/mcp", "tok", "mcp-json")
+            .unwrap();
+    assert_eq!(mcp_json["mcpServers"]["glassgate"]["type"], "http");
+    assert_eq!(
+        mcp_json["mcpServers"]["glassgate"]["headers"]["Authorization"],
+        "Bearer tok"
+    );
+
+    let oc = crate::build_mcp_snippet("glassgate", "http://127.0.0.1:8090/mcp", "tok", "opencode")
+        .unwrap();
+    assert_eq!(oc["mcp"]["glassgate"]["type"], "remote");
+    assert_eq!(
+        oc["mcp"]["glassgate"]["url"],
+        "http://127.0.0.1:8090/mcp"
+    );
+    assert_eq!(
+        oc["mcp"]["glassgate"]["headers"]["Authorization"],
+        "Bearer tok"
+    );
+    assert!(
+        crate::build_mcp_snippet("glassgate", "http://127.0.0.1:8090/mcp", "tok", "bad").is_err()
+    );
+
+    // Default decision config must use a valid real model + 45s timeout for reasoning models
+    let ai_cfg = crate::ai::AiConfig::default();
+    assert_eq!(ai_cfg.decision.model, "gemini-2.5-flash");
+    assert_eq!(ai_cfg.decision.timeout_secs, 45);
+
+    // CLI parser must accept panel, token mcp --format opencode, rewrites add --action respond, ai llm/decision set
+    assert!(crate::parse_cli_from(["ggate", "panel", "--no-open"]).is_ok());
+    assert!(crate::parse_cli_from(["ggate", "token", "mcp", "--format", "opencode"]).is_ok());
+    assert!(
+        crate::parse_cli_from([
+            "ggate",
+            "rewrites",
+            "add",
+            "--action",
+            "respond",
+            "--pattern",
+            "ping",
+            "--status",
+            "201",
+            "--header",
+            "X-Test: 1",
+            "--body",
+            "ok",
+        ])
+        .is_ok()
+    );
+    assert!(
+        crate::parse_cli_from([
+            "ggate",
+            "ai",
+            "llm",
+            "set",
+            "--base-url",
+            "https://example.com/v1",
+            "--model",
+            "test-model",
+            "--enable",
+        ])
+        .is_ok()
+    );
+    assert!(
+        crate::parse_cli_from([
+            "ggate",
+            "ai",
+            "decision",
+            "set",
+            "--provider",
+            "openai",
+            "--endpoint",
+            "https://example.com/v1",
+            "--model",
+            "test-model",
+            "--timeout",
+            "45",
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn test_all_learned_telemetry_blocks_statsig_anthropic() {
+    let (prev, _fx, _added) =
+        crate::policy::apply_telemetry_fixture(crate::policy::DEFAULT_POLICY_YAML, "all-learned-telemetry", None)
+            .unwrap();
+    let pol: EgressPolicy = serde_saphyr::from_str(&prev.new_yaml).unwrap();
+    let ev = evaluate_policy(&pol, "statsig.anthropic.com", Some("claude"), None, Some("/v1/rgstr"));
+    assert!(!ev.allowed, "statsig.anthropic.com must be blocked by all-learned-telemetry");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_zombie_pid_reported_not_alive() {
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    // Wait briefly so the child exits into zombie state without reaping it yet
+    for _ in 0..50 {
+        if !crate::host::instance::pid_is_alive(pid) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let alive = crate::host::instance::pid_is_alive(pid);
+    let _ = child.wait();
+    assert!(!alive, "zombie/exited child PID {pid} must be reported dead");
+}
+

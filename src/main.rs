@@ -155,6 +155,16 @@ enum Commands {
     },
     /// Show running instance, systemd service state, routing, firewall, DNS, and CA status
     Status,
+    /// Print or open the authenticated Web Inspector URL in your default browser
+    #[command(visible_alias = "ui")]
+    Panel {
+        /// Print the authenticated URL without opening a browser window
+        #[arg(long)]
+        no_open: bool,
+        /// Print only the raw authenticated URL (for scripts)
+        #[arg(long)]
+        url_only: bool,
+    },
     /// Show or follow daemon / systemd service / violation / rewrite logs
     #[command(alias = "log")]
     Logs {
@@ -208,6 +218,9 @@ enum Commands {
     },
     /// Run a single command routed through the local proxy with CA trust injected
     Run {
+        /// Proceed even if no Glassgate daemon appears active
+        #[arg(long)]
+        allow_stopped: bool,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
     },
@@ -444,6 +457,7 @@ enum CaCmd {
     Uninstall,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand, Debug)]
 enum RewritesCmd {
     /// List all Match & Replace / Block rules in rewrites.yaml
@@ -459,12 +473,27 @@ enum RewritesCmd {
         /// Optional description
         #[arg(long, default_value = "")]
         description: String,
-        /// Rule action: 'replace' (modify bytes) or 'block' (drop request or response with HTTP 403)
+        /// Rule action: 'replace' | 'block' | 'sinkhole' | 'respond'
         #[arg(long, default_value = "replace")]
         action: String,
         /// Shorthand for --action block
         #[arg(long)]
         block: bool,
+        /// Shorthand for --action sinkhole (local 200 OK synthetic reply)
+        #[arg(long)]
+        sinkhole: bool,
+        /// HTTP status code when --action respond (default: 200)
+        #[arg(long)]
+        status: Option<u16>,
+        /// Response header 'Key: Value' when --action respond (repeatable)
+        #[arg(long = "header")]
+        headers: Vec<String>,
+        /// Inline response body when --action respond
+        #[arg(long)]
+        body: Option<String>,
+        /// Read response body from a file when --action respond
+        #[arg(long)]
+        body_file: Option<PathBuf>,
         /// Pattern to match (substring, regex, hex bytes, or base64)
         #[arg(long)]
         pattern: String,
@@ -557,15 +586,15 @@ enum AiCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Toggle or probe the Unified LLM provider
+    /// Toggle, configure, or probe the Unified LLM provider
     Llm {
         #[command(subcommand)]
-        action: AiModuleCmd,
+        action: AiLlmCmd,
     },
-    /// Toggle or probe the Versioned AI Decision engine
+    /// Toggle, configure, or probe the Versioned AI Decision engine
     Decision {
         #[command(subcommand)]
-        action: AiModuleCmd,
+        action: AiDecisionCmd,
     },
     /// Run live probes against enabled AI engines (or target one explicitly)
     Probe {
@@ -585,11 +614,102 @@ enum AiCmd {
 }
 
 #[derive(Subcommand, Debug)]
-enum AiModuleCmd {
+enum AiLlmCmd {
     /// Enable this AI module in config.yaml
     On,
     /// Disable this AI module in config.yaml
     Off,
+    /// Update LLM provider settings in config.yaml
+    #[command(visible_alias = "config")]
+    Set {
+        /// API protocol: openai-completions | anthropic-messages
+        #[arg(long)]
+        api: Option<String>,
+        /// Display name/label for this provider
+        #[arg(long)]
+        name: Option<String>,
+        /// Base URL (e.g. https://api.openai.com/v1)
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Default model ID
+        #[arg(long)]
+        model: Option<String>,
+        /// API key or $ENV_VAR reference (e.g. $OPENAI_API_KEY)
+        #[arg(long)]
+        api_key: Option<String>,
+        /// Auth mode: api_key | google_credentials
+        #[arg(long)]
+        auth_mode: Option<String>,
+        /// Max output tokens
+        #[arg(long)]
+        max_tokens: Option<u32>,
+        /// Request timeout in seconds
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Enable or disable thinking/reasoning
+        #[arg(long)]
+        thinking: Option<bool>,
+        /// Thinking effort: none | minimal | low | medium | high | max
+        #[arg(long)]
+        thinking_effort: Option<String>,
+        /// Also enable the LLM engine
+        #[arg(long)]
+        enable: bool,
+    },
+    /// Show current settings & credential status
+    Status,
+    /// Fetch available models from the configured provider
+    Models {
+        /// Save discovered models into config.yaml
+        #[arg(long)]
+        save: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a live connectivity / model call probe
+    Probe {
+        /// Test connection/models only instead of sending a completion/decision call
+        #[arg(long)]
+        connection_only: bool,
+        /// Print full verbose response body from provider
+        #[arg(short = 'v', long)]
+        verbose: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum AiDecisionCmd {
+    /// Enable this AI module in config.yaml
+    On,
+    /// Disable this AI module in config.yaml
+    Off,
+    /// Update Decision provider settings in config.yaml
+    #[command(visible_alias = "config")]
+    Set {
+        /// Provider: onesystem | google | openai | cloudflare
+        #[arg(long)]
+        provider: Option<String>,
+        /// Provider endpoint base URL
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Decision model ID
+        #[arg(long)]
+        model: Option<String>,
+        /// API key or $ENV_VAR reference (e.g. $GEMINI_API_KEY)
+        #[arg(long)]
+        api_key: Option<String>,
+        /// Cloudflare Workers AI 32-hex account ID
+        #[arg(long)]
+        account_id: Option<String>,
+        /// Request timeout in seconds
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Also enable the Decision engine
+        #[arg(long)]
+        enable: bool,
+    },
     /// Show current settings & credential status
     Status,
     /// Fetch available models from the configured provider
@@ -749,13 +869,21 @@ enum TokenCmd {
         #[arg(long)]
         raw: bool,
         /// Print a ready-to-paste `.mcp.json` snippet for the local `/mcp` Streamable HTTP server
-        #[arg(long)]        mcp: bool,
+        #[arg(long)]
+        mcp: bool,
+        /// Output format when printing MCP snippet: mcp-json | opencode
+        #[arg(long, default_value = "mcp-json")]
+        format: String,
         /// Emit structured JSON
         #[arg(long)]
         json: bool,
     },
-    /// Print a ready-to-paste `.mcp.json` configuration snippet for external coding agents
-    Mcp,
+    /// Print a ready-to-paste MCP configuration snippet for external coding agents
+    Mcp {
+        /// Output format: mcp-json (Claude/Cursor `.mcp.json`) | opencode (`opencode.json`)
+        #[arg(long, default_value = "mcp-json")]
+        format: String,
+    },
     /// Generate a fresh random bearer token (0600)
     Rotate,
 }
@@ -920,6 +1048,9 @@ async fn async_main() -> Result<()> {
     };
     let is_tty = std::io::stdout().is_terminal();
     let runtime = RuntimeContext::probe(&cfg.brand.slug);
+    crate::proxy::upstream::set_global_transport_settings(
+        crate::proxy::upstream::transport_settings_from_config(&cfg),
+    );
 
     let is_start_cmd = matches!(
         cli.command,
@@ -1158,9 +1289,9 @@ async fn async_main() -> Result<()> {
                 collector: collector.clone(),
                 ca: ca.clone(),
                 proc_map: Arc::new(ProcessMapper::new(5)),
-                tls_client_h1: ProxyContext::build_tls_connector_h1(),
-                tls_client_h2: ProxyContext::build_tls_connector_h2(),
-                tls_client_raw: ProxyContext::build_tls_connector_raw(),
+                tls_client_h1: ProxyContext::build_tls_connector_h1_insecure(cfg.upstream_insecure),
+                tls_client_h2: ProxyContext::build_tls_connector_h2_insecure(cfg.upstream_insecure),
+                tls_client_raw: ProxyContext::build_tls_connector_raw_insecure(cfg.upstream_insecure),
                 session_passthrough: Arc::new(dashmap::DashSet::new()),
                 tls_fail_counts: Arc::new(dashmap::DashMap::new()),
                 tls_fail_threshold: 3,
@@ -1461,7 +1592,12 @@ async fn async_main() -> Result<()> {
                     println!("  Auto-Ports  : {summary}");
                 }
             if !runtime.is_container {
-                println!("  Systemd Svc : {}", svc.summary);
+                let svc_lbl = if cfg!(target_os = "macos") {
+                    "launchd Svc "
+                } else {
+                    "Systemd Svc "
+                };
+                println!("  {svc_lbl}: {}", svc.summary);
                 if let Some(ref up) = svc.unit_path {
                     println!("  Unit File   : {up}");
                 }
@@ -1521,6 +1657,44 @@ async fn async_main() -> Result<()> {
                         eff.brand.cli_alias
                     );
                 }
+            }
+        }
+
+        Commands::Panel { no_open, url_only } => {
+            let (eff, inst) = effective_runtime_config(&cfg, &paths);
+            let svc = probe_service_status(&eff);
+            let running = inst.is_some() || svc.active;
+            let tok = load_or_create_token(&paths.token_file)?;
+            let ui_host = if eff.ui_bind == "0.0.0.0" || eff.ui_bind == "::" {
+                "127.0.0.1"
+            } else {
+                eff.ui_bind.as_str()
+            };
+            let url = format!("http://{ui_host}:{}/?token={tok}", eff.ui_port);
+            if url_only {
+                println!("{url}");
+            } else {
+                if !running {
+                    eprintln!(
+                        "[warn] {} is not currently running — start it with `{} start -d`.",
+                        eff.brand.app_name, eff.brand.cli_alias
+                    );
+                }
+                println!("Web Inspector : {url}");
+                println!("Token File    : {} (0600)", paths.token_file.display());
+            }
+            if running && !no_open && !url_only {
+                let opener = if cfg!(target_os = "macos") {
+                    "open"
+                } else {
+                    "xdg-open"
+                };
+                let _ = Command::new(opener)
+                    .arg(&url)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
             }
         }
 
@@ -1802,8 +1976,16 @@ async fn async_main() -> Result<()> {
             }
         }
 
-        Commands::Run { cmd } => {
-            let (eff, _) = effective_runtime_config(&cfg, &paths);
+        Commands::Run { allow_stopped, cmd } => {
+            let (eff, inst) = effective_runtime_config(&cfg, &paths);
+            let svc = probe_service_status(&eff);
+            if !allow_stopped && inst.is_none() && !svc.active {
+                anyhow::bail!(
+                    "{} is not running — start it first with `{} start -d` (or pass `--allow-stopped` to force).",
+                    eff.brand.app_name,
+                    eff.brand.cli_alias
+                );
+            }
             let _ = CaAuthority::load_or_generate(&paths, &eff.brand)?;
             let proxy_url = format!("http://{}:{}", eff.proxy_bind, eff.http_proxy_port);
             let ca = paths.ca_cert.display().to_string();
@@ -1838,20 +2020,15 @@ async fn async_main() -> Result<()> {
                 eff.ui_bind.as_str()
             };
             match action {
-                TokenCmd::Show { raw, mcp, json } => {
+                TokenCmd::Show {
+                    raw,
+                    mcp,
+                    format,
+                    json,
+                } => {
                     let tok = load_or_create_token(&paths.token_file)?;
                     let mcp_url = format!("http://{ui_host}:{}/mcp", eff.ui_port);
-                    let mcp_cfg = serde_json::json!({
-                        "mcpServers": {
-                            &cfg.brand.slug: {
-                                "type": "http",
-                                "url": mcp_url,
-                                "headers": {
-                                    "Authorization": format!("Bearer {tok}")
-                                }
-                            }
-                        }
-                    });
+                    let mcp_cfg = build_mcp_snippet(&cfg.brand.slug, &mcp_url, &tok, &format)?;
                     if raw {
                         println!("{tok}");
                     } else if mcp {
@@ -1878,20 +2055,10 @@ async fn async_main() -> Result<()> {
                         );
                     }
                 }
-                TokenCmd::Mcp => {
+                TokenCmd::Mcp { format } => {
                     let tok = load_or_create_token(&paths.token_file)?;
                     let mcp_url = format!("http://{ui_host}:{}/mcp", eff.ui_port);
-                    let mcp_cfg = serde_json::json!({
-                        "mcpServers": {
-                            &cfg.brand.slug: {
-                                "type": "http",
-                                "url": mcp_url,
-                                "headers": {
-                                    "Authorization": format!("Bearer {tok}")
-                                }
-                            }
-                        }
-                    });
+                    let mcp_cfg = build_mcp_snippet(&cfg.brand.slug, &mcp_url, &tok, &format)?;
                     println!("{}", serde_json::to_string_pretty(&mcp_cfg)?);
                 }
                 TokenCmd::Rotate => {
@@ -2225,21 +2392,93 @@ async fn async_main() -> Result<()> {
                 }
             }
             AiCmd::Llm { action } => match action {
-                AiModuleCmd::On => {
+                AiLlmCmd::On => {
                     cfg.ai.llm.enabled = true;
                     save_config(&cfg, &paths.config_file)?;
                     println!("AI LLM engine enabled in {}.", paths.config_file.display());
                 }
-                AiModuleCmd::Off => {
+                AiLlmCmd::Off => {
                     cfg.ai.llm.enabled = false;
                     save_config(&cfg, &paths.config_file)?;
                     println!("AI LLM engine disabled in {}.", paths.config_file.display());
                 }
-                AiModuleCmd::Status => {
+                AiLlmCmd::Set {
+                    api,
+                    name,
+                    base_url,
+                    model,
+                    api_key,
+                    auth_mode,
+                    max_tokens,
+                    timeout,
+                    thinking,
+                    thinking_effort,
+                    enable,
+                } => {
+                    if let Some(a) = api {
+                        cfg.ai.llm.api = match a.trim().to_ascii_lowercase().as_str() {
+                            "openai" | "openai-completions" => crate::ai::LlmApiKind::OpenaiCompletions,
+                            "anthropic" | "anthropic-messages" => crate::ai::LlmApiKind::AnthropicMessages,
+                            other => anyhow::bail!("Invalid --api '{other}' (use openai-completions or anthropic-messages)"),
+                        };
+                    }
+                    if let Some(n) = name {
+                        cfg.ai.llm.name = n;
+                    }
+                    if let Some(u) = base_url {
+                        cfg.ai.llm.base_url = u.trim().trim_end_matches('/').to_string();
+                    }
+                    if let Some(m) = model {
+                        cfg.ai.llm.default_model = m.trim().to_string();
+                    }
+                    if let Some(k) = api_key {
+                        cfg.ai.llm.api_key = k.trim().to_string();
+                    }
+                    if let Some(am) = auth_mode {
+                        cfg.ai.llm.auth_mode = match am.trim().to_ascii_lowercase().as_str() {
+                            "api_key" | "api-key" => crate::ai::AuthMode::ApiKey,
+                            "google_credentials" | "google-credentials" | "adc" => crate::ai::AuthMode::GoogleCredentials,
+                            other => anyhow::bail!("Invalid --auth-mode '{other}' (use api_key or google_credentials)"),
+                        };
+                    }
+                    if let Some(mt) = max_tokens {
+                        cfg.ai.llm.max_tokens = mt.clamp(64, 131_072);
+                    }
+                    if let Some(t) = timeout {
+                        cfg.ai.llm.timeout_secs = t.clamp(5, 600);
+                    }
+                    if let Some(th) = thinking {
+                        cfg.ai.llm.thinking_enabled = th;
+                    }
+                    if let Some(eff_s) = thinking_effort {
+                        cfg.ai.llm.thinking_effort = match eff_s.trim().to_ascii_lowercase().as_str() {
+                            "none" => crate::ai::ThinkingEffort::None,
+                            "minimal" => crate::ai::ThinkingEffort::Minimal,
+                            "low" => crate::ai::ThinkingEffort::Low,
+                            "medium" => crate::ai::ThinkingEffort::Medium,
+                            "high" => crate::ai::ThinkingEffort::High,
+                            "max" => crate::ai::ThinkingEffort::Max,
+                            other => anyhow::bail!("Invalid --thinking-effort '{other}'"),
+                        };
+                    }
+                    if enable {
+                        cfg.ai.llm.enabled = true;
+                    }
+                    save_config(&cfg, &paths.config_file)?;
+                    println!(
+                        "Updated AI LLM config in {} (enabled={}, api={}, base_url={}, model={}).",
+                        paths.config_file.display(),
+                        cfg.ai.llm.enabled,
+                        cfg.ai.llm.api,
+                        cfg.ai.llm.base_url,
+                        if cfg.ai.llm.default_model.is_empty() { "<unset>" } else { &cfg.ai.llm.default_model }
+                    );
+                }
+                AiLlmCmd::Status => {
                     let view = crate::ai::build_ai_config_view(&cfg.ai);
                     println!("{}", serde_json::to_string_pretty(&view.llm)?);
                 }
-                AiModuleCmd::Models { save, json } => {
+                AiLlmCmd::Models { save, json } => {
                     let res = crate::ai::llm::refresh_llm_models(&cfg.ai.llm).await;
                     if save && res.ok && !res.models.is_empty() {
                         cfg.ai.llm.models = res.models.clone();
@@ -2280,7 +2519,7 @@ async fn async_main() -> Result<()> {
                         std::process::exit(1);
                     }
                 }
-                AiModuleCmd::Probe {
+                AiLlmCmd::Probe {
                     connection_only,
                     verbose,
                     json,
@@ -2312,7 +2551,7 @@ async fn async_main() -> Result<()> {
                 }
             },
             AiCmd::Decision { action } => match action {
-                AiModuleCmd::On => {
+                AiDecisionCmd::On => {
                     cfg.ai.decision.enabled = true;
                     save_config(&cfg, &paths.config_file)?;
                     println!(
@@ -2320,7 +2559,7 @@ async fn async_main() -> Result<()> {
                         paths.config_file.display()
                     );
                 }
-                AiModuleCmd::Off => {
+                AiDecisionCmd::Off => {
                     cfg.ai.decision.enabled = false;
                     save_config(&cfg, &paths.config_file)?;
                     println!(
@@ -2328,11 +2567,60 @@ async fn async_main() -> Result<()> {
                         paths.config_file.display()
                     );
                 }
-                AiModuleCmd::Status => {
+                AiDecisionCmd::Set {
+                    provider,
+                    endpoint,
+                    model,
+                    api_key,
+                    account_id,
+                    timeout,
+                    enable,
+                } => {
+                    if let Some(p) = provider {
+                        let pl = p.trim().to_ascii_lowercase();
+                        if !crate::ai::decisions::PROVIDER_IDS.contains(&pl.as_str()) {
+                            anyhow::bail!(
+                                "Invalid --provider '{p}' (expected one of: {})",
+                                crate::ai::decisions::PROVIDER_IDS.join(", ")
+                            );
+                        }
+                        cfg.ai.decision.provider = pl;
+                    }
+                    if let Some(ep) = endpoint {
+                        cfg.ai.decision.endpoint = ep.trim().trim_end_matches('/').to_string();
+                    }
+                    if let Some(m) = model {
+                        cfg.ai.decision.model = m.trim().to_string();
+                    }
+                    if let Some(k) = api_key {
+                        cfg.ai.decision.api_key = k.trim().to_string();
+                    }
+                    if let Some(acc) = account_id {
+                        let t = acc.trim();
+                        cfg.ai.decision.account_id = if t.is_empty() { None } else { Some(t.to_string()) };
+                    }
+                    if let Some(t) = timeout {
+                        cfg.ai.decision.timeout_secs = t.clamp(3, 120);
+                    }
+                    if enable {
+                        cfg.ai.decision.enabled = true;
+                    }
+                    save_config(&cfg, &paths.config_file)?;
+                    println!(
+                        "Updated AI Decision config in {} (enabled={}, provider={}, endpoint={}, model={}, timeout={}s).",
+                        paths.config_file.display(),
+                        cfg.ai.decision.enabled,
+                        cfg.ai.decision.provider,
+                        cfg.ai.decision.endpoint,
+                        cfg.ai.decision.model,
+                        cfg.ai.decision.timeout_secs
+                    );
+                }
+                AiDecisionCmd::Status => {
                     let view = crate::ai::build_ai_config_view(&cfg.ai);
                     println!("{}", serde_json::to_string_pretty(&view.decision)?);
                 }
-                AiModuleCmd::Models { save, json } => {
+                AiDecisionCmd::Models { save, json } => {
                     let res = crate::ai::decisions::list_decision_models(&cfg.ai.decision).await;
                     if save && res.ok && !res.models.is_empty() {
                         cfg.ai.decision.models = res.models.clone();
@@ -2364,7 +2652,7 @@ async fn async_main() -> Result<()> {
                         std::process::exit(1);
                     }
                 }
-                AiModuleCmd::Probe {
+                AiDecisionCmd::Probe {
                     connection_only,
                     verbose,
                     json,
@@ -2688,6 +2976,41 @@ pub(crate) async fn shutdown_signal() {
         _ = ctrl_c => {},
         _ = terminate => {},
         _ = hangup => {},
+    }
+}
+
+fn build_mcp_snippet(
+    slug: &str,
+    mcp_url: &str,
+    token: &str,
+    format: &str,
+) -> Result<serde_json::Value> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "mcp-json" | "mcp" | "claude" | "cursor" | "default" => Ok(serde_json::json!({
+            "mcpServers": {
+                slug: {
+                    "type": "http",
+                    "url": mcp_url,
+                    "headers": {
+                        "Authorization": format!("Bearer {token}")
+                    }
+                }
+            }
+        })),
+        "opencode" => Ok(serde_json::json!({
+            "mcp": {
+                slug: {
+                    "type": "remote",
+                    "url": mcp_url,
+                    "headers": {
+                        "Authorization": format!("Bearer {token}")
+                    }
+                }
+            }
+        })),
+        other => anyhow::bail!(
+            "Unsupported MCP snippet format '{other}' (expected 'mcp-json' or 'opencode')"
+        ),
     }
 }
 
@@ -3300,6 +3623,11 @@ async fn handle_rewrites_cli(
                     let act = r.action.to_ascii_uppercase();
                     let target = if r.is_block() {
                         format!("{:?} -> [BLOCKED]", r.pattern)
+                    } else if r.action.eq_ignore_ascii_case("sinkhole") {
+                        format!("{:?} -> [SINKHOLE 200]", r.pattern)
+                    } else if r.action.eq_ignore_ascii_case("respond") {
+                        let st = r.local_response.as_ref().map(|l| l.status).unwrap_or(200);
+                        format!("{:?} -> [RESPOND {st}]", r.pattern)
                     } else {
                         format!("{:?} -> {:?}", r.pattern, r.replacement)
                     };
@@ -3329,6 +3657,11 @@ async fn handle_rewrites_cli(
             description,
             action,
             block,
+            sinkhole,
+            status,
+            headers,
+            body,
+            body_file,
             pattern,
             replacement,
             direction,
@@ -3344,10 +3677,38 @@ async fn handle_rewrites_cli(
         } => {
             let eff_action = if block {
                 "block".to_string()
+            } else if sinkhole {
+                "sinkhole".to_string()
             } else {
                 action
             };
             let is_blk = eff_action.eq_ignore_ascii_case("block");
+            let is_resp = eff_action.eq_ignore_ascii_case("respond");
+            let is_sink = eff_action.eq_ignore_ascii_case("sinkhole");
+            let local_response = if is_resp {
+                let mut parsed_hdrs = Vec::new();
+                for h in &headers {
+                    let (k, v) = h.split_once(':').ok_or_else(|| {
+                        anyhow::anyhow!("Invalid --header '{h}' (expected 'Name: value')")
+                    })?;
+                    parsed_hdrs.push((k.trim().to_string(), v.trim().to_string()));
+                }
+                let body_str = if let Some(ref bf) = body_file {
+                    std::fs::read_to_string(bf)
+                        .with_context(|| format!("read --body-file {}", bf.display()))?
+                } else {
+                    body.unwrap_or_default()
+                };
+                let lr = crate::rewrite::LocalResponse {
+                    status: status.unwrap_or(200),
+                    headers: parsed_hdrs,
+                    body: body_str,
+                };
+                lr.validate()?;
+                Some(lr)
+            } else {
+                None
+            };
             let eff_dir = direction.unwrap_or_else(|| {
                 if is_blk {
                     "both".to_string()
@@ -3356,7 +3717,7 @@ async fn handle_rewrites_cli(
                 }
             });
             let eff_part = part.unwrap_or_else(|| {
-                if is_blk {
+                if is_blk || is_resp || is_sink {
                     "any".to_string()
                 } else {
                     "body".to_string()
@@ -3366,6 +3727,10 @@ async fn handle_rewrites_cli(
                 let short_pat: String = pattern.chars().take(28).collect();
                 if is_blk {
                     format!("Block: {short_pat}")
+                } else if is_resp {
+                    format!("Respond: {short_pat}")
+                } else if is_sink {
+                    format!("Sinkhole: {short_pat}")
                 } else {
                     format!("Rewrite: {short_pat}")
                 }
@@ -3389,7 +3754,7 @@ async fn handle_rewrites_cli(
                 path,
                 ai_generated: false,
                 ai_batch_id: String::new(),
-                local_response: None,
+                local_response,
                 ai_topic: String::new(),
                 created_at: crate::time_util::now_rfc3339(),
             };

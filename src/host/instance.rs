@@ -44,7 +44,7 @@ pub struct ServiceStatus {
     pub summary: String,
 }
 
-/// Check whether a PID is currently alive on Linux/Unix.
+/// Check whether a PID is currently alive (returns `false` for zombie/dead processes on Linux & macOS).
 pub fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -52,16 +52,43 @@ pub fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        if rc == 0 {
-            return true;
+        if rc != 0 {
+            let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if err != libc::EPERM {
+                return false;
+            }
         }
-        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        err == libc::EPERM
+        !is_zombie_process(pid)
     }
     #[cfg(not(unix))]
     {
         false
     }
+}
+
+#[cfg(unix)]
+fn is_zombie_process(pid: u32) -> bool {
+    // Linux: /proc/<pid>/stat field 3 (after final ')') is 'Z' (zombie) or 'X'/'x' (dead).
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some(idx) = stat.rfind(')')
+        && let Some(state) = stat[idx + 1..].split_whitespace().next()
+    {
+        return matches!(state, "Z" | "X" | "x");
+    }
+    // macOS / BSD fallback: `ps -p <pid> -o stat=` starts with 'Z' for zombies.
+    #[cfg(not(target_os = "linux"))]
+    if let Ok(out) = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "stat="])
+        .output()
+        && out.status.success()
+    {
+        let st = String::from_utf8_lossy(&out.stdout);
+        let t = st.trim();
+        if t.is_empty() || t.starts_with('Z') || t.starts_with('X') {
+            return true;
+        }
+    }
+    false
 }
 
 /// Verify `/proc/<pid>` looks like our binary (guards against recycled OS PIDs).
@@ -265,14 +292,24 @@ pub fn probe_service_status(cfg: &AppConfig) -> ServiceStatus {
     let slug = &cfg.brand.slug;
     let home = effective_user_home();
 
-    // 1) macOS launchd
-    let plist_label = format!("io.{slug}");
-    let plist_name = format!("{plist_label}.plist");
-    let launch_agent = home.join("Library/LaunchAgents").join(&plist_name);
-    let launch_daemon = PathBuf::from("/Library/LaunchDaemons").join(&plist_name);
-    if launch_agent.exists() || launch_daemon.exists() {
-        let is_sys = !launch_agent.exists() && launch_daemon.exists();
-        let p = if is_sys { launch_daemon } else { launch_agent };
+    // 1) macOS launchd (check io.github.<slug>.plist written by installer + legacy io.<slug>.plist)
+    let launch_agent_dir = home.join("Library/LaunchAgents");
+    let launch_daemon_dir = PathBuf::from("/Library/LaunchDaemons");
+    let mut launchd_match: Option<(String, PathBuf, bool)> = None;
+    for plist_label in [format!("io.github.{slug}"), format!("io.{slug}")] {
+        let plist_name = format!("{plist_label}.plist");
+        let agent_p = launch_agent_dir.join(&plist_name);
+        let daemon_p = launch_daemon_dir.join(&plist_name);
+        if agent_p.exists() {
+            launchd_match = Some((plist_label, agent_p, false));
+            break;
+        }
+        if daemon_p.exists() {
+            launchd_match = Some((plist_label, daemon_p, true));
+            break;
+        }
+    }
+    if let Some((plist_label, p, is_sys)) = launchd_match {
         let scope = if is_sys { "launchd-system" } else { "launchd-user" };
         let (active, main_pid) = Command::new("launchctl")
             .args(["list", &plist_label])
@@ -511,9 +548,25 @@ pub fn stop_running_instance(cfg: &AppConfig, paths: &AppPaths) -> Result<String
 
     #[cfg(unix)]
     {
+        if !pid_is_alive(inst.pid) {
+            let _ = fs::remove_file(&paths.pid_file);
+            crate::host::manifest::clear_runtime_ports(&paths.manifest_file, &cfg.brand.slug, inst.pid);
+            return Ok(format!(
+                "Stopped {} (PID {} already exited).",
+                cfg.brand.app_name, inst.pid
+            ));
+        }
         let rc = unsafe { libc::kill(inst.pid as libc::pid_t, libc::SIGTERM) };
         if rc != 0 {
             let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ESRCH) || !pid_is_alive(inst.pid) {
+                let _ = fs::remove_file(&paths.pid_file);
+                crate::host::manifest::clear_runtime_ports(&paths.manifest_file, &cfg.brand.slug, inst.pid);
+                return Ok(format!(
+                    "Stopped {} (PID {} already exited).",
+                    cfg.brand.app_name, inst.pid
+                ));
+            }
             anyhow::bail!(
                 "Failed to stop PID {} ({}): {err} (try with sudo if started as root)",
                 inst.pid,
@@ -703,6 +756,16 @@ pub fn spawn_background_daemon(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setsid();
+                Ok(())
+            });
+        }
+    }
     for a in extra_start_args {
         cmd.arg(a);
     }

@@ -303,6 +303,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // WebSocket live feed
         .route("/ws/flows", get(ws_flows))
         // Embedded offline SPA assets
+        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .route("/", get(serve_index))
         .route("/{*path}", get(serve_static))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
@@ -767,6 +768,9 @@ async fn api_update_settings(
         *cfg = draft.clone();
         draft
     };
+    crate::proxy::upstream::set_global_transport_settings(
+        crate::proxy::upstream::transport_settings_from_config(&snap),
+    );
     let _ = save_config(&snap, &state.paths.config_file);
 
     let mut notes: Vec<String> = Vec::new();

@@ -174,20 +174,20 @@ pub fn provider_catalog() -> Vec<DecisionProviderMeta> {
             display_name: "Google Gemini (Native Decisions / Chat)",
             calibrated_default: false,
             default_endpoint: "https://generativelanguage.googleapis.com",
-            default_model: "gemini-decision-1",
+            default_model: "gemini-2.5-flash",
             key_env: "GEMINI_API_KEY",
             requires_account_id: false,
-            suggested_models: vec!["gemini-decision-1", "gemini-2.5-flash", "gemini-2.5-pro"],
+            suggested_models: vec!["gemini-2.5-flash", "gemini-2.5-pro"],
         },
         DecisionProviderMeta {
             id: "openai",
             display_name: "OpenAI / Compatible (Native Decisions / Chat)",
             calibrated_default: false,
             default_endpoint: "https://api.openai.com",
-            default_model: "gpt-6-luna-decisions",
+            default_model: "gpt-4.1-mini",
             key_env: "OPENAI_API_KEY",
             requires_account_id: false,
-            suggested_models: vec!["gpt-6-luna-decisions", "gpt-4.1-mini", "gpt-4o-mini"],
+            suggested_models: vec!["gpt-4.1-mini", "gpt-4o-mini"],
         },
         DecisionProviderMeta {
             id: "cloudflare",
@@ -1409,15 +1409,7 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
                             raw_response: Some(raw_text.chars().take(8192).collect()),
                         };
                     }
-                    let mut models = vec![AiModelInfo {
-                        id: "gemini-decision-1".into(),
-                        name: "Gemini Decision 1 (Native Decisions API)".into(),
-                        context_window: Some(1_048_576),
-                        max_tokens: Some(0),
-                        input: vec!["text".into()],
-                        supports_thinking: false,
-                        reasoning_efforts: Vec::new(),
-                    }];
+                    let mut models = Vec::new();
                     if let Ok(v) = serde_json::from_str::<Value>(&raw_text)
                         && let Some(arr) = v.get("models").and_then(|m| m.as_array()) {
                             for item in arr {
@@ -1426,9 +1418,6 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
                                     continue;
                                 };
                                 let id = raw_name.strip_prefix("models/").unwrap_or(raw_name);
-                                if id == "gemini-decision-1" {
-                                    continue;
-                                }
                                 let methods = item
                                     .get("supportedGenerationMethods")
                                     .and_then(|m| m.as_array());
@@ -1469,10 +1458,7 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
                         http_status: Some(resp.status),
                         latency_ms: resp.latency_ms,
                         models,
-                        note: Some(
-                            "Includes native gemini-decision-1 + Gemini generateContent models"
-                                .into(),
-                        ),
+                        note: Some("Gemini generateContent models".into()),
                         error: None,
                         raw_response: Some(raw_text.chars().take(8192).collect()),
                     }

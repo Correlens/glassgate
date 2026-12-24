@@ -123,6 +123,16 @@ pub struct AppConfig {
     pub upstream_client_certs: Vec<UpstreamClientCertConfig>,
     /// Accept self-signed upstream TLS certs (netsim/INetSim only).
     pub upstream_insecure: bool,
+    /// Optional PEM CA bundle trusted for upstream TLS handshakes (e.g. corporate inspection CA).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_ca_file: Option<String>,
+    /// Optional upstream corporate HTTP proxy URL (e.g. `http://proxy.corp:8080`).
+    /// Falls back to host `HTTPS_PROXY`/`HTTP_PROXY` environment variables when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_proxy: Option<String>,
+    /// Host patterns bypassed when chaining through `upstream_proxy` (supplements `NO_PROXY`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_proxy: Vec<String>,
     /// Extra CIDRs bypassed at kernel firewall level in transparent mode.
     pub bypass_cidrs: Vec<String>,
     /// Linux netfilter socket mark (`SO_MARK`) used on upstream proxy sockets
@@ -162,6 +172,9 @@ impl Default for AppConfig {
             dns_ui_port: 8091,
             upstream_client_certs: Vec::new(),
             upstream_insecure: false,
+            upstream_ca_file: None,
+            upstream_proxy: None,
+            no_proxy: Vec::new(),
             ignore_hosts: vec![
                 "*.docker.io".to_string(),
                 "registry-1.docker.io".to_string(),

@@ -34,6 +34,7 @@ ENABLE_SVC=0
 TRUST_CA=0
 PROVISION_TOOLS=0
 INSTALL_ALIASES=0
+UPDATE_RC=0
 NON_INTERACTIVE=0
 SERVICE_FLAG_SET=0
 
@@ -63,7 +64,8 @@ Options:
   --runit            Install runit service (requires sudo)
   --cron             Install @reboot cron entry
   --enable           Enable & start the installed autostart service immediately
-  --aliases          Add shell helper aliases (~/.bash_aliases)
+  --aliases          Add shell helper aliases (~/.zshrc on macOS/zsh, ~/.bash_aliases on bash)
+  --update-rc        Ensure install directory is exported on PATH in your shell RC file
   --trust-ca         Trust Root CA across OS, browser NSS stores & tool env profiles
   --provision-tools  Auto-install certutil if missing when trusting CA
   --uninstall        Run manifest-driven uninstall (supports --keep-cache, --purge)
@@ -109,6 +111,7 @@ while [[ $# -gt 0 ]]; do
     --cron) USE_CRON=1; SERVICE_FLAG_SET=1; shift ;;
     --enable) ENABLE_SVC=1; shift ;;
     --aliases) INSTALL_ALIASES=1; shift ;;
+    --update-rc) UPDATE_RC=1; shift ;;
     --trust-ca) TRUST_CA=1; shift ;;
     --provision-tools) PROVISION_TOOLS=1; shift ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
@@ -206,7 +209,7 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
           [[ "$USE_RUNIT" -eq 1 ]] && REL_INST_ARGS+=(--runit)
           [[ "$USE_CRON" -eq 1 ]] && REL_INST_ARGS+=(--cron)
           [[ "$ENABLE_SVC" -eq 1 ]] && REL_INST_ARGS+=(--enable)
-          [[ "$INSTALL_ALIASES" -eq 1 || "$SERVICE_FLAG_SET" -eq 0 ]] && REL_INST_ARGS+=(--aliases)
+          [[ "$INSTALL_ALIASES" -eq 1 || "$UPDATE_RC" -eq 1 || "$SERVICE_FLAG_SET" -eq 0 ]] && REL_INST_ARGS+=(--aliases)
           [[ "$TRUST_CA" -eq 1 ]] && REL_INST_ARGS+=(--trust-ca)
           [[ "$PROVISION_TOOLS" -eq 1 ]] && REL_INST_ARGS+=(--provision-tools)
           "$TARGET_BIN" "${REL_INST_ARGS[@]}"
@@ -223,7 +226,11 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
           echo "==> Installed Glassgate ${TAG_NAME} (${REL_ARCH}) to $TARGET_BIN"
           echo "    Next: ggate start -d && ggate doctor"
           if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
-            echo "    Add $INSTALL_DIR to PATH: export PATH=\"$INSTALL_DIR:\$PATH\""
+            RC_HINT="$HOME/.bashrc"
+            if [[ "$UNAME_S" == "Darwin" || "${SHELL:-}" == */zsh ]]; then
+              RC_HINT="$HOME/.zshrc"
+            fi
+            echo "    Add $INSTALL_DIR to PATH: export PATH=\"$INSTALL_DIR:\$PATH\" (or re-run with --update-rc / reload $RC_HINT)"
           fi
           exit 0
         fi
@@ -368,7 +375,7 @@ INST_ARGS=(install --no-copy --bin-dir "$INSTALL_DIR")
 [[ "$USE_RUNIT" -eq 1 ]] && INST_ARGS+=(--runit)
 [[ "$USE_CRON" -eq 1 ]] && INST_ARGS+=(--cron)
 [[ "$ENABLE_SVC" -eq 1 ]] && INST_ARGS+=(--enable)
-[[ "$INSTALL_ALIASES" -eq 1 ]] && INST_ARGS+=(--aliases)
+[[ "$INSTALL_ALIASES" -eq 1 || "$UPDATE_RC" -eq 1 ]] && INST_ARGS+=(--aliases)
 [[ "$TRUST_CA" -eq 1 ]] && INST_ARGS+=(--trust-ca)
 [[ "$PROVISION_TOOLS" -eq 1 ]] && INST_ARGS+=(--provision-tools)
 "$TARGET_BIN" "${INST_ARGS[@]}"

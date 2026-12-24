@@ -4782,6 +4782,7 @@
 
   function openAiDrawer() {
     state.aiDrawerOpen = true;
+    document.body.classList.add('ai-drawer-open');
     if ($('ai-drawer-resizer')) $('ai-drawer-resizer').classList.remove('hidden');
     if ($('ai-analyst-drawer')) $('ai-analyst-drawer').classList.remove('hidden');
     if ($('btn-ai-drawer-toggle')) $('btn-ai-drawer-toggle').classList.add('active');
@@ -4792,6 +4793,7 @@
 
   function closeAiDrawer() {
     state.aiDrawerOpen = false;
+    document.body.classList.remove('ai-drawer-open');
     if ($('ai-drawer-resizer')) $('ai-drawer-resizer').classList.add('hidden');
     if ($('ai-analyst-drawer')) $('ai-analyst-drawer').classList.add('hidden');
     if ($('btn-ai-drawer-toggle')) $('btn-ai-drawer-toggle').classList.remove('active');
@@ -4800,6 +4802,158 @@
   function toggleAiDrawer() {
     if (state.aiDrawerOpen) closeAiDrawer();
     else openAiDrawer();
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const src = String(text || '');
+    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) {
+        parent.appendChild(document.createTextNode(src.slice(last, m.index)));
+      }
+      const tok = m[0];
+      if (tok.startsWith('`') && tok.endsWith('`')) {
+        parent.appendChild(el('code', '', tok.slice(1, -1)));
+      } else if (tok.startsWith('**') && tok.endsWith('**')) {
+        const st = el('strong', '');
+        appendInlineMarkdown(st, tok.slice(2, -2));
+        parent.appendChild(st);
+      } else if (tok.startsWith('*') && tok.endsWith('*')) {
+        const em = el('em', '');
+        appendInlineMarkdown(em, tok.slice(1, -1));
+        parent.appendChild(em);
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+      last = re.lastIndex;
+    }
+    if (last < src.length) {
+      parent.appendChild(document.createTextNode(src.slice(last)));
+    }
+  }
+
+  function splitMdTableRow(line) {
+    const t = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+    return t.split('|').map((c) => c.trim());
+  }
+
+  function isMdTableSep(line) {
+    const cells = splitMdTableRow(line);
+    return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+  }
+
+  function renderSafeMarkdown(container, rawText) {
+    const wrap = el('div', 'ai-md');
+    const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) { i += 1; continue; }
+
+      if (trimmed.startsWith('```')) {
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        i += 1;
+        const pre = el('pre', '');
+        pre.appendChild(el('code', '', codeLines.join('\n')));
+        wrap.appendChild(pre);
+        continue;
+      }
+
+      const hm = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (hm) {
+        const tag = `h${Math.min(4, hm[1].length)}`;
+        const h = document.createElement(tag);
+        appendInlineMarkdown(h, hm[2]);
+        wrap.appendChild(h);
+        i += 1;
+        continue;
+      }
+
+      if (trimmed.includes('|') && i + 1 < lines.length && isMdTableSep(lines[i + 1])) {
+        const headers = splitMdTableRow(lines[i]);
+        i += 2;
+        const tableWrap = el('div', 'ai-md-table-wrap');
+        const table = el('table', 'ai-md-table');
+        const thead = document.createElement('thead');
+        const trH = document.createElement('tr');
+        headers.forEach((hc) => {
+          const th = document.createElement('th');
+          appendInlineMarkdown(th, hc);
+          trH.appendChild(th);
+        });
+        thead.appendChild(trH);
+        table.appendChild(thead);
+        const tbody = document.createElement('tbody');
+        while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+          const rowCells = splitMdTableRow(lines[i]);
+          const tr = document.createElement('tr');
+          for (let c = 0; c < headers.length; c += 1) {
+            const td = document.createElement('td');
+            appendInlineMarkdown(td, rowCells[c] || '');
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+          i += 1;
+        }
+        table.appendChild(tbody);
+        tableWrap.appendChild(table);
+        wrap.appendChild(tableWrap);
+        continue;
+      }
+
+      if (/^[-*+]\s+/.test(trimmed)) {
+        const ul = document.createElement('ul');
+        while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+          const li = document.createElement('li');
+          appendInlineMarkdown(li, lines[i].trim().replace(/^[-*+]\s+/, ''));
+          ul.appendChild(li);
+          i += 1;
+        }
+        wrap.appendChild(ul);
+        continue;
+      }
+
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const ol = document.createElement('ol');
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          const li = document.createElement('li');
+          appendInlineMarkdown(li, lines[i].trim().replace(/^\d+\.\s+/, ''));
+          ol.appendChild(li);
+          i += 1;
+        }
+        wrap.appendChild(ol);
+        continue;
+      }
+
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== '' &&
+        !lines[i].trim().startsWith('```') &&
+        !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+        !/^[-*+]\s+/.test(lines[i].trim()) &&
+        !/^\d+\.\s+/.test(lines[i].trim()) &&
+        !(lines[i].trim().includes('|') && i + 1 < lines.length && isMdTableSep(lines[i + 1]))
+      ) {
+        pLines.push(lines[i]);
+        i += 1;
+      }
+      const p = document.createElement('p');
+      pLines.forEach((pl, idx) => {
+        if (idx > 0) p.appendChild(document.createElement('br'));
+        appendInlineMarkdown(p, pl);
+      });
+      wrap.appendChild(p);
+    }
+    container.appendChild(wrap);
   }
 
   function renderAiChatMessages() {
@@ -4838,7 +4992,11 @@
         return;
       }
 
-      card.appendChild(el('div', '', m.content || ''));
+      if (m.role === 'user') {
+        card.appendChild(el('div', '', m.content || ''));
+      } else {
+        renderSafeMarkdown(card, m.content || '');
+      }
 
       if (Array.isArray(m.tool_trace) && m.tool_trace.length) {
         const trWrap = el('div', 'ai-tool-trace');
@@ -6950,7 +7108,7 @@ Result: ${t.result_preview || ''}`);
       if (e.key === 'Escape' && state.open) {
         e.preventDefault();
         e.stopPropagation();
-        revert();
+        hide();
       }
     });
 
@@ -7040,9 +7198,55 @@ Result: ${t.result_preview || ''}`);
       api_key: ($('ai-dec-api-key')?.value || '').trim(),
       account_id: ($('ai-dec-account-id')?.value || '').trim(),
       model: ($('ai-dec-model')?.value || '').trim(),
-      timeout_secs: Number($('ai-dec-timeout')?.value) || 15,
+      timeout_secs: Number($('ai-dec-timeout')?.value) || 45,
       models: aiCatalog.dec_models || [],
     };
+  }
+
+  let savedLlmSig = '';
+  let savedDecSig = '';
+
+  function draftSig(obj) {
+    const copy = Object.assign({}, obj);
+    delete copy.models;
+    return JSON.stringify(copy);
+  }
+
+  function ensureDirtyBadge(saveBtnId, badgeId, isDirty) {
+    const btn = $(saveBtnId);
+    if (!btn) return;
+    let badge = $(badgeId);
+    if (isDirty) {
+      if (!badge) {
+        badge = el('span', 'ai-dirty-badge', 'Unsaved changes');
+        badge.id = badgeId;
+        btn.parentElement?.appendChild(badge);
+      }
+      badge.classList.remove('hidden');
+    } else if (badge) {
+      badge.classList.add('hidden');
+    }
+  }
+
+  function isLlmDirty() {
+    return Boolean(savedLlmSig) && draftSig(readLlmDraft()) !== savedLlmSig;
+  }
+
+  function isDecDirty() {
+    return Boolean(savedDecSig) && draftSig(readDecisionDraft()) !== savedDecSig;
+  }
+
+  function refreshAiDirtyBadges() {
+    ensureDirtyBadge('ai-llm-save', 'ai-llm-dirty-badge', isLlmDirty());
+    ensureDirtyBadge('ai-dec-save', 'ai-dec-dirty-badge', isDecDirty());
+  }
+
+  function appendSaveShortcut(msgEl, saveBtnId, label) {
+    msgEl.appendChild(document.createTextNode(' '));
+    const saveNow = el('button', 'btn btn-xs btn-primary', label);
+    saveNow.type = 'button';
+    saveNow.onclick = () => $(saveBtnId)?.click();
+    msgEl.appendChild(saveNow);
   }
 
   function renderAiConfig(data) {
@@ -7129,9 +7333,12 @@ Result: ${t.result_preview || ''}`);
     if ($('ai-dec-api-key')) $('ai-dec-api-key').value = d.api_key_display || '';
     if ($('ai-dec-account-id')) $('ai-dec-account-id').value = d.account_id || '';
     if ($('ai-dec-model')) $('ai-dec-model').value = d.model || '';
-    if ($('ai-dec-timeout')) $('ai-dec-timeout').value = d.timeout_secs || 15;
+    if ($('ai-dec-timeout')) $('ai-dec-timeout').value = d.timeout_secs || 45;
     populateModelSelect('ai-dec-model-select', aiCatalog.dec_models, d.model);
     updateDecisionProviderVisibility();
+    savedLlmSig = draftSig(readLlmDraft());
+    savedDecSig = draftSig(readDecisionDraft());
+    refreshAiDirtyBadges();
     renderAiDrawerContext();
   }
 
@@ -7154,10 +7361,19 @@ Result: ${t.result_preview || ''}`);
         try {
           const res = await api('/api/ai/config', { method: 'POST', body: { llm: readLlmDraft() } });
           renderAiConfig(res.ai);
-          msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
-          msgEl.textContent = wantOn
-            ? `AI LLM Engine ENABLED (${res.ai?.llm?.default_model || 'no model set yet'}) and saved.`
-            : 'AI LLM Engine turned OFF and saved.';
+          const resolved = res.ai?.llm?.auth_mode === 'google_credentials'
+            ? (res.ai?.llm?.credentials_info?.exists && !res.ai?.llm?.credentials_info?.error)
+            : Boolean(res.ai?.llm?.api_key_resolution?.resolved);
+          const hasModel = Boolean((res.ai?.llm?.default_model || '').trim());
+          if (wantOn && (!resolved || !hasModel)) {
+            msgEl.className = 'status-banner warn mt-12';
+            msgEl.textContent = `AI LLM Engine ENABLED, but credentials/model are incomplete (${res.ai?.llm?.api_key_resolution?.source_label || 'no key'}). Configure and click Save LLM Config.`;
+          } else {
+            msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
+            msgEl.textContent = wantOn
+              ? `AI LLM Engine ENABLED (${res.ai?.llm?.default_model || 'no model set yet'}) and saved.`
+              : 'AI LLM Engine turned OFF and saved.';
+          }
         } catch (e) {
           $('ai-llm-enabled').checked = !wantOn;
           msgEl.className = 'status-banner err mt-12';
@@ -7176,10 +7392,16 @@ Result: ${t.result_preview || ''}`);
         try {
           const res = await api('/api/ai/config', { method: 'POST', body: { decision: readDecisionDraft() } });
           renderAiConfig(res.ai);
-          msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
-          msgEl.textContent = wantOn
-            ? `AI Decision Engine ENABLED (${res.ai?.decision?.model || 'default'}) and saved.`
-            : 'AI Decision Engine turned OFF and saved.';
+          const resolved = Boolean(res.ai?.decision?.api_key_resolution?.resolved);
+          if (wantOn && !resolved) {
+            msgEl.className = 'status-banner warn mt-12';
+            msgEl.textContent = `AI Decision Engine ENABLED, but API key is missing (${res.ai?.decision?.provider}/${res.ai?.decision?.model} · ${res.ai?.decision?.api_key_resolution?.source_label || 'unresolved'}). Update fields and click Save Decision Config before queuing decisions.`;
+          } else {
+            msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
+            msgEl.textContent = wantOn
+              ? `AI Decision Engine ENABLED (${res.ai?.decision?.provider}/${res.ai?.decision?.model || 'default'}) and saved.`
+              : 'AI Decision Engine turned OFF and saved.';
+          }
         } catch (e) {
           $('ai-dec-enabled').checked = !wantOn;
           msgEl.className = 'status-banner err mt-12';
@@ -7214,6 +7436,13 @@ Result: ${t.result_preview || ''}`);
           }
         }
         updateLlmAuthVisibility();
+        refreshAiDirtyBadges();
+        const msgEl = $('ai-llm-msg');
+        if (msgEl) {
+          msgEl.className = 'status-banner warn mt-12';
+          msgEl.textContent = `Applied preset "${p.name}" (unsaved draft).`;
+          appendSaveShortcut(msgEl, 'ai-llm-save', 'Save LLM Config');
+        }
         e.target.value = '';
       };
     }
@@ -7282,8 +7511,14 @@ Result: ${t.result_preview || ''}`);
             method: 'POST',
             body: { mode, prompt: mode === 'ping' ? 'Reply with exactly: pong' : null, draft: readLlmDraft() },
           });
-          msgEl.className = res.ok ? 'status-banner ok mt-12' : 'status-banner err mt-12';
-          msgEl.textContent = res.summary || (res.ok ? 'OK' : res.error || 'Failed');
+          if (res.ok && isLlmDirty()) {
+            msgEl.className = 'status-banner warn mt-12';
+            msgEl.textContent = `${res.summary || 'OK'} — tested UNSAVED draft; click Save LLM Config to apply.`;
+            appendSaveShortcut(msgEl, 'ai-llm-save', 'Save LLM Config');
+          } else {
+            msgEl.className = res.ok ? 'status-banner ok mt-12' : 'status-banner err mt-12';
+            msgEl.textContent = res.summary || (res.ok ? 'OK' : res.error || 'Failed');
+          }
           setVerboseBox(
             'ai-llm',
             `LLM ${mode.toUpperCase()} ${res.ok ? 'OK' : 'ERROR'} (HTTP ${res.http_status || '-'}, ${res.latency_ms}ms)`,
@@ -7363,8 +7598,14 @@ Result: ${t.result_preview || ''}`);
         setBannerBusy(msgEl, mode === 'connection' ? 'Testing decision provider connection...' : 'Running live schema v1 decision probe...');
         try {
           const res = await api('/api/ai/decision/test', { method: 'POST', body: { mode, draft: readDecisionDraft() } });
-          msgEl.className = res.ok ? 'status-banner ok mt-12' : 'status-banner err mt-12';
-          msgEl.textContent = res.summary || (res.ok ? 'OK' : res.error || 'Failed');
+          if (res.ok && isDecDirty()) {
+            msgEl.className = 'status-banner warn mt-12';
+            msgEl.textContent = `${res.summary || 'OK'} — tested UNSAVED draft; queued decisions still use the saved config until saved.`;
+            appendSaveShortcut(msgEl, 'ai-dec-save', 'Save Decision Config');
+          } else {
+            msgEl.className = res.ok ? 'status-banner ok mt-12' : 'status-banner err mt-12';
+            msgEl.textContent = res.summary || (res.ok ? 'OK' : res.error || 'Failed');
+          }
           setVerboseBox(
             'ai-dec',
             `Decision ${mode.toUpperCase()} ${res.ok ? 'OK' : 'ERROR'} (HTTP ${res.http_status || '-'}, ${res.latency_ms}ms)`,
@@ -7379,6 +7620,21 @@ Result: ${t.result_preview || ''}`);
     }
     if ($('ai-dec-test-conn')) $('ai-dec-test-conn').onclick = () => runDecTest($('ai-dec-test-conn'), 'connection');
     if ($('ai-dec-test-eval')) $('ai-dec-test-eval').onclick = () => runDecTest($('ai-dec-test-eval'), 'decision');
+
+    [
+      'ai-llm-api', 'ai-llm-name', 'ai-llm-base-url', 'ai-llm-auth-mode',
+      'ai-llm-api-key', 'ai-llm-auth-header', 'ai-llm-creds-file',
+      'ai-llm-gcp-project', 'ai-llm-gcp-location', 'ai-llm-model',
+      'ai-llm-max-tokens', 'ai-llm-timeout', 'ai-llm-max-steps',
+      'ai-llm-thinking-enabled', 'ai-llm-thinking-effort',
+      'ai-dec-provider', 'ai-dec-endpoint', 'ai-dec-api-key',
+      'ai-dec-account-id', 'ai-dec-model', 'ai-dec-timeout',
+    ].forEach((id) => {
+      const node = $(id);
+      if (!node) return;
+      node.addEventListener('input', refreshAiDirtyBadges);
+      node.addEventListener('change', refreshAiDirtyBadges);
+    });
   }
 
   wireEvents();

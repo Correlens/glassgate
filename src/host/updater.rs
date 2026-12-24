@@ -10,10 +10,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheckResult {
@@ -193,21 +190,31 @@ pub fn is_supported_native_binary(bytes: &[u8]) -> bool {
 }
 
 async fn fetch_github_json(path: &str, token: Option<&str>) -> Result<(u16, String)> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls_cfg = ClientConfig::builder_with_provider(crate::proxy::shared_crypto_provider())
-        .with_safe_default_protocol_versions()
-        .context("TLS protocol versions")?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(tls_cfg));
+    let settings = crate::proxy::upstream::global_transport_settings();
+    let connector = crate::proxy::upstream::build_upstream_tls_connector(
+        vec![b"http/1.1".to_vec()],
+        settings.insecure,
+        settings.ca_file.as_deref().map(Path::new),
+        None,
+    );
 
-    let tcp = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        TcpStream::connect("api.github.com:443"),
-    )
-    .await
-    .context("connect timeout")??;
+    let tcp = if let Some(proxy) =
+        crate::proxy::upstream::resolve_upstream_proxy("api.github.com", 443, &settings)
+    {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::proxy::upstream::connect_via_http_proxy(&proxy, "api.github.com", 443, 0),
+        )
+        .await
+        .context("proxy connect timeout")??
+    } else {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            TcpStream::connect("api.github.com:443"),
+        )
+        .await
+        .context("connect timeout")??
+    };
     let server_name = "api.github.com".try_into().context("server name")?;
     let tls = tokio::time::timeout(
         std::time::Duration::from_secs(10),

@@ -10,6 +10,7 @@ blocked_domains:
   - collector.github.com
   - telemetry-logs.kimi.com
   - unleash.codeium.com
+  - statsig.anthropic.com
 blocked_paths:
   - ".*/exa\\.product_analytics_pb.*"
   - ".*/exa\\.telemetry.*"

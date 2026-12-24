@@ -135,8 +135,16 @@ impl RuntimeContext {
             (
                 ElevationStrategy::HeadlessManualSudo,
                 false,
-                "Headless (Non-Root)".to_string(),
-                "No desktop Polkit agent or CAP_NET_ADMIN detected: run privileged actions from terminal with sudo or install as a systemd service.".to_string(),
+                if cfg!(target_os = "macos") {
+                    "macOS (Explicit Proxy)".to_string()
+                } else {
+                    "Headless (Non-Root)".to_string()
+                },
+                if cfg!(target_os = "macos") {
+                    "macOS explicit HTTP/SOCKS5 proxy mode: install as a LaunchAgent (`ggate install --launchd --enable`) or run privileged CA operations with `sudo`.".to_string()
+                } else {
+                    "No desktop Polkit agent or CAP_NET_ADMIN detected: run privileged actions from terminal with sudo or install as a systemd service.".to_string()
+                },
             )
         };
 
@@ -317,7 +325,7 @@ pub fn can_set_socket_mark(mark: u32) -> bool {
 
 #[cfg(not(target_os = "linux"))]
 pub fn can_set_socket_mark(_mark: u32) -> bool {
-    true
+    false
 }
 
 /// Probes for CAP_NET_ADMIN on Linux. If missing on a host desktop system,
