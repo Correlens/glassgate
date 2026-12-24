@@ -5,6 +5,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-24
+
+### Added
+
+- **Corporate TLS trust & upstream proxy chaining**: Added `rustls-native-certs` and a unified upstream transport (`src/proxy/upstream.rs`) that loads OS native trust stores (macOS Keychain via `Security.framework`, Linux system stores), `SSL_CERT_FILE` / `SSL_CERT_DIR` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` / `NODE_EXTRA_CA_CERTS`, and optional `upstream_ca_file` while excluding Glassgate's own MITM CA by DER bytes. Added `upstream_proxy` and `no_proxy` configuration plus `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` fallback with HTTP `CONNECT` chaining and self-listener loop protection across proxy, AI, and updater transports.
+- **New CLI workflows**: Added `ggate panel` (alias `ui`, `--no-open`, `--url-only`), local response flags on `ggate rewrites add` (`--sinkhole`, `--status`, `--header`, `--body`, `--body-file`), `ggate ai llm set` and `ggate ai decision set`, `ggate token mcp --format opencode` (and `--format` on `token show --mcp`), and `--update-rc` on `install.sh`.
+- **macOS Keychain CA & Zsh support**: Added macOS System Keychain install/status/uninstall support (with a 20s timeout guard for headless authorization prompts), Zsh alias completion (`_ggate`), and `~/.zshrc` targeting with `PATH` export on macOS/zsh.
+- **Telemetry template coverage**: Added `statsig.anthropic.com` to `ai-coding-clis` and `all-learned-telemetry`.
+
+### Fixed
+
+- **Upstream `upstream_insecure` parity**: Wired `config.upstream_insecure` consistently into the host daemon `ProxyContext`, dynamic upstream connectors, AI HTTP client, and update checker.
+- **HTTP/2 `HEAD` framing**: Stripped body frames and `content-length` on locally generated `HEAD` responses (`502`, `403`, `200 sinkhole`, `respond`) and relayed `HEAD` responses to prevent `nghttp2` `PROTOCOL_ERROR` / `GOAWAY` stream resets.
+- **Zombie PID handling & stopped-daemon guard**: Updated `pid_is_alive()` to treat zombie/dead PIDs (`Z`/`X`) as exited on Linux and macOS, detached background daemons with `setsid()`, and made `ggate run` fail fast when no daemon/service is active (with `--allow-stopped` override).
+- **macOS `doctor` & `launchd` detection**: Fixed `launchd` plist label detection (`io.github.<slug>.plist` with legacy `io.<slug>.plist` fallback), replaced Linux-only `apt`/`systemd`/`SO_MARK` guidance on macOS with native `brew` and `--launchd` hints, and fixed `can_set_socket_mark()` returning `true` on non-Linux hosts.
+- **AI defaults & Web Inspector UX**: Updated default decision models from synthetic IDs to `gemini-2.5-flash` / `gpt-4.1-mini` and raised default `DecisionConfig.timeout_secs` from `15` to `45` for reasoning models. Added dirty-state tracking with an amber `Unsaved changes` badge and warnings when enabling unconfigured engines or probing unsaved drafts. Added a CSP-safe DOM Markdown renderer in the AI Analyst drawer, stacked `.split-2` / `.about-layout` to one column when the drawer is open, made combobox `Escape` close the dropdown without discarding typed text, and eliminated `/favicon.ico` 404 console errors.
+
 ## [0.5.0] - 2026-12-16
 
 ### Security
