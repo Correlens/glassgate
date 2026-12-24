@@ -179,6 +179,8 @@ impl Default for AppConfig {
                 "*.docker.io".to_string(),
                 "registry-1.docker.io".to_string(),
                 "production.cloudflare.docker.com".to_string(),
+                "production.cloudfront.docker.com".to_string(),
+                "production.cloudfront.docker.com".to_string(),
                 "*.gcr.io".to_string(),
                 "ghcr.io".to_string(),
                 "*.ubuntu.com".to_string(),

@@ -1636,6 +1636,9 @@ pub fn install_ca_everywhere(
     if !browser_actions.is_empty() {
         lines.push("Note: Reload open tabs (or restart open browsers once if newly initialized) for NSS trust to take effect.".to_string());
     }
+    if !os_msg.is_empty() || env_msg.is_some() {
+        lines.push("Note: Restart background services (like dockerd) or open CLIs so they load the updated system CA bundle.".to_string());
+    }
     for w in &warnings {
         lines.push(format!("Warning: {w}"));
     }
