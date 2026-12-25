@@ -5,7 +5,7 @@ use crate::host::dns::{
 };
 use crate::host::manifest::{AlterationKind, clear_alteration_kind, record_alteration};
 use anyhow::{Context, Result};
-use rand::Rng;
+use rand::RngExt;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;

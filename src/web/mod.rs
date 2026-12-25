@@ -76,7 +76,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use futures_util::StreamExt;
-use rand::RngCore;
+use rand::Rng;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{Value, json};
