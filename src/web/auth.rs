@@ -21,7 +21,11 @@ pub fn rotate_token(path: &Path) -> Result<String> {
 }
 
 pub(super) fn check_auth(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) -> bool {
-    let expected = state.token.read().unwrap().clone();
+    let expected = state
+        .token
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

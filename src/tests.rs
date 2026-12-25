@@ -9101,3 +9101,256 @@ async fn test_c05_c06_readonly_config_unwritable_dir_invalid_replay_b64_and_bran
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[tokio::test]
+async fn test_c07_mcp_replay_decodes_full_b64_blocks_masked_secret_leak_and_recovers_poisoned_rwlock() {
+    use crate::collector::FlowRecord;
+    use axum::http::{Request, StatusCode};
+    use base64::Engine as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tower::ServiceExt;
+
+    // Bind two mock HTTP listeners: `origin_srv` (same origin as recorded flow) and `other_srv` (different origin).
+    let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_port = origin_listener.local_addr().unwrap().port();
+    let origin_seen_len = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let origin_seen_clone = origin_seen_len.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = origin_listener.accept().await {
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let Ok(Ok(n)) = tokio::time::timeout(
+                    std::time::Duration::from_millis(200),
+                    s.read(&mut buf),
+                )
+                .await
+                else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let hdr = String::from_utf8_lossy(&raw[..pos]);
+                    let cl: usize = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= pos + 4 + cl {
+                        origin_seen_clone.store(cl, std::sync::atomic::Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let other_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_port = other_listener.local_addr().unwrap().port();
+    let other_seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let other_seen_clone = other_seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = other_listener.accept().await {
+            let mut buf = [0u8; 8192];
+            if let Ok(Ok(n)) = tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                s.read(&mut buf),
+            )
+            .await
+            {
+                *other_seen_clone.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            }
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let cfg = AppConfig::default();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Memory);
+
+    let full_body = vec![b'A'; 70_000];
+    let full_b64 = base64::engine::general_purpose::STANDARD.encode(&full_body);
+    let secret_tok = "sk-LIVE_C07_SECRET_TOKEN_999999999999999999";
+    collector.record(FlowRecord {
+        id: "fl-c07".into(),
+        timestamp: "2026-12-25T18:30:00Z".into(),
+        ts_epoch: 100.0,
+        proto: "HTTP/1.1".into(),
+        method: "POST".into(),
+        scheme: "http".into(),
+        host: "127.0.0.1".into(),
+        sni: String::new(),
+        path: "/upload".into(),
+        dst_ip: "127.0.0.1".into(),
+        dst_port: origin_port,
+        src_port: 54321,
+        process: "curl".into(),
+        pid: 1234,
+        uid: Some(1000),
+        container: None,
+        status_code: 200,
+        duration_ms: 1,
+        req_bytes: full_body.len(),
+        resp_bytes: 2,
+        verdict: "ALLOWED".into(),
+        rule_name: "default_allow".into(),
+        reason: "ok".into(),
+        req_headers: vec![("authorization".into(), format!("Bearer {secret_tok}"))],
+        resp_headers: Vec::new(),
+        req_body_preview: "A".repeat(64),
+        resp_body_preview: "ok".into(),
+        req_body_b64: Some(full_b64),
+        resp_body_b64: None,
+        dlp_alerts: Vec::new(),
+        rewrites: Vec::new(),
+        matched_fingerprints: Vec::new(),
+        dissection: None,
+        pinned: false,
+        passthrough: false,
+    });
+
+    let config_lock = Arc::new(RwLock::new(cfg));
+    let policy_lock = Arc::new(RwLock::new(EgressPolicy::default()));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let proxy_ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let state = Arc::new(AppState {
+        config: config_lock.clone(),
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(String::new())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: ProxySupervisor::new(proxy_ctx.clone()),
+        proxy_ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: std::sync::atomic::AtomicBool::new(false),
+    });
+    let app = build_router(state.clone());
+
+    // 1. Same-origin MCP replay_flow (mask_secrets=false) must decode full 70 KiB req_body_b64
+    let mcp_same = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "replay_flow",
+            "arguments": { "flow_id": "fl-c07" }
+        }
+    });
+    let resp_same = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&mcp_same).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_same.status(), StatusCode::OK);
+    assert_eq!(
+        origin_seen_len.load(std::sync::atomic::Ordering::SeqCst),
+        70_000,
+        "MCP replay_flow must replay full decoded req_body_b64 instead of truncated req_body_preview"
+    );
+
+    // 2. Cross-origin MCP replay_flow (or with mask_secrets=true) must never leak raw Authorization header
+    state
+        .mask_secrets
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let mcp_cross = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "replay_flow",
+            "arguments": { "flow_id": "fl-c07", "port": other_port }
+        }
+    });
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&mcp_cross).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !other_seen.lock().unwrap().contains(secret_tok),
+        "MCP replay_flow must never leak raw secret Authorization header across origins / when masked"
+    );
+
+    // 3. Poisoning state.config RwLock must NOT panic Web API handlers
+    let poison_lock = config_lock.clone();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _guard = poison_lock.write().unwrap();
+        panic!("intentional poison for C-07 test");
+    }));
+    let resp_after_poison = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/ai/config")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp_after_poison.status(),
+        StatusCode::OK,
+        "Web API handlers must recover cleanly from poisoned RwLock"
+    );
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+

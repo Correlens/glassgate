@@ -22,7 +22,7 @@ pub(super) async fn api_mcp_discovery(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let scheme = &cfg.brand.slug;
     let app_name = &cfg.brand.app_name;
     let tools: Vec<Value> = published_tool_defs()
@@ -106,7 +106,7 @@ pub(super) async fn api_mcp_jsonrpc(
 
     match req.method.as_str() {
         "initialize" => {
-            let cfg = state.config.read().unwrap().clone();
+            let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
             let client_ver = req
                 .params
                 .get("protocolVersion")
@@ -158,7 +158,7 @@ pub(super) async fn api_mcp_jsonrpc(
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case(&tool_name))
             {
-                let cli = state.config.read().unwrap().brand.cli_alias.clone();
+                let cli = state.config.read().unwrap_or_else(|e| e.into_inner()).brand.cli_alias.clone();
                 return ok_resp(json!({
                     "isError": true,
                     "content": [{
@@ -223,7 +223,7 @@ pub(super) async fn api_mcp_jsonrpc(
             }
         }
         "resources/list" => {
-            let brand = state.config.read().unwrap().brand.clone();
+            let brand = state.config.read().unwrap_or_else(|e| e.into_inner()).brand.clone();
             let scheme = &brand.slug;
             let app_name = &brand.app_name;
             ok_resp(json!({
@@ -242,7 +242,7 @@ pub(super) async fn api_mcp_jsonrpc(
                 .get("uri")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let slug = state.config.read().unwrap().brand.slug.clone();
+            let slug = state.config.read().unwrap_or_else(|e| e.into_inner()).brand.slug.clone();
             let path = uri
                 .strip_prefix(&format!("{slug}://"))
                 .unwrap_or("");
@@ -261,13 +261,13 @@ pub(super) async fn api_mcp_jsonrpc(
                     }))
                 }
                 "policy/egress.yaml" => {
-                    let raw = state.policy_raw.read().unwrap().clone();
+                    let raw = state.policy_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
                     ok_resp(json!({
                         "contents": [{ "uri": uri, "mimeType": "text/yaml", "text": raw }]
                     }))
                 }
                 "rules/rewrites.yaml" => {
-                    let rules = state.rewrites.read().unwrap().clone();
+                    let rules = state.rewrites.read().unwrap_or_else(|e| e.into_inner()).clone();
                     let txt = serde_saphyr::to_string(&rules).unwrap_or_default();
                     ok_resp(json!({
                         "contents": [{ "uri": uri, "mimeType": "text/yaml", "text": txt }]

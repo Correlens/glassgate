@@ -370,7 +370,7 @@ async fn api_health() -> impl IntoResponse {
 }
 
 async fn api_brand(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let info = BuildInfo::current(cfg.brand);
     Json(json!({
         "app_name": info.brand.app_name,
@@ -387,7 +387,7 @@ async fn api_meta(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let info = BuildInfo::current(cfg.brand.clone());
     Json(json!({
         "build": info,
@@ -432,7 +432,7 @@ async fn api_control_status(State(state): State<Arc<AppState>>, headers: HeaderM
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let proxy = state.supervisor.status().await;
     let firewall = fw_status(&cfg);
     let stats = state.collector.stats();
@@ -481,7 +481,7 @@ fn sync_runtime_ports_after_proxy_change(
     state: &AppState,
     proxy_reassignments: &[PortReassignment],
 ) {
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let my_pid = std::process::id();
     let now = now_rfc3339();
     let mut merged: Vec<PortReassignment> = Vec::new();
@@ -877,7 +877,7 @@ async fn api_control_routing(
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let paths = state.paths.clone();
     match body.mode.to_ascii_lowercase().as_str() {
         "direct" => {
@@ -1047,7 +1047,7 @@ async fn api_control_dns(
         return forbidden_origin();
     }
     let snap = {
-        let mut cfg = state.config.write().unwrap();
+        let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
         if let Some(ref p) = body.provider
             && let Ok(prov) = p.parse::<DnsProvider>() {
                 cfg.dns_provider = prov;
@@ -1187,7 +1187,7 @@ async fn api_control_dns_creds(State(state): State<Arc<AppState>>, headers: Head
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let snap = state.config.read().unwrap().clone();
+    let snap = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let st = sidecar_status(&snap, Some(&state.paths));
     let password = if st.has_password {
         read_dns_password(&state.paths)
@@ -1223,7 +1223,7 @@ async fn api_control_ca(
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let paths = state.paths.clone();
     let op = match body.action.to_ascii_lowercase().as_str() {
         "install" => PrivilegedOp::CaInstall {
@@ -1276,7 +1276,7 @@ async fn api_control_rollback(
         return forbidden_origin();
     }
     let include_ca = body.map(|b| b.include_ca).unwrap_or(false);
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let paths = state.paths.clone();
     match run_priv_blocking(PrivilegedOp::Rollback { include_ca }, cfg, paths).await {
         Ok(out) => {
@@ -1304,7 +1304,7 @@ async fn api_doctor(
         .get("probe")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let cfg_probe = cfg.clone();
     let paths = state.paths.clone();
     match tokio::task::spawn_blocking(move || run_doctor(&cfg, &paths)).await {
@@ -1329,7 +1329,7 @@ async fn api_doctor_fix(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let paths = state.paths.clone();
     match tokio::task::spawn_blocking(move || {
         let pruned = crate::host::doctor::prune_drifted_manifest_entries(&cfg, &paths)?;
@@ -1647,7 +1647,7 @@ async fn api_get_ai_config(State(state): State<Arc<AppState>>, headers: HeaderMa
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let ai = state.config.read().unwrap().ai.clone();
+    let ai = state.config.read().unwrap_or_else(|e| e.into_inner()).ai.clone();
     Json(build_ai_config_view(&ai)).into_response()
 }
 
@@ -1667,7 +1667,7 @@ async fn api_update_ai_config(
             .into_response();
     }
     let updated = {
-        let mut cfg = state.config.write().unwrap();
+        let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
         let mut next = cfg.clone();
         if let Some(dp) = payload.decision
             && let Err(e) = apply_decision_patch(&mut next.ai.decision, dp)
@@ -1713,7 +1713,7 @@ async fn api_ai_llm_models(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let mut llm_cfg = state.config.read().unwrap().ai.llm.clone();
+    let mut llm_cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).ai.llm.clone();
     if let Some(draft) = payload.draft
         && let Err(e) = apply_llm_patch(&mut llm_cfg, draft, &state.paths.creds_dir)
     {
@@ -1722,7 +1722,7 @@ async fn api_ai_llm_models(
     let res = refresh_llm_models(&llm_cfg).await;
     if payload.save && res.ok && !res.models.is_empty() {
         let updated = {
-            let mut cfg = state.config.write().unwrap();
+            let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
             cfg.ai.llm.models = res.models.clone();
             cfg.clone()
         };
@@ -1753,7 +1753,7 @@ async fn api_ai_llm_test(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let mut llm_cfg = state.config.read().unwrap().ai.llm.clone();
+    let mut llm_cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).ai.llm.clone();
     if let Some(draft) = payload.draft
         && let Err(e) = apply_llm_patch(&mut llm_cfg, draft, &state.paths.creds_dir)
     {
@@ -1783,7 +1783,7 @@ async fn api_ai_decision_models(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let mut dec_cfg = state.config.read().unwrap().ai.decision.clone();
+    let mut dec_cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).ai.decision.clone();
     if let Some(draft) = payload.draft
         && let Err(e) = apply_decision_patch(&mut dec_cfg, draft)
     {
@@ -1792,7 +1792,7 @@ async fn api_ai_decision_models(
     let res = list_decision_models(&dec_cfg).await;
     if payload.save && res.ok && !res.models.is_empty() {
         let updated = {
-            let mut cfg = state.config.write().unwrap();
+            let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
             cfg.ai.decision.models = res.models.clone();
             cfg.clone()
         };
@@ -1825,7 +1825,7 @@ async fn api_ai_decision_test(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let mut dec_cfg = state.config.read().unwrap().ai.decision.clone();
+    let mut dec_cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).ai.decision.clone();
     if let Some(draft) = payload.draft
         && let Err(e) = apply_decision_patch(&mut dec_cfg, draft)
     {
@@ -2256,7 +2256,7 @@ Produce the single JSON rule object that satisfies the operator intent on this s
         None
     };
 
-    let existing_rules = state.rewrites.read().unwrap().clone();
+    let existing_rules = state.rewrites.read().unwrap_or_else(|e| e.into_inner()).clone();
     let diff = compute_rewrites_diff(&existing_rules, std::slice::from_ref(&normalized));
 
     Json(json!({
@@ -2324,7 +2324,7 @@ async fn api_ai_rewrite_generate_batch(
     .await
     {
         Ok((contract, llm_meta)) => {
-            let existing = state.rewrites.read().unwrap().clone();
+            let existing = state.rewrites.read().unwrap_or_else(|e| e.into_inner()).clone();
             let diff = compute_rewrites_diff(&existing, &contract.rules);
             Json(json!({
                 "ok": true,
@@ -2423,7 +2423,7 @@ async fn api_ai_rewrite_commit_batch(
         }
     }
 
-    let rules_guard = state.rewrites.write().unwrap();
+    let rules_guard = state.rewrites.write().unwrap_or_else(|e| e.into_inner());
     // Insert newly staged AI rules at the top so they are immediately visible & grouped together
     let mut combined = staged_rules.clone();
     combined.extend(rules_guard.iter().cloned());
@@ -2431,7 +2431,7 @@ async fn api_ai_rewrite_commit_batch(
 
     match atomic_save_rules(&combined, &state.paths.rewrites_file) {
         Ok(saved) => {
-            *state.rewrites.write().unwrap() = saved.clone();
+            *state.rewrites.write().unwrap_or_else(|e| e.into_inner()) = saved.clone();
             Json(json!({
                 "ok": true,
                 "added_count": staged_rules.len(),
@@ -2480,7 +2480,7 @@ async fn api_ai_rewrite_activate_batch(
         )
             .into_response();
     }
-    let mut rules = state.rewrites.read().unwrap().clone();
+    let mut rules = state.rewrites.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut updated_count = 0usize;
     for r in &mut rules {
         if r.ai_batch_id == bid {
@@ -2497,7 +2497,7 @@ async fn api_ai_rewrite_activate_batch(
     }
     match atomic_save_rules(&rules, &state.paths.rewrites_file) {
         Ok(saved) => {
-            *state.rewrites.write().unwrap() = saved.clone();
+            *state.rewrites.write().unwrap_or_else(|e| e.into_inner()) = saved.clone();
             Json(json!({
                 "ok": true,
                 "batch_id": bid,
@@ -2644,7 +2644,7 @@ async fn api_ai_flow_ask(
     )
     .await;
 
-    let existing = state.rewrites.read().unwrap().clone();
+    let existing = state.rewrites.read().unwrap_or_else(|e| e.into_inner()).clone();
     let rewrites_diff = if !analysis.suggested_rewrites.is_empty() {
         Some(compute_rewrites_diff(&existing, &analysis.suggested_rewrites))
     } else {
@@ -2717,7 +2717,7 @@ async fn api_get_manifest(State(state): State<Arc<AppState>>, headers: HeaderMap
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let slug = state.config.read().unwrap().brand.slug.clone();
+    let slug = state.config.read().unwrap_or_else(|e| e.into_inner()).brand.slug.clone();
     let manifest = SystemManifest::load(&state.paths.manifest_file, &slug);
     let cache = state.paths.cache_stats();
     Json(json!({ "manifest": manifest, "cache": cache })).into_response()
@@ -2764,7 +2764,7 @@ async fn api_download_ca(
     if !check_auth(&state, &headers, q.get("token").map(|s| s.as_str())) {
         return unauthorized();
     }
-    let slug = state.config.read().unwrap().brand.slug.clone();
+    let slug = state.config.read().unwrap_or_else(|e| e.into_inner()).brand.slug.clone();
     let pem = state.ca.ca_cert_pem().to_string();
     let disp = format!("attachment; filename=\"{slug}-ca.crt\"");
     (
@@ -3082,7 +3082,7 @@ async fn api_endpoints(State(state): State<Arc<AppState>>, headers: HeaderMap) -
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let pol = state.policy.read().unwrap().clone();
+    let pol = state.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
     let endpoints = state.collector.endpoints(&pol);
     Json(json!({ "endpoints": endpoints })).into_response()
 }
@@ -3113,8 +3113,8 @@ async fn api_get_policy(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let raw = state.policy_raw.read().unwrap().clone();
-    let parsed = state.policy.read().unwrap().clone();
+    let raw = state.policy_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let parsed = state.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
     Json(json!({ "yaml": raw, "policy": parsed })).into_response()
 }
 
@@ -3155,8 +3155,8 @@ async fn api_save_policy(
         &state.paths.policy_backups_dir,
     ) {
         Ok((parsed, backup)) => {
-            *state.policy.write().unwrap() = parsed.clone();
-            *state.policy_raw.write().unwrap() = body.yaml;
+            *state.policy.write().unwrap_or_else(|e| e.into_inner()) = parsed.clone();
+            *state.policy_raw.write().unwrap_or_else(|e| e.into_inner()) = body.yaml;
             Json(json!({ "ok": true, "backup": backup, "policy": parsed })).into_response()
         }
         Err(e) => (
@@ -3183,7 +3183,7 @@ async fn api_test_policy(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let pol = state.policy.read().unwrap().clone();
+    let pol = state.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
     let res = evaluate_policy(
         &pol,
         &body.host,
@@ -3212,8 +3212,8 @@ async fn api_preview_policy(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let raw = state.policy_raw.read().unwrap().clone();
-    let alias = state.config.read().unwrap().brand.cli_alias.clone();
+    let raw = state.policy_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let alias = state.config.read().unwrap_or_else(|e| e.into_inner()).brand.cli_alias.clone();
     match build_rule_preview(
         &raw,
         &body.service,
@@ -3238,7 +3238,7 @@ async fn api_get_rewrites(State(state): State<Arc<AppState>>, headers: HeaderMap
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let rules = state.rewrites.read().unwrap().clone();
+    let rules = state.rewrites.read().unwrap_or_else(|e| e.into_inner()).clone();
     let yaml = serde_saphyr::to_string(&crate::rewrite::RewriteFile {
         version: "1.0".to_string(),
         rules: rules.clone(),
@@ -3265,17 +3265,19 @@ async fn api_upsert_rewrite(
                 .into_response();
         }
     };
-    let mut rules = state.rewrites.write().unwrap();
-    if let Some(pos) = rules.iter().position(|r| r.id == norm.id) {
-        rules[pos] = norm.clone();
+    let mut snap = state
+        .rewrites
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(pos) = snap.iter().position(|r| r.id == norm.id) {
+        snap[pos] = norm.clone();
     } else {
-        rules.push(norm.clone());
+        snap.push(norm.clone());
     }
-    let snap = rules.clone();
-    drop(rules);
     match atomic_save_rules(&snap, &state.paths.rewrites_file) {
         Ok(saved) => {
-            *state.rewrites.write().unwrap() = saved.clone();
+            *state.rewrites.write().unwrap_or_else(|e| e.into_inner()) = saved.clone();
             Json(json!({ "ok": true, "rule": norm, "rules": saved })).into_response()
         }
         Err(e) => (
@@ -3323,7 +3325,7 @@ async fn api_save_rewrites(
 
     match atomic_save_rules(&parsed_rules, &state.paths.rewrites_file) {
         Ok(saved) => {
-            *state.rewrites.write().unwrap() = saved.clone();
+            *state.rewrites.write().unwrap_or_else(|e| e.into_inner()) = saved.clone();
             Json(json!({ "ok": true, "rules": saved })).into_response()
         }
         Err(e) => (
@@ -3342,21 +3344,23 @@ async fn api_delete_rewrite(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let mut rules = state.rewrites.write().unwrap();
-    let before = rules.len();
-    rules.retain(|r| r.id != id);
-    if rules.len() == before {
+    let mut snap = state
+        .rewrites
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let before = snap.len();
+    snap.retain(|r| r.id != id);
+    if snap.len() == before {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "rule not found" })),
         )
             .into_response();
     }
-    let snap = rules.clone();
-    drop(rules);
     match atomic_save_rules(&snap, &state.paths.rewrites_file) {
         Ok(saved) => {
-            *state.rewrites.write().unwrap() = saved.clone();
+            *state.rewrites.write().unwrap_or_else(|e| e.into_inner()) = saved.clone();
             Json(json!({ "ok": true, "rules": saved })).into_response()
         }
         Err(e) => (
@@ -3430,8 +3434,8 @@ async fn api_get_dissectors(State(state): State<Arc<AppState>>, headers: HeaderM
     let plugins = load_dissector_catalog(&state.paths.dissectors_dir);
     state.proxy_ctx.reload_dissector_catalog(plugins.clone());
     let optional_plugins = list_optional_dissector_plugins(&state.paths.dissectors_dir);
-    let custom_raw = state.custom_rules_raw.read().unwrap().clone();
-    let custom = state.custom_rules.read().unwrap().clone();
+    let custom_raw = state.custom_rules_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let custom = state.custom_rules.read().unwrap_or_else(|e| e.into_inner()).clone();
     Json(json!({
         "dissectors": plugins,
         "optional_plugins": optional_plugins,
@@ -3622,8 +3626,8 @@ async fn api_save_custom_dissectors(
     }
     match save_custom_rules(&body.json, &state.paths.custom_rules_file) {
         Ok(parsed) => {
-            *state.custom_rules.write().unwrap() = parsed.rules.clone();
-            *state.custom_rules_raw.write().unwrap() = body.json;
+            *state.custom_rules.write().unwrap_or_else(|e| e.into_inner()) = parsed.rules.clone();
+            *state.custom_rules_raw.write().unwrap_or_else(|e| e.into_inner()) = body.json;
             Json(json!({ "ok": true, "custom_rules": parsed.rules })).into_response()
         }
         Err(e) => (
@@ -3681,7 +3685,7 @@ async fn api_test_dissector(
         },
         _ => body.payload.as_bytes().to_vec(),
     };
-    let custom = state.custom_rules.read().unwrap().clone();
+    let custom = state.custom_rules.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut res = state.proxy_ctx.dissect_with_catalog(
         &DissectionInput {
             method: "POST",
@@ -3776,7 +3780,7 @@ async fn api_update_check(State(state): State<Arc<AppState>>, headers: HeaderMap
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let res = crate::host::updater::check_for_update(&cfg).await;
     Json(res).into_response()
 }
@@ -3914,7 +3918,7 @@ async fn api_get_semantic_rules(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let rules = state.semantic_rules.read().unwrap().clone();
+    let rules = state.semantic_rules.read().unwrap_or_else(|e| e.into_inner()).clone();
     Json(json!({
         "rules": rules,
         "presets": curated_semantic_presets(),
@@ -3944,17 +3948,22 @@ async fn api_upsert_semantic_rule(
                 .into_response();
         }
     };
-    let mut rules = state.semantic_rules.write().unwrap();
-    if let Some(pos) = rules.iter().position(|r| r.id == norm.id) {
-        rules[pos] = norm.clone();
+    let mut snap = state
+        .semantic_rules
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(pos) = snap.iter().position(|r| r.id == norm.id) {
+        snap[pos] = norm.clone();
     } else {
-        rules.insert(0, norm.clone());
+        snap.insert(0, norm.clone());
     }
-    let snap = rules.clone();
-    drop(rules);
     match atomic_save_semantic_rules(&snap, &state.paths.semantic_rules_file) {
         Ok(saved) => {
-            *state.semantic_rules.write().unwrap() = saved.clone();
+            *state
+                .semantic_rules
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = saved.clone();
             Json(json!({ "ok": true, "rule": norm, "rules": saved })).into_response()
         }
         Err(e) => (
@@ -3976,21 +3985,26 @@ async fn api_delete_semantic_rule(
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let mut rules = state.semantic_rules.write().unwrap();
-    let before = rules.len();
-    rules.retain(|r| r.id != id);
-    if rules.len() == before {
+    let mut snap = state
+        .semantic_rules
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let before = snap.len();
+    snap.retain(|r| r.id != id);
+    if snap.len() == before {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "semantic rule not found" })),
         )
             .into_response();
     }
-    let snap = rules.clone();
-    drop(rules);
     match atomic_save_semantic_rules(&snap, &state.paths.semantic_rules_file) {
         Ok(saved) => {
-            *state.semantic_rules.write().unwrap() = saved.clone();
+            *state
+                .semantic_rules
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = saved.clone();
             Json(json!({ "ok": true, "rules": saved })).into_response()
         }
         Err(e) => (
@@ -4008,7 +4022,7 @@ async fn api_get_fingerprints(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let rules = state.fingerprints.read().unwrap().clone();
+    let rules = state.fingerprints.read().unwrap_or_else(|e| e.into_inner()).clone();
     let dlp_state = current_dlp_catalog_state();
     Json(json!({
         "rules": rules,
@@ -4042,17 +4056,22 @@ async fn api_upsert_fingerprint(
                 .into_response();
         }
     };
-    let mut rules = state.fingerprints.write().unwrap();
-    if let Some(pos) = rules.iter().position(|r| r.id == norm.id) {
-        rules[pos] = norm.clone();
+    let mut snap = state
+        .fingerprints
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(pos) = snap.iter().position(|r| r.id == norm.id) {
+        snap[pos] = norm.clone();
     } else {
-        rules.insert(0, norm.clone());
+        snap.insert(0, norm.clone());
     }
-    let snap = rules.clone();
-    drop(rules);
     match atomic_save_fingerprints(&snap, &state.paths.fingerprints_file) {
         Ok(saved) => {
-            *state.fingerprints.write().unwrap() = saved.clone();
+            *state
+                .fingerprints
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = saved.clone();
             state.collector.set_fingerprint_rules(saved.clone());
             Json(json!({ "ok": true, "rule": norm, "rules": saved })).into_response()
         }
@@ -4075,21 +4094,26 @@ async fn api_delete_fingerprint(
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let mut rules = state.fingerprints.write().unwrap();
-    let before = rules.len();
-    rules.retain(|r| r.id != id);
-    if rules.len() == before {
+    let mut snap = state
+        .fingerprints
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let before = snap.len();
+    snap.retain(|r| r.id != id);
+    if snap.len() == before {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "fingerprint rule not found" })),
         )
             .into_response();
     }
-    let snap = rules.clone();
-    drop(rules);
     match atomic_save_fingerprints(&snap, &state.paths.fingerprints_file) {
         Ok(saved) => {
-            *state.fingerprints.write().unwrap() = saved.clone();
+            *state
+                .fingerprints
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = saved.clone();
             state.collector.set_fingerprint_rules(saved.clone());
             Json(json!({ "ok": true, "rules": saved })).into_response()
         }
@@ -4113,7 +4137,7 @@ async fn api_rewrite_templates(
 
 /// Public SOTA `llms.txt` index (llmstxt.org standard) for LLM & coding-agent discovery.
 async fn serve_llms_txt(State(state): State<Arc<AppState>>) -> Response {
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let body = format!(
         "# {app_name} (v{ver})\n\n\
 > {tagline}\n\n\
@@ -4282,7 +4306,7 @@ async fn api_apply_policy_fixture(
         return forbidden_origin();
     }
     let templates = load_egress_templates(&state.paths.templates_egress_dir);
-    let raw = state.policy_raw.read().unwrap().clone();
+    let raw = state.policy_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mode_ov = body
         .mode_override
         .as_deref()
@@ -4315,8 +4339,8 @@ async fn api_apply_policy_fixture(
         &state.paths.policy_backups_dir,
     ) {
         Ok((parsed, backup)) => {
-            *state.policy.write().unwrap() = parsed.clone();
-            *state.policy_raw.write().unwrap() = preview.new_yaml.clone();
+            *state.policy.write().unwrap_or_else(|e| e.into_inner()) = parsed.clone();
+            *state.policy_raw.write().unwrap_or_else(|e| e.into_inner()) = preview.new_yaml.clone();
             Json(json!({
                 "ok": true,
                 "applied": true,
@@ -4356,7 +4380,7 @@ async fn api_unapply_policy_fixture(
         return forbidden_origin();
     }
     let templates = load_egress_templates(&state.paths.templates_egress_dir);
-    let raw = state.policy_raw.read().unwrap().clone();
+    let raw = state.policy_raw.read().unwrap_or_else(|e| e.into_inner()).clone();
     let (preview, fixture, removed_count) =
         match unapply_telemetry_fixture_from(&templates, &raw, &body.fixture_id) {
             Ok(v) => v,
@@ -4384,8 +4408,8 @@ async fn api_unapply_policy_fixture(
         &state.paths.policy_backups_dir,
     ) {
         Ok((parsed, backup)) => {
-            *state.policy.write().unwrap() = parsed.clone();
-            *state.policy_raw.write().unwrap() = preview.new_yaml.clone();
+            *state.policy.write().unwrap_or_else(|e| e.into_inner()) = parsed.clone();
+            *state.policy_raw.write().unwrap_or_else(|e| e.into_inner()) = preview.new_yaml.clone();
             Json(json!({
                 "ok": true,
                 "unapplied": true,

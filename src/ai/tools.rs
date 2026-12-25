@@ -246,7 +246,8 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
                     "port": { "type": "integer" },
                     "path": { "type": "string" },
                     "headers": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
-                    "body_text": { "type": "string" }
+                    "body_text": { "type": "string" },
+                    "body_b64": { "type": "string", "description": "Optional base64-encoded raw request body" }
                 }
             }),
         },
@@ -839,8 +840,9 @@ pub async fn execute_tool(
             Ok(json!({ "highlighted_frames": frame_nums, "color": color, "reason": reason }))
         }
         "replay_flow" => {
+            use base64::Engine as _;
             let base = opt_str(args, "flow_id")
-                .and_then(|id| harness.collector.get_flow(&id, false));
+                .and_then(|id| harness.collector.get_flow(&id, mask_secrets));
             let method = opt_str(args, "method")
                 .or_else(|| base.as_ref().map(|f| f.method.clone()))
                 .unwrap_or_else(|| "GET".into());
@@ -856,6 +858,11 @@ pub async fn execute_tool(
             let path = opt_str(args, "path")
                 .or_else(|| base.as_ref().map(|f| f.path.clone()))
                 .unwrap_or_else(|| "/".into());
+            let origin_changed = base.as_ref().is_some_and(|b| {
+                !host.eq_ignore_ascii_case(&b.host)
+                    || port != b.dst_port
+                    || !scheme.eq_ignore_ascii_case(&b.scheme)
+            });
             let headers: Vec<(String, String)> = if let Some(arr) = args.get("headers").and_then(|v| v.as_array()) {
                 arr.iter()
                     .filter_map(|item| {
@@ -867,10 +874,43 @@ pub async fn execute_tool(
                     })
                     .collect()
             } else {
-                base.as_ref().map(|f| f.req_headers.clone()).unwrap_or_default()
+                base.as_ref()
+                    .map(|f| {
+                        f.req_headers
+                            .iter()
+                            .filter(|(k, _)| {
+                                if !origin_changed {
+                                    return true;
+                                }
+                                let kl = k.trim().to_ascii_lowercase();
+                                !matches!(
+                                    kl.as_str(),
+                                    "authorization"
+                                        | "proxy-authorization"
+                                        | "cookie"
+                                        | "x-api-key"
+                                        | "x-goog-api-key"
+                                )
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default()
             };
-            let body_bytes = if let Some(txt) = args.get("body_text").and_then(|v| v.as_str()) {
+            let body_bytes = if let Some(b64) = args.get("body_b64").and_then(|v| v.as_str()) {
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .map_err(|e| format!("Invalid base64 in body_b64: {e}"))?
+            } else if let Some(txt) = args.get("body_text").and_then(|v| v.as_str()) {
                 txt.as_bytes().to_vec()
+            } else if let Some(b64) = base.as_ref().and_then(|f| f.req_body_b64.as_deref()) {
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .unwrap_or_else(|_| {
+                        base.as_ref()
+                            .map(|f| f.req_body_preview.as_bytes().to_vec())
+                            .unwrap_or_default()
+                    })
             } else {
                 base.as_ref()
                     .map(|f| f.req_body_preview.as_bytes().to_vec())
