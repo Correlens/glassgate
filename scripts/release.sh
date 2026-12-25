@@ -237,7 +237,7 @@ if [[ "$UPLOAD_EXISTING" -eq 1 ]]; then
     echo "ERROR: source files changed since $TAG; bump VERSION instead of using --upload-existing" >&2
     exit 1
   fi
-  git push origin main
+  git push public main
 else
   if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
     TAG_COMMIT="$(git rev-list -n 1 "$TAG")"
@@ -249,7 +249,7 @@ else
   else
     git tag -a "$TAG" -m "Release ${TAG}"
   fi
-  git push origin main "$TAG"
+  git push public main "$TAG"
 fi
 
 if gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then
