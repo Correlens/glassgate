@@ -1287,6 +1287,89 @@ fn test_ai_batch_contract_accepts_respond_with_local_response() {
         )
         .is_err()
     );
+
+    // Tolerant LLM parsing: object headers (with managed framing header stripped),
+    // JSON-object body serialized to JSON string, and "query" part normalized to "uri".
+    let raw_tolerant = r#"{
+      "summary": "Canary mock tolerant",
+      "rules": [
+        {
+          "name": "Canary JSON tolerant",
+          "action": "respond",
+          "local_response": {
+            "status": 200,
+            "headers": {"Content-Type": "application/json", "Content-Length": "16"},
+            "body": {"success": true}
+          },
+          "direction": "request",
+          "part": "query",
+          "match_type": "plain",
+          "pattern": "canary=test123",
+          "host": "example.com"
+        }
+      ]
+    }"#;
+    let batch2 = parse_and_validate_batch_rules(raw_tolerant, "canary", "aib-resp02").unwrap();
+    let r2 = &batch2.rules[0];
+    assert_eq!(r2.part, "uri");
+    let lr2 = r2.local_response.as_ref().unwrap();
+    assert_eq!(lr2.status, 200);
+    assert_eq!(lr2.body, r#"{"success":true}"#);
+    assert!(
+        lr2.headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v == "application/json")
+    );
+    assert!(
+        !lr2.headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+    );
+}
+
+#[test]
+fn test_prune_drifted_manifest_entries_drops_only_stale_records() {
+    use crate::host::doctor::prune_drifted_manifest_entries;
+    use crate::host::manifest::{AlterationKind, SystemManifest, record_alteration};
+    use std::collections::HashMap;
+
+    let paths = temp_paths();
+    let cfg = AppConfig::default();
+    let live_file = paths.config_dir.join("present.bin");
+    let missing_file = paths.config_dir.join("removed.bin");
+    std::fs::write(&live_file, b"ok").unwrap();
+
+    record_alteration(
+        &paths.manifest_file,
+        &cfg.brand.slug,
+        "keep_bin",
+        AlterationKind::Binary,
+        live_file.display().to_string(),
+        false,
+        HashMap::new(),
+    );
+    record_alteration(
+        &paths.manifest_file,
+        &cfg.brand.slug,
+        "stale_bin",
+        AlterationKind::Binary,
+        missing_file.display().to_string(),
+        false,
+        HashMap::new(),
+    );
+
+    let pruned = prune_drifted_manifest_entries(&cfg, &paths).unwrap();
+    assert_eq!(pruned.len(), 1);
+    assert!(pruned[0].contains("removed.bin"));
+
+    let after = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    assert_eq!(after.entries.len(), 1);
+    assert_eq!(after.entries[0].id, "keep_bin");
+
+    // Second run is a no-op.
+    assert!(prune_drifted_manifest_entries(&cfg, &paths).unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
 #[test]

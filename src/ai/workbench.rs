@@ -277,11 +277,85 @@ fn rule_from_json_value(
         ai_generated: true,
         ai_batch_id: batch_id.to_string(),
         ai_topic: topic.to_string(),
-        local_response: obj.get("local_response").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().map_err(|e| anyhow!("Invalid local response: {e}"))?,
+        local_response: obj
+            .get("local_response")
+            .filter(|v| !v.is_null())
+            .map(parse_local_response_value)
+            .transpose()
+            .map_err(|e| anyhow!("Invalid local response: {e}"))?,
         created_at: now_rfc3339(),
     };
 
     normalize_rule(candidate)
+}
+
+/// Parses an LLM-emitted `local_response` JSON value tolerantly: accepts headers as either
+/// `[["k", "v"]]` pairs or a `{"k": "v"}` object (dropping managed framing headers that models
+/// sometimes add), and accepts `body` as either a string or a JSON value (serialized to JSON).
+fn parse_local_response_value(v: &Value) -> Result<crate::rewrite::LocalResponse> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| anyhow!("local_response must be a JSON object"))?;
+    let status = match obj.get("status") {
+        None | Some(Value::Null) => 200u16,
+        Some(sv) => sv
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or_else(|| anyhow!("local_response.status must be an HTTP status code integer"))?,
+    };
+    let mut headers: Vec<(String, String)> = Vec::new();
+    match obj.get("headers") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            for entry in arr {
+                if let Some(pair) = entry.as_array()
+                    && pair.len() == 2
+                {
+                    let k = pair[0]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("local_response header name must be a string"))?;
+                    let val = pair[1]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("local_response header value must be a string"))?;
+                    headers.push((k.to_string(), val.to_string()));
+                } else {
+                    anyhow::bail!("local_response.headers array entries must be [name, value] pairs");
+                }
+            }
+        }
+        Some(Value::Object(map)) => {
+            for (k, val) in map {
+                let s = match val {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                headers.push((k.clone(), s));
+            }
+        }
+        Some(_) => anyhow::bail!("local_response.headers must be an array of [name, value] pairs or an object"),
+    }
+    headers.retain(|(k, _)| {
+        !matches!(
+            k.trim().to_ascii_lowercase().as_str(),
+            "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "upgrade"
+                | "keep-alive"
+                | "trailer"
+                | "content-encoding"
+        )
+    });
+    let body = match obj.get("body") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => serde_json::to_string(other)?,
+    };
+    Ok(crate::rewrite::LocalResponse {
+        status,
+        headers,
+        body,
+    })
 }
 
 // ============================================================================

@@ -416,7 +416,8 @@ pub fn normalize_part_spec(raw: &str) -> Result<String> {
         }
         match t {
             "any" | "*" | "all" => return Ok("any".to_string()),
-            "uri" | "url" | "domain" | "host" => has_uri = true,
+            "uri" | "url" | "domain" | "host" | "query" | "querystring" | "query_string"
+            | "url_query" => has_uri = true,
             "url_path" | "path" => has_url_path = true,
             "headers" | "header" => has_headers = true,
             "body" | "payload" | "req_body" | "resp_body" => has_body = true,

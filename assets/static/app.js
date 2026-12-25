@@ -4391,7 +4391,17 @@
               if (fieldCtrls[k]) fieldCtrls[k].value = String(r[k]);
             }
           });
-          if(r.local_response){ draft.local_response=r.local_response;statusInput.value=r.local_response.status;headersInput.value=(r.local_response.headers||[]).map(([k,v])=>k+": "+v).join("\n");bodyInput.value=r.local_response.body||""; }
+          if (r.local_response) {
+            draft.local_response = r.local_response;
+            statusInput.value = r.local_response.status;
+            headersInput.value = (r.local_response.headers || []).map(([k, v]) => `${k}: ${v}`).join('\n');
+            bodyInput.value = r.local_response.body || '';
+          } else {
+            draft.local_response = null;
+            statusInput.value = 200;
+            headersInput.value = 'content-type: application/json';
+            bodyInput.value = '';
+          }
           syncLocal();
           syncCheckboxesFromPart(draft.part);
           updateActionUi();
@@ -4584,10 +4594,11 @@
         card.appendChild(head);
         if (res.rationale) card.appendChild(el('div', 'muted', res.rationale));
 
-        const tbl = el('table', 'data-table mt-8');
+        const tblWrap = el('div', 'table-wrap-auto mt-8');
+        const tbl = el('table', 'data-table');
         const thead = el('thead');
         const htr = el('tr');
-        ['Initial State', 'Name', 'Direction / Part', 'Type', 'Scope', 'Pattern -> Replacement'].forEach((h) => htr.appendChild(el('th', '', h)));
+        ['Initial State', 'Name', 'Direction / Part', 'Type', 'Scope', 'Pattern -> Action'].forEach((h) => htr.appendChild(el('th', '', h)));
         thead.appendChild(htr);
         const tb = el('tbody');
         (res.rules || []).forEach((r) => {
@@ -4609,7 +4620,8 @@
           tb.appendChild(tr);
         });
         tbl.append(thead, tb);
-        card.appendChild(tbl);
+        tblWrap.appendChild(tbl);
+        card.appendChild(tblWrap);
 
         if (res.llm_meta) {
           card.appendChild(renderRawLlmInspector(res.llm_meta));
@@ -6626,13 +6638,13 @@ Result: ${t.result_preview || ''}`);
             route_host: $('cc-dns-route').checked,
           },
         });
+        await refreshControlStatus();
         msgEl.className = 'status-banner ok mt-12';
         msgEl.textContent = res.message || (res.dns && res.dns.detail) || 'DNS updated.';
-        await refreshControlStatus();
       } catch (e) {
+        await refreshControlStatus();
         msgEl.className = 'status-banner err mt-12';
         msgEl.textContent = e.message;
-        await refreshControlStatus();
       }
     });
     $('cc-dns-start').onclick = () => handleDnsAction($('cc-dns-start'), 'start', 'Pulling/starting DNS sidecar container and applying resolvectl (may take a moment)...');
@@ -6685,31 +6697,37 @@ Result: ${t.result_preview || ''}`);
     $('cc-ca-install').onclick = () => handleCaAction($('cc-ca-install'), 'install', 'Installing Root CA into OS + browser NSS stores (waiting for Polkit if prompted)...');
     $('cc-ca-uninstall').onclick = () => handleCaAction($('cc-ca-uninstall'), 'uninstall', 'Removing Root CA from OS + browser NSS stores (waiting for Polkit if prompted)...');
 
+    function renderDoctorReport(rep, prefixText) {
+      const box = $('cc-doctor-list');
+      const msgEl = $('cc-doctor-msg');
+      msgEl.className = rep.summary.fail > 0 ? 'status-banner err mt-12' : 'status-banner ok mt-12';
+      const base = `Doctor: ${rep.summary.pass} pass · ${rep.summary.warn} warn · ${rep.summary.fail} fail · ${rep.summary.info} info (${rep.runtime.mode_label})`;
+      msgEl.textContent = prefixText ? `${prefixText} — ${base}` : base;
+      box.textContent = '';
+      const tbl = el('table', 'data-table');
+      const tb = el('tbody');
+      (rep.checks || []).forEach((c) => {
+        const tr = el('tr');
+        const tdS = el('td');
+        const cls = c.status === 'pass' ? 'badge badge-ok' : c.status === 'fail' ? 'badge badge-danger' : c.status === 'warn' ? 'badge badge-warn' : 'badge badge-primary';
+        tdS.appendChild(el('span', cls, c.status.toUpperCase()));
+        const tdD = el('td');
+        tdD.appendChild(el('div', '', c.detail));
+        if (c.remediation) tdD.appendChild(el('div', 'muted', `Fix: ${c.remediation}`));
+        tr.append(tdS, el('td', '', c.name), tdD);
+        tb.appendChild(tr);
+      });
+      tbl.appendChild(tb);
+      box.appendChild(tbl);
+    }
+
     async function runDoctorUi(btn, withProbe) {
       await withButtonLoading(btn, withProbe ? 'Probing...' : 'Scanning...', async () => {
-        const box = $('cc-doctor-list');
         const msgEl = $('cc-doctor-msg');
         setBannerBusy(msgEl, withProbe ? 'Running System Doctor + live AI probes...' : 'Running System Doctor diagnostics...');
         try {
           const rep = await api(withProbe ? '/api/doctor?probe=1' : '/api/doctor');
-          msgEl.className = rep.summary.fail > 0 ? 'status-banner err mt-12' : 'status-banner ok mt-12';
-          msgEl.textContent = `Doctor: ${rep.summary.pass} pass · ${rep.summary.warn} warn · ${rep.summary.fail} fail · ${rep.summary.info} info (${rep.runtime.mode_label})`;
-          box.textContent = '';
-          const tbl = el('table', 'data-table');
-          const tb = el('tbody');
-          (rep.checks || []).forEach((c) => {
-            const tr = el('tr');
-            const tdS = el('td');
-            const cls = c.status === 'pass' ? 'badge badge-ok' : c.status === 'fail' ? 'badge badge-danger' : c.status === 'warn' ? 'badge badge-warn' : 'badge badge-primary';
-            tdS.appendChild(el('span', cls, c.status.toUpperCase()));
-            const tdD = el('td');
-            tdD.appendChild(el('div', '', c.detail));
-            if (c.remediation) tdD.appendChild(el('div', 'muted', `Fix: ${c.remediation}`));
-            tr.append(tdS, el('td', '', c.name), tdD);
-            tb.appendChild(tr);
-          });
-          tbl.appendChild(tb);
-          box.appendChild(tbl);
+          renderDoctorReport(rep);
         } catch (e) {
           msgEl.className = 'status-banner err mt-12';
           msgEl.textContent = e.message;
@@ -6719,6 +6737,24 @@ Result: ${t.result_preview || ''}`);
     $('cc-run-doctor').onclick = () => runDoctorUi($('cc-run-doctor'), false);
     if ($('cc-run-doctor-probe')) {
       $('cc-run-doctor-probe').onclick = () => runDoctorUi($('cc-run-doctor-probe'), true);
+    }
+    if ($('cc-doctor-fix')) {
+      $('cc-doctor-fix').onclick = async () => withButtonLoading($('cc-doctor-fix'), 'Fixing...', async () => {
+        const msgEl = $('cc-doctor-msg');
+        setBannerBusy(msgEl, 'Pruning stale manifest.json records for externally removed items...');
+        try {
+          const res = await api('/api/doctor/fix', { method: 'POST', body: {} });
+          const count = Array.isArray(res.pruned) ? res.pruned.length : 0;
+          const prefix = count > 0
+            ? `Dropped ${count} stale manifest record(s)`
+            : 'Manifest already matches the host';
+          if (res.report) renderDoctorReport(res.report, prefix);
+          await refreshControlStatus();
+        } catch (e) {
+          msgEl.className = 'status-banner err mt-12';
+          msgEl.textContent = e.message;
+        }
+      });
     }
 
     $('cc-rollback').onclick = async () => withButtonLoading($('cc-rollback'), 'Rolling back...', async () => {

@@ -1116,11 +1116,18 @@ pub(crate) fn verify_manifest_entry(entry: &ManifestEntry) -> bool {
             }
         }
         AlterationKind::DnsContainer => match entry.meta.get("runtime") {
-            // A tracked sidecar container that no longer exists is drift (e.g. removed by hand).
+            // A tracked sidecar container that no longer exists or is stuck in an orphan
+            // non-runnable state is drift (e.g. removed by hand or aborted create).
             Some(rt) => Command::new(rt)
                 .args(["inspect", "-f", "{{.State.Status}}", &entry.target])
                 .output()
-                .map(|o| o.status.success())
+                .map(|o| {
+                    o.status.success()
+                        && !matches!(
+                            String::from_utf8_lossy(&o.stdout).trim(),
+                            "created" | "dead" | "removing"
+                        )
+                })
                 .unwrap_or(true),
             None => true,
         },

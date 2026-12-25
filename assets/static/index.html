@@ -1352,6 +1352,7 @@
                     <div class="btn-row wrap">
                       <button type="button" id="cc-run-doctor" class="btn btn-sm btn-primary" data-tip-title="Run System Doctor" data-tip-inline="Checks binary install, directory permissions, Root CA trust, firewall backend, DNS sidecar, sharkd, AI config, and active listeners.">Run Doctor</button>
                       <button type="button" id="cc-run-doctor-probe" class="btn btn-sm" data-tip-title="Doctor + Live AI Probe" data-tip-inline="Runs full System Doctor plus live network probes against enabled AI providers.">Doctor + AI Probe</button>
+                      <button type="button" id="cc-doctor-fix" class="btn btn-sm" data-tip-title="Fix Manifest Drift" data-tip-inline="Drops stale manifest.json records for items removed or reverted externally without touching host files (same as ggate doctor --fix).">Fix Manifest Drift</button>
                       <button type="button" id="cc-rollback" class="btn btn-sm" data-tip-title="Rollback Runtime Alterations" data-tip-inline="Reverts active runtime host changes tracked in manifest.json without removing your binary or Root CA.">Rollback Runtime</button>
                       <button type="button" id="cc-clean-cache" class="btn btn-sm btn-danger-ghost" data-tip-title="Clean Ephemeral Cache" data-tip-inline="Deletes temporary logs, PCAP captures, backups, and archived flows in ~/.cache.">Clean Cache</button>
                     </div>

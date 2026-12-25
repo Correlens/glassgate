@@ -228,6 +228,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/control/ca", post(api_control_ca))
         .route("/api/control/rollback", post(api_control_rollback))
         .route("/api/doctor", get(api_doctor))
+        .route("/api/doctor/fix", post(api_doctor_fix))
         .route("/api/logs", get(api_logs))
         .route("/api/manifest", get(api_get_manifest))
         .route("/api/cache/clean", post(api_clean_cache))
@@ -887,6 +888,7 @@ async fn api_control_routing(
                     Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
                 }
             }
+            invalidate_control_status_cache();
             Json(json!({
                 "ok": true,
                 "mode": "direct",
@@ -907,6 +909,7 @@ async fn api_control_routing(
                 }
             }
             let st = state.supervisor.stop().await;
+            invalidate_control_status_cache();
             Json(json!({ "ok": true, "mode": "off", "detail": "Firewall redirection removed and proxy listeners stopped.", "elevated_via": elevated_via, "proxy": st, "firewall": fw_status(&cfg) })).into_response()
         }
         "proxy" => {
@@ -918,6 +921,7 @@ async fn api_control_routing(
             match state.supervisor.start().await {
                 Ok(st) => {
                     sync_runtime_ports_after_proxy_change(&state, &st.port_reassignments);
+                    invalidate_control_status_cache();
                     Json(json!({ "ok": true, "mode": "proxy", "proxy": st, "firewall": fw_status(&cfg) })).into_response()
                 }
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
@@ -964,14 +968,17 @@ async fn api_control_routing(
                 all_ports: live_cfg.transparent_all_ports,
             };
             match run_priv_blocking(op, live_cfg.clone(), paths).await {
-                Ok(out) => Json(json!({
-                    "ok": true,
-                    "mode": "transparent",
-                    "elevated_via": out.elevated_via,
-                    "detail": out.message,
-                    "firewall": fw_status(&live_cfg),
-                }))
-                .into_response(),
+                Ok(out) => {
+                    invalidate_control_status_cache();
+                    Json(json!({
+                        "ok": true,
+                        "mode": "transparent",
+                        "elevated_via": out.elevated_via,
+                        "detail": out.message,
+                        "firewall": fw_status(&live_cfg),
+                    }))
+                    .into_response()
+                }
                 Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
             }
         }
@@ -994,6 +1001,7 @@ async fn api_control_routing(
             } else {
                 notes.push("Container mode: host systemd-resolved skipped.".to_string());
             }
+            invalidate_control_status_cache();
             Json(json!({
                 "ok": true,
                 "mode": "portal",
@@ -1088,6 +1096,7 @@ async fn api_control_dns(
                                 Err(e) => msg = format!("{msg} (Host DNS route skipped: {e})"),
                             }
                         }
+                    invalidate_control_status_cache();
                     Json(json!({ "ok": true, "message": msg, "dns": sidecar_status(&snap, Some(&paths)) })).into_response()
                 }
                 Err(e) => (
@@ -1133,12 +1142,15 @@ async fn api_control_dns(
                     .map_err(|e| anyhow::anyhow!("DNS stop task panicked: {e}"))
                     .and_then(|r| r);
             match stop_res {
-                Ok(st) => Json(json!({
-                    "ok": true,
-                    "message": format!("DNS sidecar stopped.{revert_note}"),
-                    "dns": st
-                }))
-                .into_response(),
+                Ok(st) => {
+                    invalidate_control_status_cache();
+                    Json(json!({
+                        "ok": true,
+                        "message": format!("DNS sidecar stopped.{revert_note}"),
+                        "dns": st
+                    }))
+                    .into_response()
+                }
                 Err(e) => (
                     StatusCode::BAD_REQUEST,
                     Json(json!({ "error": e.to_string() })),
@@ -1155,7 +1167,10 @@ async fn api_control_dns(
                     .into_response();
             };
             match run_priv_blocking(PrivilegedOp::DnsRevert { interface: iface }, snap.clone(), paths.clone()).await {
-                Ok(out) => Json(json!({ "ok": true, "message": out.message, "elevated_via": out.elevated_via, "dns": sidecar_status(&snap, Some(&paths)) })).into_response(),
+                Ok(out) => {
+                    invalidate_control_status_cache();
+                    Json(json!({ "ok": true, "message": out.message, "elevated_via": out.elevated_via, "dns": sidecar_status(&snap, Some(&paths)) })).into_response()
+                }
                 Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
             }
         }
@@ -1224,6 +1239,7 @@ async fn api_control_ca(
     };
     match run_priv_blocking(op, cfg.clone(), paths.clone()).await {
         Ok(out) => {
+            invalidate_control_status_cache();
             let ca_trust = crate::proxy::ca::probe_ca_trust_status(&paths, &cfg.brand.slug);
             Json(json!({
                 "ok": true,
@@ -1263,6 +1279,7 @@ async fn api_control_rollback(
     let paths = state.paths.clone();
     match run_priv_blocking(PrivilegedOp::Rollback { include_ca }, cfg, paths).await {
         Ok(out) => {
+            invalidate_control_status_cache();
             Json(json!({ "ok": true, "message": out.message, "elevated_via": out.elevated_via }))
                 .into_response()
         }
@@ -1299,6 +1316,44 @@ async fn api_doctor(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_doctor_fix(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    if !check_same_origin(&headers) {
+        return forbidden_origin();
+    }
+    let cfg = state.config.read().unwrap().clone();
+    let paths = state.paths.clone();
+    match tokio::task::spawn_blocking(move || {
+        let pruned = crate::host::doctor::prune_drifted_manifest_entries(&cfg, &paths)?;
+        let report = run_doctor(&cfg, &paths);
+        Ok::<_, anyhow::Error>((pruned, report))
+    })
+    .await
+    {
+        Ok(Ok((pruned, report))) => {
+            invalidate_control_status_cache();
+            Json(json!({
+                "ok": true,
+                "pruned": pruned,
+                "report": report,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
         )
             .into_response(),
     }
@@ -2060,9 +2115,11 @@ async fn api_ai_rewrite_suggest(
 {PROMPT_INJECTION_GUARD_SYSTEM}\n\
 Return ONLY a valid JSON object with these exact keys: \
 {{\"name\": string, \"description\": string, \"action\": \"replace\"|\"block\"|\"sinkhole\"|\"respond\", \"local_response\": null or {{\"status\": integer, \"headers\": [[string,string]], \"body\": string}}, \"direction\": \"request\"|\"response\"|\"both\", \
-\"part\": \"body\"|\"headers\"|\"url_path\"|\"any\", \"match_type\": \"plain\"|\"regex\"|\"hex\"|\"base64\", \
+\"part\": \"any\"|\"uri\"|\"headers\"|\"body\"|\"uri,body\"|\"url_path\", \"match_type\": \"plain\"|\"regex\"|\"hex\"|\"base64\", \
 \"pattern\": string, \"replacement\": string, \"case_sensitive\": boolean, \"max_replacements\": integer, \
 \"process\": string, \"host\": string, \"path\": string}}. \
+To answer a matching request with a custom local response (mock, stub, canary), use action \"respond\" with direction \"request\", a non-empty pattern, and local_response (status, headers, body); for other actions set local_response to null. \
+Query parameters are part of the URI: match them with part \"uri\". \
 Do not wrap in markdown fences or add commentary. Prefer exact 'plain' or clean Rust 'regex' patterns ($1 capture groups)."
     );
 
@@ -2648,12 +2705,15 @@ async fn api_clean_cache(
     }
     let include_dns = body.map(|b| b.include_dns).unwrap_or(false);
     match state.paths.clean_cache(include_dns) {
-        Ok(freed) => Json(json!({
-            "ok": true,
-            "freed_bytes": freed,
-            "cache": state.paths.cache_stats(),
-        }))
-        .into_response(),
+        Ok(freed) => {
+            invalidate_control_status_cache();
+            Json(json!({
+                "ok": true,
+                "freed_bytes": freed,
+                "cache": state.paths.cache_stats(),
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
