@@ -997,9 +997,14 @@ impl ProxySupervisor {
 
         // 3. Transparent Proxy (SO_ORIGINAL_DST + Burp-style protocol auto-detect & passthrough)
         if cfg.transparent_port > 0 {
+            let transparent_bind = if cfg!(target_os = "linux") {
+                "0.0.0.0"
+            } else {
+                "127.0.0.1"
+            };
             match bind_listener_with_fallback(
                 "transparent",
-                "0.0.0.0",
+                transparent_bind,
                 cfg.transparent_port,
                 strict,
                 &avoid,
@@ -1011,12 +1016,12 @@ impl ProxySupervisor {
                     cfg.transparent_port = actual_port;
                     if let Some(ra) = reassigned {
                         warn!(
-                            "Transparent port 0.0.0.0:{} in use — auto-selected 0.0.0.0:{}",
-                            ra.requested, ra.assigned
+                            "Transparent port {}:{} in use — auto-selected {}:{}",
+                            transparent_bind, ra.requested, transparent_bind, ra.assigned
                         );
                         reassignments.push(ra);
                     }
-                    active.push(format!("transparent://0.0.0.0:{actual_port}"));
+                    active.push(format!("transparent://{transparent_bind}:{actual_port}"));
                     let ctx = self.ctx.clone();
                     let mut rxc = rx.clone();
                     tokio::spawn(async move {
@@ -1198,8 +1203,20 @@ async fn handle_accept_error(
 /// proxy listeners on loopback/self-bind, preventing infinite recursive self-proxy loops
 /// (e.g. opening the HTTP proxy port directly in a browser or chaining proxy-to-proxy).
 /// Proxying to *other* local ports (e.g. local dev servers or container gateways) remains allowed.
+/// Normalize IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to their native `IpAddr::V4`
+/// so loopback, unspecified, and link-local SSRF checks cannot be bypassed via IPv6 mapping.
+pub(crate) fn normalize_ip_addr(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V4(v4) => std::net::IpAddr::V4(v4),
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(std::net::IpAddr::V4)
+            .unwrap_or(std::net::IpAddr::V6(v6)),
+    }
+}
+
 /// Checks whether a target `(host, port)` points to any of Glassgate's own listeners
-/// (proxy ports OR the Web UI / MCP control-plane port). Used by replay & SSRF guards.
+/// (proxy ports OR the Web UI / MCP control-plane port). Used by proxy, replay & SSRF guards.
 pub fn is_self_control_or_proxy_target(cfg: &AppConfig, host: &str, port: u16) -> bool {
     if is_self_proxy_target(cfg, host, port) {
         return true;
@@ -1216,10 +1233,11 @@ pub fn is_self_control_or_proxy_target(cfg: &AppConfig, host: &str, port: u16) -
     if clean.is_empty() || clean == "localhost" {
         return true;
     }
-    if let Ok(ip) = clean.parse::<std::net::IpAddr>()
-        && (ip.is_loopback() || ip.is_unspecified())
-    {
-        return true;
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
+        let norm = normalize_ip_addr(ip);
+        if norm.is_loopback() || norm.is_unspecified() {
+            return true;
+        }
     }
     let ui_clean = cfg
         .ui_bind
@@ -1249,10 +1267,12 @@ pub fn is_self_proxy_target(cfg: &AppConfig, host: &str, port: u16) -> bool {
     if clean.is_empty() || clean == "localhost" {
         return true;
     }
-    if let Ok(ip) = clean.parse::<std::net::IpAddr>()
-        && (ip.is_loopback() || ip.is_unspecified()) {
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
+        let norm = normalize_ip_addr(ip);
+        if norm.is_loopback() || norm.is_unspecified() {
             return true;
         }
+    }
     let bind_clean = cfg
         .proxy_bind
         .trim()
@@ -1338,11 +1358,11 @@ async fn handle_explicit_request(
             .to_string();
         let (host, port) = split_host_port(&authority, 443);
 
-        // Guard against recursive self-proxy loops targeting Glassgate's own proxy ports
+        // Guard against recursive self-proxy loops & control-plane pivoting
         {
             let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
-            if is_self_proxy_target(&cfg_snap, &host, port) {
-                warn!("Refused CONNECT self-proxy loop to {host}:{port} from {peer}");
+            if is_self_control_or_proxy_target(&cfg_snap, &host, port) {
+                warn!("Refused CONNECT targeting own Glassgate listener {host}:{port} from {peer}");
                 return Ok(loop_detected_response(&cfg_snap, &host, port));
             }
         }
@@ -1503,8 +1523,8 @@ async fn handle_explicit_request(
     let (host, port, path) = extract_plain_http_target(&req);
     {
         let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if is_self_proxy_target(&cfg_snap, &host, port) {
-            warn!("Refused HTTP self-proxy loop to {host}:{port}{path} from {peer}");
+        if is_self_control_or_proxy_target(&cfg_snap, &host, port) {
+            warn!("Refused HTTP proxy targeting own Glassgate listener {host}:{port}{path} from {peer}");
             return Ok(loop_detected_response(&cfg_snap, &host, port));
         }
     }
@@ -1523,14 +1543,28 @@ async fn handle_explicit_request(
     .await)
 }
 
-/// Connect to a remote host:port with Linux SO_MARK set on the socket prior to connect().
-/// This allows the transparent redirection ruleset to bypass Glassgate's own upstream sockets
-/// without infinite self-redirect loops, regardless of which local UID runs the proxy.
-fn is_resolved_addr_forbidden(cfg: &AppConfig, host: &str, addr: SocketAddr) -> Option<String> {
-    let ip = addr.ip();
-    if (ip.is_loopback() || ip.is_unspecified())
-        && is_self_proxy_target(cfg, &ip.to_string(), addr.port())
-    {
+/// Shared resolved-address SSRF & self-loop guard used by both proxy upstream dialing
+/// and the AI HTTP client (`connect_ai_socket_marked`).
+pub(crate) fn check_resolved_addr_forbidden_with_ports(
+    host: &str,
+    addr: SocketAddr,
+    self_ports: &[(String, u16)],
+) -> Option<String> {
+    let ip = normalize_ip_addr(addr.ip());
+    let ip_str = ip.to_string();
+    let is_local_ip = ip.is_loopback() || ip.is_unspecified();
+    let hits_self_port = self_ports.iter().any(|(bind, p)| {
+        *p > 0
+            && *p == addr.port()
+            && (is_local_ip
+                || (!bind.is_empty()
+                    && bind != "0.0.0.0"
+                    && bind != "::"
+                    && ip_str.eq_ignore_ascii_case(
+                        bind.trim().trim_start_matches('[').trim_end_matches(']'),
+                    )))
+    });
+    if hits_self_port {
         return Some(format!(
             "refused upstream connection to own Glassgate listener ({addr})"
         ));
@@ -1543,20 +1577,48 @@ fn is_resolved_addr_forbidden(cfg: &AppConfig, host: &str, addr: SocketAddr) -> 
         .to_ascii_lowercase();
     let host_is_explicit_local = clean_host == "localhost"
         || clean_host.ends_with(".localhost")
-        || clean_host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|hip| hip.is_loopback() || hip.is_unspecified());
-    if !host_is_explicit_local && (ip.is_loopback() || ip.is_unspecified()) {
+        || clean_host.parse::<std::net::IpAddr>().is_ok_and(|hip| {
+            let norm = normalize_ip_addr(hip);
+            norm.is_loopback() || norm.is_unspecified()
+        });
+    if !host_is_explicit_local && is_local_ip {
         return Some(format!(
             "refused DNS rebinding of '{host}' to local address {ip}"
         ));
     }
-    if let std::net::IpAddr::V4(v4) = ip
-        && v4.octets() == [169, 254, 169, 254]
-    {
-        return Some("refused connection to link-local metadata service 169.254.169.254".into());
+    match ip {
+        std::net::IpAddr::V4(v4) if v4.is_link_local() => {
+            return Some(format!(
+                "refused connection to IPv4 link-local / metadata address {v4}"
+            ));
+        }
+        std::net::IpAddr::V6(v6) => {
+            let aws_imds_v6 = std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+            if v6.is_unicast_link_local() || v6 == aws_imds_v6 {
+                return Some(format!(
+                    "refused connection to IPv6 link-local / metadata address {v6}"
+                ));
+            }
+        }
+        _ => {}
     }
     None
+}
+
+/// Connect to a remote host:port with Linux SO_MARK set on the socket prior to connect().
+/// This allows the transparent redirection ruleset to bypass Glassgate's own upstream sockets
+/// without infinite self-redirect loops, regardless of which local UID runs the proxy.
+fn is_resolved_addr_forbidden(cfg: &AppConfig, host: &str, addr: SocketAddr) -> Option<String> {
+    let ip = normalize_ip_addr(addr.ip());
+    if (ip.is_loopback() || ip.is_unspecified())
+        && is_self_control_or_proxy_target(cfg, &ip.to_string(), addr.port())
+    {
+        return Some(format!(
+            "refused upstream connection to own Glassgate listener ({addr})"
+        ));
+    }
+    let settings = upstream::transport_settings_from_config(cfg);
+    check_resolved_addr_forbidden_with_ports(host, addr, &settings.self_proxy_ports)
 }
 
 async fn connect_upstream_marked(

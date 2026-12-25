@@ -858,8 +858,16 @@ async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
     let addrs = tokio::net::lookup_host((host, port))
         .await
         .with_context(|| format!("DNS lookup failed for {host}:{port}"))?;
-    let mut last_err = None;
+    let mut last_err: Option<anyhow::Error> = None;
     for addr in addrs {
+        if let Some(reason) = crate::proxy::check_resolved_addr_forbidden_with_ports(
+            host,
+            addr,
+            &settings.self_proxy_ports,
+        ) {
+            last_err = Some(anyhow!(reason));
+            continue;
+        }
         let socket = match if addr.is_ipv4() {
             tokio::net::TcpSocket::new_v4()
         } else {
@@ -867,7 +875,7 @@ async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
         } {
             Ok(s) => s,
             Err(e) => {
-                last_err = Some(e);
+                last_err = Some(e.into());
                 continue;
             }
         };
@@ -890,12 +898,10 @@ async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
         }
         match socket.connect(addr).await {
             Ok(stream) => return Ok(stream),
-            Err(e) => last_err = Some(e),
+            Err(e) => last_err = Some(e.into()),
         }
     }
-    Err(last_err
-        .map(Into::into)
-        .unwrap_or_else(|| anyhow!("no addresses resolved for {host}:{port}")))
+    Err(last_err.unwrap_or_else(|| anyhow!("no addresses resolved for {host}:{port}")))
 }
 
 /// Redirect-refusing async HTTP/1.1 + HTTPS JSON/form transport.

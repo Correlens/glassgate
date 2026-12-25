@@ -75,6 +75,9 @@ pub fn transport_settings_from_config(cfg: &AppConfig) -> UpstreamTransportSetti
             self_ports.push((cfg.proxy_bind.clone(), p));
         }
     }
+    if cfg.ui_port > 0 {
+        self_ports.push((cfg.ui_bind.clone(), cfg.ui_port));
+    }
     UpstreamTransportSettings {
         insecure: cfg.upstream_insecure,
         ca_file: cfg.upstream_ca_file.clone(),
@@ -353,9 +356,10 @@ fn is_self_listener(host: &str, port: u16, self_ports: &[(String, u16)]) -> bool
         .trim_end_matches(']')
         .to_ascii_lowercase();
     let is_local = clean == "localhost"
-        || clean
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+        || clean.parse::<std::net::IpAddr>().is_ok_and(|ip| {
+            let norm = super::normalize_ip_addr(ip);
+            norm.is_loopback() || norm.is_unspecified()
+        });
     self_ports.iter().any(|(bind, p)| {
         *p == port && (is_local || (!bind.is_empty() && clean == bind.to_ascii_lowercase()))
     })
@@ -367,24 +371,29 @@ pub async fn connect_via_http_proxy(
     target_port: u16,
     mark: u32,
 ) -> Result<TcpStream> {
+    let self_ports = global_transport_settings().self_proxy_ports;
     let addrs = tokio::net::lookup_host((proxy.host.as_str(), proxy.port))
         .await
         .with_context(|| format!("resolve upstream proxy {}", proxy.raw_redacted))?;
-    let mut last_err = None;
+    let mut last_err: Option<anyhow::Error> = None;
     let mut tcp_opt = None;
     for addr in addrs {
+        if let Some(reason) =
+            super::check_resolved_addr_forbidden_with_ports(&proxy.host, addr, &self_ports)
+        {
+            last_err = Some(anyhow::anyhow!(reason));
+            continue;
+        }
         match super::connect_upstream_addr_marked(addr, mark).await {
             Ok(s) => {
                 tcp_opt = Some(s);
                 break;
             }
-            Err(e) => last_err = Some(e),
+            Err(e) => last_err = Some(e.into()),
         }
     }
     let mut tcp = tcp_opt.ok_or_else(|| {
-        last_err
-            .map(Into::into)
-            .unwrap_or_else(|| anyhow::anyhow!("connect upstream proxy {}", proxy.raw_redacted))
+        last_err.unwrap_or_else(|| anyhow::anyhow!("connect upstream proxy {}", proxy.raw_redacted))
     })?;
 
     let target_authority = if target_host.contains(':') && !target_host.starts_with('[') {

@@ -8653,3 +8653,223 @@ async fn test_c01_ai_draft_blocks_env_var_fallback_and_creds_symlink_escape() {
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[tokio::test]
+async fn test_c02_c03_l04_proxy_blocks_ui_port_ipv4_mapped_v6_ai_rebinding_and_wildcard_host() {
+    use crate::proxy::{ProxyContext, ProxySupervisor, is_self_control_or_proxy_target};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let probe_http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_port = probe_http.local_addr().unwrap().port();
+    drop(probe_http);
+    let probe_tproxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tproxy_port = probe_tproxy.local_addr().unwrap().port();
+    drop(probe_tproxy);
+
+    let mut cfg = AppConfig::default();
+    cfg.proxy_bind = "127.0.0.1".into();
+    cfg.http_proxy_port = http_port;
+    cfg.socks5_port = 0;
+    cfg.transparent_port = tproxy_port;
+    cfg.ui_bind = "0.0.0.0".into();
+    cfg.ui_port = 18090;
+
+    // 1. IPv4-mapped IPv6 loopback & link-local/metadata SSRF checks (C-03)
+    assert!(
+        is_self_control_or_proxy_target(&cfg, "::ffff:127.0.0.1", 18090),
+        "IPv4-mapped IPv6 loopback targeting ui_port must be blocked"
+    );
+    assert!(
+        is_self_control_or_proxy_target(&cfg, "[::ffff:127.0.0.1]", http_port),
+        "IPv4-mapped IPv6 loopback targeting http_proxy_port must be blocked"
+    );
+    let self_ports = crate::proxy::upstream::transport_settings_from_config(&cfg).self_proxy_ports;
+    assert!(
+        crate::proxy::check_resolved_addr_forbidden_with_ports(
+            "evil.example",
+            "[::ffff:127.0.0.1]:8317".parse().unwrap(),
+            &self_ports,
+        )
+        .is_some(),
+        "DNS rebinding to IPv4-mapped IPv6 loopback must be blocked"
+    );
+    assert!(
+        crate::proxy::check_resolved_addr_forbidden_with_ports(
+            "169.254.169.254",
+            "[::ffff:169.254.169.254]:80".parse().unwrap(),
+            &self_ports,
+        )
+        .is_some(),
+        "IPv4-mapped IPv6 metadata address must be blocked"
+    );
+    assert!(
+        crate::proxy::check_resolved_addr_forbidden_with_ports(
+            "169.254.1.2",
+            "169.254.1.2:80".parse().unwrap(),
+            &self_ports,
+        )
+        .is_some(),
+        "general IPv4 link-local address must be blocked"
+    );
+    assert!(
+        crate::proxy::check_resolved_addr_forbidden_with_ports(
+            "fe80::1",
+            "[fe80::1]:80".parse().unwrap(),
+            &self_ports,
+        )
+        .is_some(),
+        "IPv6 link-local address must be blocked"
+    );
+    assert!(
+        crate::proxy::check_resolved_addr_forbidden_with_ports(
+            "fd00:ec2::254",
+            "[fd00:ec2::254]:80".parse().unwrap(),
+            &self_ports,
+        )
+        .is_some(),
+        "IPv6 cloud metadata address must be blocked"
+    );
+    assert!(
+        crate::proxy::check_resolved_addr_forbidden_with_ports(
+            "127.0.0.1",
+            "127.0.0.1:18090".parse().unwrap(),
+            &self_ports,
+        )
+        .is_some(),
+        "own ui_port in self_proxy_ports must be blocked for AI & proxy clients"
+    );
+    assert!(
+        crate::proxy::check_resolved_addr_forbidden_with_ports(
+            "127.0.0.1",
+            "127.0.0.1:19191".parse().unwrap(),
+            &self_ports,
+        )
+        .is_none(),
+        "explicit local non-Glassgate gateway port (e.g. Ollama/CLIProxyAPI) must stay allowed"
+    );
+
+    let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 50, 50, LoggingMode::Memory);
+    let config_lock = Arc::new(RwLock::new(cfg.clone()));
+    let policy_lock = Arc::new(RwLock::new(pol));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 1,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: true,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let supervisor = ProxySupervisor::new(ctx.clone());
+    supervisor.start().await.unwrap();
+
+    // 2. HTTP proxy & CONNECT targeting own Web UI port must return 508 Loop Detected (C-02)
+    {
+        let mut sock = TcpStream::connect(format!("127.0.0.1:{http_port}")).await.unwrap();
+        let req = "GET http://127.0.0.1:18090/api/health HTTP/1.1\r\nHost: 127.0.0.1:18090\r\nConnection: close\r\n\r\n";
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        sock.read_to_end(&mut resp).await.unwrap();
+        let txt = String::from_utf8_lossy(&resp);
+        assert!(txt.contains("508 Loop Detected"), "HTTP proxy to own UI must return 508, got: {txt}");
+    }
+    {
+        let mut sock = TcpStream::connect(format!("127.0.0.1:{http_port}")).await.unwrap();
+        let req = "CONNECT localhost:18090 HTTP/1.1\r\nHost: localhost:18090\r\n\r\n";
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        sock.read_to_end(&mut resp).await.unwrap();
+        let txt = String::from_utf8_lossy(&resp);
+        assert!(txt.contains("508 Loop Detected"), "CONNECT proxy to own UI must return 508, got: {txt}");
+    }
+
+    // 3. Direct un-redirected TCP connection to transparent port must close immediately (L-04)
+    {
+        let start = std::time::Instant::now();
+        let mut sock = TcpStream::connect(format!("127.0.0.1:{tproxy_port}")).await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = tokio::time::timeout(std::time::Duration::from_millis(250), sock.read(&mut buf))
+            .await
+            .expect("direct un-NATed transparent connection must close immediately without stalling")
+            .unwrap();
+        assert_eq!(n, 0, "direct transparent probe must receive immediate EOF");
+        assert!(start.elapsed() < std::time::Duration::from_millis(250));
+    }
+
+    // 4. Wildcard ui_bind = 0.0.0.0 must still reject DNS-rebinding Host: evil.example (403)
+    //    while allowing loopback and literal IP Hosts (200)
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(String::new())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: supervisor.clone(),
+        proxy_ctx: ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token)),
+        mask_secrets: std::sync::atomic::AtomicBool::new(true),
+    });
+    let app = build_router(state);
+
+    let evil_host = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/health")
+                .header("Host", "evil.example:18090")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        evil_host.status(),
+        StatusCode::FORBIDDEN,
+        "wildcard ui_bind=0.0.0.0 must reject arbitrary DNS domain Host headers"
+    );
+
+    for ok_host in ["127.0.0.1:18090", "localhost:18090", "172.17.0.3:18090"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/health")
+                    .header("Host", ok_host)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "Host {ok_host} must remain allowed on 0.0.0.0 bind");
+    }
+
+    supervisor.stop().await;
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+

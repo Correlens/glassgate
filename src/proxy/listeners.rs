@@ -53,11 +53,11 @@ pub(super) async fn handle_socks5_conn(
     .await
     .context("SOCKS5 handshake timeout")??;
 
-    // Guard against recursive self-proxy loops targeting Glassgate's own proxy ports
+    // Guard against recursive self-proxy loops & control-plane pivoting
     {
         let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if is_self_proxy_target(&cfg_snap, &host, port) {
-            warn!("Refused SOCKS5 self-proxy loop to {host}:{port} from {peer}");
+        if is_self_control_or_proxy_target(&cfg_snap, &host, port) {
+            warn!("Refused SOCKS5 targeting own Glassgate listener {host}:{port} from {peer}");
             stream
                 .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await?;
@@ -168,9 +168,12 @@ pub(super) async fn handle_transparent_conn(
 ) -> Result<()> {
     let orig = get_original_dst(&stream)
         .context("SO_ORIGINAL_DST unavailable (connection not redirected via nftables/iptables)")?;
-    // Guard against accidental self-redirect loops
-    if orig.ip().is_loopback() && orig.port() == listen_port {
-        anyhow::bail!("refusing self-redirect loop to {orig}");
+    // Reject direct (un-redirected) TCP connections to the transparent listener immediately
+    // before reading or waiting on PROTOCOL_PEEK_TIMEOUT (prevents LAN/bridge slowloris & loops),
+    // while keeping redirected connections to external servers (including external :8443) intact.
+    let local_addr = stream.local_addr().ok();
+    if Some(orig) == local_addr || (orig.ip().is_loopback() && orig.port() == listen_port) {
+        anyhow::bail!("refusing direct un-redirected or self-loop connection to {orig}");
     }
     let proc_info = if ctx.skip_proc_lookup {
         ProcessInfo::default()

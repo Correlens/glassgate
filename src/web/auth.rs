@@ -78,10 +78,11 @@ fn is_loopback_bind(ui_bind: &str) -> bool {
         .trim_end_matches(']')
         .to_ascii_lowercase();
     matches!(b.as_str(), "127.0.0.1" | "localhost" | "::1")
-        || b.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        || b.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| crate::proxy::normalize_ip_addr(ip).is_loopback())
 }
 
-fn check_loopback_host(headers: &HeaderMap) -> bool {
+fn check_allowed_ui_host(headers: &HeaderMap, ui_bind: &str) -> bool {
     let Some(host_val) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return true;
     };
@@ -94,11 +95,31 @@ fn check_loopback_host(headers: &HeaderMap) -> bool {
     } else {
         trimmed.split(':').next().unwrap_or("")
     };
-    let low = host_only.to_ascii_lowercase();
-    matches!(low.as_str(), "127.0.0.1" | "localhost" | "::1")
-        || low
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    let low = host_only.trim_end_matches('.').to_ascii_lowercase();
+    let parsed_ip = low
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(crate::proxy::normalize_ip_addr);
+    let is_loopback_host = matches!(low.as_str(), "127.0.0.1" | "localhost" | "::1")
+        || parsed_ip.is_some_and(|ip| ip.is_loopback());
+    if is_loopback_host {
+        return true;
+    }
+    if is_loopback_bind(ui_bind) {
+        return false;
+    }
+    let bind_clean = ui_bind
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if bind_clean == "0.0.0.0" || bind_clean == "::" {
+        // On wildcard binds (e.g. Docker 127.0.0.1:8090:8090 port publishing), allow literal
+        // IPs in addition to loopback while still rejecting arbitrary DNS domain names
+        // (DNS rebinding requires a domain Host header).
+        return parsed_ip.is_some();
+    }
+    !bind_clean.is_empty() && low == bind_clean
 }
 
 pub(super) async fn enforce_loopback_origin_middleware(
@@ -112,12 +133,12 @@ pub(super) async fn enforce_loopback_origin_middleware(
         .unwrap_or_else(|e| e.into_inner())
         .ui_bind
         .clone();
-    if is_loopback_bind(&ui_bind) && !check_loopback_host(req.headers()) {
+    if !check_allowed_ui_host(req.headers(), &ui_bind) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({
                 "error": "forbidden_host",
-                "message": "Non-loopback Host header rejected (DNS rebinding protection)"
+                "message": "Untrusted Host header rejected (DNS rebinding protection)"
             })),
         )
             .into_response();
