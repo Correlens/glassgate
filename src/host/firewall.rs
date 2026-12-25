@@ -29,6 +29,25 @@ pub fn detect_backend() -> &'static str {
     }
 }
 
+pub fn iptables_own_port_return_args(chain: &str, own_port: u16) -> Vec<String> {
+    vec![
+        "-t".into(),
+        "nat".into(),
+        "-A".into(),
+        chain.into(),
+        "-m".into(),
+        "addrtype".into(),
+        "--dst-type".into(),
+        "LOCAL".into(),
+        "-p".into(),
+        "tcp".into(),
+        "--dport".into(),
+        own_port.to_string(),
+        "-j".into(),
+        "RETURN".into(),
+    ]
+}
+
 pub fn render_nft_ruleset(cfg: &AppConfig, proxy_uid: u32, include_containers: bool) -> String {
     let table = &cfg.brand.nft_table;
     let port = cfg.transparent_port;
@@ -57,7 +76,7 @@ pub fn render_nft_ruleset(cfg: &AppConfig, proxy_uid: u32, include_containers: b
             .map(|p| p.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        format!("        tcp dport {{ {list} }} return\n")
+        format!("        fib daddr type local tcp dport {{ {list} }} return\n")
     };
     let (redirect_rule, ipv6_reject_rule) = if cfg.transparent_all_ports {
         (
@@ -387,20 +406,8 @@ pub fn enable_transparent(
             }
         }
         for own_p in cfg.own_listen_ports() {
-            let _ = Command::new("iptables")
-                .args([
-                    "-t",
-                    "nat",
-                    "-A",
-                    &chain,
-                    "-p",
-                    "tcp",
-                    "--dport",
-                    &own_p.to_string(),
-                    "-j",
-                    "RETURN",
-                ])
-                .output();
+            let args = iptables_own_port_return_args(&chain, own_p);
+            let _ = Command::new("iptables").args(&args).output();
         }
         if cfg.transparent_all_ports {
             let st = Command::new("iptables")

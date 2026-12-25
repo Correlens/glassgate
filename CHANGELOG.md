@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ## [Unreleased]
 
+### Security
+
+- **Scoped transparent NAT own-port `RETURN` rules to local destinations**: Restricted `own_listen_ports()` exemptions (`1080`, `8080`, `8090`, `8443`) in both `nftables` (`fib daddr type local`) and `iptables` (`-m addrtype --dst-type LOCAL`) so outbound connections to external hosts on those ports can no longer bypass transparent interception.
+
 ## [0.5.3] - 2026-12-25
 
 ### Fixed

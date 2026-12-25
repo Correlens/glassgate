@@ -1829,13 +1829,24 @@ fn test_custom_intercept_ports_and_burp_all_ports_firewall() {
 
     let nft_custom = render_nft_ruleset(&cfg, 1000, true);
     assert!(nft_custom.contains("tcp dport { 80, 443, 9443, 50051 } redirect to :8443"));
-    assert!(nft_custom.contains("tcp dport { 1080, 8080, 8090, 8443 } return"));
+    assert!(nft_custom.contains("fib daddr type local tcp dport { 1080, 8080, 8090, 8443 } return"));
+    assert!(!nft_custom.contains("        tcp dport { 1080, 8080, 8090, 8443 } return"));
 
     // Burp-style catch-all TCP mode
     cfg.transparent_all_ports = true;
     let nft_all = render_nft_ruleset(&cfg, 1000, false);
     assert!(nft_all.contains("tcp dport 1-65535 redirect to :8443"));
-    assert!(nft_all.contains("tcp dport { 1080, 8080, 8090, 8443 } return"));
+    assert!(nft_all.contains("fib daddr type local tcp dport { 1080, 8080, 8090, 8443 } return"));
+    assert!(!nft_all.contains("        tcp dport { 1080, 8080, 8090, 8443 } return"));
+
+    // iptables own-port loop exemption must also be scoped to LOCAL destinations
+    for port in cfg.own_listen_ports() {
+        let args = crate::host::firewall::iptables_own_port_return_args("GLASSGATE", port);
+        assert!(args.windows(2).any(|w| w == ["-m", "addrtype"]));
+        assert!(args.windows(2).any(|w| w == ["--dst-type", "LOCAL"]));
+        assert!(args.windows(2).any(|w| w == ["--dport", &port.to_string()]));
+        assert!(args.windows(2).any(|w| w == ["-j", "RETURN"]));
+    }
 
     // Crash-proof config loader survives corrupted config.yaml for emergency rollback
     let paths = temp_paths();
