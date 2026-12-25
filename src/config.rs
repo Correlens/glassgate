@@ -647,6 +647,51 @@ pub fn parse_port_list(raw: &str) -> Result<Vec<u16>> {
     Ok(out)
 }
 
+fn normalize_default_brand(cfg: &mut AppConfig) {
+    if cfg.brand.slug == crate::brand::DEFAULT_SLUG
+        && std::env::var(format!("{}_REPOSITORY", cfg.brand.env_prefix))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_none()
+    {
+        cfg.brand.repository = crate::brand::DEFAULT_REPOSITORY.to_string();
+    }
+}
+
+/// Read-only config loader for inspection commands (`status`, `doctor`, `version`, `manifest`,
+/// `completions`, `cache status`, `ai status`). Never creates directories or writes config files,
+/// so unprivileged users (e.g. non-root container users) can inspect state without crashing.
+pub fn load_config_read_only(
+    override_path: Option<&Path>,
+    config_dir_override: Option<&Path>,
+    cache_dir_override: Option<&Path>,
+) -> (AppConfig, AppPaths) {
+    let mut cfg = AppConfig::default();
+    if let Some(d) = config_dir_override {
+        cfg.config_dir = Some(d.display().to_string());
+    }
+    if let Some(d) = cache_dir_override {
+        cfg.cache_dir = Some(d.display().to_string());
+    }
+    let initial_paths = AppPaths::resolve(&cfg);
+    let cfg_path = override_path.unwrap_or(&initial_paths.config_file);
+    if let Ok(raw) = fs::read_to_string(cfg_path)
+        && !raw.trim().is_empty()
+        && let Ok(parsed) = serde_saphyr::from_str::<AppConfig>(&raw)
+    {
+        cfg = parsed;
+        if let Some(d) = config_dir_override {
+            cfg.config_dir = Some(d.display().to_string());
+        }
+        if let Some(d) = cache_dir_override {
+            cfg.cache_dir = Some(d.display().to_string());
+        }
+    }
+    normalize_default_brand(&mut cfg);
+    let paths = AppPaths::resolve(&cfg);
+    (cfg, paths)
+}
+
 /// Crash-proof config loader for emergency CLI commands (`rollback`, `stop`, `mode off/portal`).
 /// Never fails even if config.yaml is corrupted or unreadable.
 pub fn load_config_best_effort(
@@ -664,6 +709,7 @@ pub fn load_config_best_effort(
             if let Some(d) = cache_dir_override {
                 cfg.cache_dir = Some(d.display().to_string());
             }
+            normalize_default_brand(&mut cfg);
             let paths = AppPaths::resolve(&cfg);
             (cfg, paths, Some(e.to_string()))
         }
@@ -698,6 +744,7 @@ pub fn load_or_init_config(
             }
         }
     }
+    normalize_default_brand(&mut cfg);
     let paths = AppPaths::resolve(&cfg);
     paths.ensure_dirs()?;
     if !paths.config_file.exists() {

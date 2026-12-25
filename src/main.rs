@@ -1030,7 +1030,27 @@ async fn async_main() -> Result<()> {
             }
             | Commands::InternalPrivileged { .. }
     );
-    let (mut cfg, paths) = if is_recovery_cmd {
+    let is_readonly_cmd = matches!(
+        cli.command,
+        Commands::Status
+            | Commands::Version { .. }
+            | Commands::Completions { .. }
+            | Commands::Manifest { .. }
+            | Commands::Cache {
+                action: CacheCmd::Status
+            }
+            | Commands::Ai {
+                action: AiCmd::Status { .. }
+            }
+            | Commands::Doctor { fix: false, .. }
+    );
+    let (mut cfg, paths) = if is_readonly_cmd {
+        crate::config::load_config_read_only(
+            cli.config.as_deref(),
+            cli.config_dir.as_deref(),
+            cli.cache_dir.as_deref(),
+        )
+    } else if is_recovery_cmd {
         let (c, p, warn_msg) = load_config_best_effort(
             cli.config.as_deref(),
             cli.config_dir.as_deref(),

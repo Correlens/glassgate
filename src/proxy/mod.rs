@@ -1658,16 +1658,22 @@ async fn connect_upstream_addr_marked(addr: SocketAddr, mark: u32) -> std::io::R
     #[cfg(target_os = "linux")]
     if mark > 0 {
         use std::os::fd::AsRawFd;
+        static SO_MARK_WARNED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
         let fd = socket.as_raw_fd();
         let m_val = mark as libc::c_int;
-        unsafe {
-            let _ = libc::setsockopt(
+        let rc = unsafe {
+            libc::setsockopt(
                 fd,
                 libc::SOL_SOCKET,
                 libc::SO_MARK,
                 &m_val as *const _ as *const libc::c_void,
                 std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            );
+            )
+        };
+        if rc != 0 && !SO_MARK_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let err = std::io::Error::last_os_error();
+            warn!("setsockopt(SO_MARK=0x{mark:x}) failed on upstream socket ({err}); CAP_NET_ADMIN is required for transparent loop exemption");
         }
     }
     socket.connect(addr).await

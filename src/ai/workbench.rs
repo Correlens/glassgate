@@ -905,18 +905,58 @@ pub fn translate_nl_query_heuristic(target: &str, query: &str) -> AiQueryTransla
     let mut rewritten = false;
 
     // 1. Extract explicit host pattern: e.g., `host 'kimi.com'`, `host "kimi.com"`, `host kimi.com`, `to/from api.openai.com`
-    let host_re = Regex::new(
-        r#"(?i)\b(?:host|domain|to|from|on|endpoint)\s*(?:is|=|:)?\s*['"]?([a-z0-9_.*-]+(?:\.[a-z0-9_.-]+)+)['"]?"#,
-    )
-    .unwrap();
-    if let Some(caps) = host_re.captures(raw) {
+    static HOST_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)\b(?:host|domain|to|from|on|endpoint)\s*(?:is|=|:)?\s*['"]?([a-z0-9_.*-]+(?:\.[a-z0-9_.-]+)+)['"]?"#,
+        )
+        .expect("valid HOST_RE")
+    });
+    static DOM_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)['"]?(\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b)['"]?"#).expect("valid DOM_RE")
+    });
+    static CONTENT_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)\b(?:containing|contains|with|matching|named|name|keyword|payload|text|string)\s+(?:the\s+)?(?:name\s+|word\s+|text\s+|string\s+|value\s+)?['"]([^'"]+)['"]"#,
+        )
+        .expect("valid CONTENT_RE")
+    });
+    static QUOTED_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r#"['"]([^'"]+)['"]"#).expect("valid QUOTED_RE"));
+    static UNQ_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)\b(?:containing|contains|named|keyword)\s+(?:the\s+)?(?:name\s+|word\s+|text\s+)?([A-Za-z0-9_@.-]+)"#,
+        )
+        .expect("valid UNQ_RE")
+    });
+    static PROC_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)\bprocess\s*(?:is|=|:)?\s*['"]?([a-z0-9_.-]+)['"]?"#)
+            .expect("valid PROC_RE")
+    });
+    static KNOWN_PROC_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(?:by|from|for|in)\s+(agy|devin|codex|claude|kimi|grok-bot|brave|curl|node|python|git)\b",
+        )
+        .expect("valid KNOWN_PROC_RE")
+    });
+    static PATH_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)\bpath\s*(?:is|=|:)?\s*['"]?(/[A-Za-z0-9_./*-]+)['"]?"#)
+            .expect("valid PATH_RE")
+    });
+    static METHOD_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\b(POST|GET|PUT|DELETE|PATCH|CONNECT|OPTIONS)\b").expect("valid METHOD_RE")
+    });
+    static CODE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:status|http|code)\s*([1-5]\d\d)\b").expect("valid CODE_RE")
+    });
+
+    if let Some(caps) = HOST_RE.captures(raw) {
         host = caps.get(1).map(|m| m.as_str().to_string());
     } else {
         // Fallback: look for any domain-like token (e.g. kimi.com, api.mistral.ai)
-        let dom_re =
-            Regex::new(r#"(?i)['"]?(\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b)['"]?"#).unwrap();
-        for caps in dom_re.captures_iter(raw) {
-            let cand = caps.get(1).unwrap().as_str();
+        for caps in DOM_RE.captures_iter(raw) {
+            let Some(cand) = caps.get(1).map(|m| m.as_str()) else {
+                continue;
+            };
             let cl = cand.to_ascii_lowercase();
             if cl.ends_with(".com")
                 || cl.ends_with(".ai")
@@ -934,65 +974,44 @@ pub fn translate_nl_query_heuristic(target: &str, query: &str) -> AiQueryTransla
     }
 
     // 2. Extract content / keyword pattern: e.g. `containing the name 'robert'`, `containing "robert"`, `with text 'foo'`
-    let content_re = Regex::new(
-        r#"(?i)\b(?:containing|contains|with|matching|named|name|keyword|payload|text|string)\s+(?:the\s+)?(?:name\s+|word\s+|text\s+|string\s+|value\s+)?['"]([^'"]+)['"]"#,
-    )
-    .unwrap();
-    if let Some(caps) = content_re.captures(raw) {
+    if let Some(caps) = CONTENT_RE.captures(raw) {
         content_q = caps.get(1).map(|m| m.as_str().to_string());
     } else {
         // Check for any single/double quoted string that isn't the host
-        let quoted_re = Regex::new(r#"['"]([^'"]+)['"]"#).unwrap();
-        for caps in quoted_re.captures_iter(raw) {
-            let val = caps.get(1).unwrap().as_str();
+        for caps in QUOTED_RE.captures_iter(raw) {
+            let Some(val) = caps.get(1).map(|m| m.as_str()) else {
+                continue;
+            };
             if host.as_deref() != Some(val) {
                 content_q = Some(val.to_string());
                 break;
             }
         }
         // Or unquoted `containing <word>`
-        if content_q.is_none() {
-            let unq_re = Regex::new(
-                r#"(?i)\b(?:containing|contains|named|keyword)\s+(?:the\s+)?(?:name\s+|word\s+|text\s+)?([A-Za-z0-9_@.-]+)"#,
-            )
-            .unwrap();
-            if let Some(caps) = unq_re.captures(raw) {
-                let val = caps.get(1).unwrap().as_str();
-                if host.as_deref() != Some(val) {
-                    content_q = Some(val.to_string());
-                }
-            }
+        if content_q.is_none()
+            && let Some(caps) = UNQ_RE.captures(raw)
+            && let Some(val) = caps.get(1).map(|m| m.as_str())
+            && host.as_deref() != Some(val)
+        {
+            content_q = Some(val.to_string());
         }
     }
 
     // 3. Extract process: e.g. `process codex`, `by agy`, `from process devin`
-    let proc_re =
-        Regex::new(r#"(?i)\bprocess\s*(?:is|=|:)?\s*['"]?([a-z0-9_.-]+)['"]?"#).unwrap();
-    if let Some(caps) = proc_re.captures(raw) {
+    if let Some(caps) = PROC_RE.captures(raw) {
         process = caps.get(1).map(|m| m.as_str().to_string());
-    } else {
-        for known in ["agy", "devin", "codex", "claude", "kimi", "grok-bot", "brave", "curl", "node", "python", "git"] {
-            let pat = format!(r"(?i)\b(?:by|from|for|in)\s+{known}\b");
-            if Regex::new(&pat).unwrap().is_match(raw) {
-                process = Some(known.to_string());
-                break;
-            }
-        }
+    } else if let Some(caps) = KNOWN_PROC_RE.captures(raw) {
+        process = caps.get(1).map(|m| m.as_str().to_ascii_lowercase());
     }
 
     // 4. Extract URI path: e.g. `path /v1/chat/completions`
-    let path_re = Regex::new(r#"(?i)\bpath\s*(?:is|=|:)?\s*['"]?(/[A-Za-z0-9_./*-]+)['"]?"#).unwrap();
-    if let Some(caps) = path_re.captures(raw) {
+    if let Some(caps) = PATH_RE.captures(raw) {
         path = caps.get(1).map(|m| m.as_str().to_string());
     }
 
     // 5. Extract HTTP method
-    for m in ["POST", "GET", "PUT", "DELETE", "PATCH", "CONNECT", "OPTIONS"] {
-        let pat = format!(r"\b{m}\b");
-        if Regex::new(&pat).unwrap().is_match(raw) {
-            method = Some(m.to_string());
-            break;
-        }
+    if let Some(caps) = METHOD_RE.captures(raw) {
+        method = caps.get(1).map(|m| m.as_str().to_string());
     }
 
     // 6. Extract verdict / status
@@ -1027,8 +1046,7 @@ pub fn translate_nl_query_heuristic(target: &str, query: &str) -> AiQueryTransla
     }
 
     // 8. Status code (e.g. `status 403`, `HTTP 502`)
-    let code_re = Regex::new(r"(?i)\b(?:status|http|code)\s*([1-5]\d\d)\b").unwrap();
-    if let Some(caps) = code_re.captures(raw) {
+    if let Some(caps) = CODE_RE.captures(raw) {
         status_code = caps.get(1).and_then(|m| m.as_str().parse::<u16>().ok());
     }
 

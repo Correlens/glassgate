@@ -1368,10 +1368,11 @@ impl FlowCollector {
             || q.min_up > 0;
 
         if has_filter && out.len() < limit {
+            const MAX_ARCHIVE_SCAN_FILES: usize = 500;
             let queued_paths: Vec<PathBuf> = self
                 .archived_files
                 .lock()
-                .map(|q| q.iter().rev().cloned().collect())
+                .map(|q| q.iter().rev().take(MAX_ARCHIVE_SCAN_FILES).cloned().collect())
                 .unwrap_or_default();
             for path in queued_paths {
                 if out.len() >= limit {

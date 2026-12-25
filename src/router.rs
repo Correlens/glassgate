@@ -566,6 +566,7 @@ pub async fn spawn_dns_forwarder(
 
     // TCP DNS forwarder loop
     let mut shutdown_tcp = shutdown_rx;
+    let tcp_dns_sem = Arc::new(tokio::sync::Semaphore::new(128));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -577,9 +578,16 @@ pub async fn spawn_dns_forwarder(
                 res = tcp_listener.accept() => {
                     match res {
                         Ok((stream, peer)) => {
+                            let Ok(permit) = tcp_dns_sem.clone().try_acquire_owned() else {
+                                drop(stream);
+                                continue;
+                            };
                             let ups = upstreams.clone();
                             let col = collector.clone();
-                            tokio::spawn(handle_dns_tcp_client(stream, peer, ups, col));
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                handle_dns_tcp_client(stream, peer, ups, col).await;
+                            });
                         }
                         Err(e) => {
                             debug!("DNS TCP accept error: {e}");

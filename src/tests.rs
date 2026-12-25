@@ -8957,3 +8957,147 @@ fn test_c04_preexisting_log_and_config_permissions_tightened_and_ai_decisions_ro
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[tokio::test]
+async fn test_c05_c06_readonly_config_unwritable_dir_invalid_replay_b64_and_brand_repo_migration() {
+    use crate::config::{load_or_init_config, save_config};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+
+    // 1. Legacy config.yaml with default slug "glassgate" and stale repository URL must normalize to DEFAULT_REPOSITORY
+    let mut legacy_cfg = AppConfig::default();
+    legacy_cfg.brand.repository = "https://example.invalid/old/glassgate".into();
+    save_config(&legacy_cfg, &paths.config_file).unwrap();
+    let (loaded, _) = load_or_init_config(
+        Some(&paths.config_file),
+        Some(&paths.config_dir),
+        Some(&paths.cache_dir),
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.brand.repository,
+        crate::brand::DEFAULT_REPOSITORY,
+        "default glassgate slug must normalize stale repository URL to DEFAULT_REPOSITORY"
+    );
+
+    // Custom white-label fork slug must preserve its own repository URL
+    let mut fork_cfg = AppConfig::default();
+    fork_cfg.brand.slug = "customproxy".into();
+    fork_cfg.brand.repository = "https://example.invalid/custom/proxy".into();
+    save_config(&fork_cfg, &paths.config_file).unwrap();
+    let (loaded_fork, _) = load_or_init_config(
+        Some(&paths.config_file),
+        Some(&paths.config_dir),
+        Some(&paths.cache_dir),
+    )
+    .unwrap();
+    assert_eq!(
+        loaded_fork.brand.repository, "https://example.invalid/custom/proxy",
+        "custom fork slug must keep its configured repository"
+    );
+
+    // 2. Invalid base64 in POST /api/flows/replay must return 400 Bad Request instead of silently sending empty body
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let cfg = AppConfig::default();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Memory);
+    let config_lock = Arc::new(RwLock::new(cfg));
+    let policy_lock = Arc::new(RwLock::new(EgressPolicy::default()));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let proxy_ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(String::new())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: ProxySupervisor::new(proxy_ctx.clone()),
+        proxy_ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: std::sync::atomic::AtomicBool::new(true),
+    });
+    let app = build_router(state);
+
+    let bad_b64 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/flows/replay")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "method": "POST",
+                        "scheme": "http",
+                        "host": "127.0.0.1",
+                        "port": 1,
+                        "path": "/test",
+                        "headers": [],
+                        "body_b64": "!!!not-valid-base64!!!"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_b64.status(),
+        StatusCode::BAD_REQUEST,
+        "malformed body_b64 in /api/flows/replay must return 400 Bad Request"
+    );
+
+    // 3. load_config_read_only must succeed without creating directories even under a read-only 0500 root
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_root = std::env::temp_dir().join(format!("gg-ro-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&ro_root).unwrap();
+        std::fs::set_permissions(&ro_root, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let unwritable_cfg = ro_root.join("nested-cfg");
+        let unwritable_cache = ro_root.join("nested-cache");
+        let (ro_cfg, ro_paths) = crate::config::load_config_read_only(
+            None,
+            Some(&unwritable_cfg),
+            Some(&unwritable_cache),
+        );
+        assert_eq!(ro_cfg.brand.repository, crate::brand::DEFAULT_REPOSITORY);
+        assert!(
+            !ro_paths.ca_dir.exists(),
+            "load_config_read_only must not create creds/ca directories"
+        );
+        let _ = std::fs::set_permissions(&ro_root, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::remove_dir_all(&ro_root);
+    }
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+

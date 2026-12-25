@@ -366,16 +366,29 @@ pub fn enable_transparent(
         return Ok(status(cfg));
     }
     if backend == "iptables" {
+        let run_ipt = |args: &[&str], label: &str| -> Result<()> {
+            let out = Command::new("iptables")
+                .args(args)
+                .output()
+                .with_context(|| format!("spawn iptables ({label})"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                anyhow::bail!(
+                    "iptables {label} failed (exit {:?}): {err}",
+                    out.status.code()
+                );
+            }
+            Ok(())
+        };
         let chain = cfg.brand.nft_table.to_ascii_uppercase();
         let _ = Command::new("iptables")
             .args(["-t", "nat", "-N", &chain])
             .output();
-        let _ = Command::new("iptables")
-            .args(["-t", "nat", "-F", &chain])
-            .output();
-        let _ = Command::new("iptables")
-            .args(["-t", "nat", "-A", &chain, "-o", "lo", "-j", "RETURN"])
-            .output();
+        run_ipt(&["-t", "nat", "-F", &chain], "flush nat chain")?;
+        run_ipt(
+            &["-t", "nat", "-A", &chain, "-o", "lo", "-j", "RETURN"],
+            "nat loopback return",
+        )?;
         let loop_rule: Vec<String> = if cfg.socket_mark > 0 {
             vec![
                 "-m".into(),
@@ -397,21 +410,23 @@ pub fn enable_transparent(
         }
         loop_args.push("-j");
         loop_args.push("RETURN");
-        let _ = Command::new("iptables").args(&loop_args).output();
+        run_ipt(&loop_args, "nat loop-exemption return")?;
         for cidr in &cfg.bypass_cidrs {
             if !cidr.contains(':') {
-                let _ = Command::new("iptables")
-                    .args(["-t", "nat", "-A", &chain, "-d", cidr, "-j", "RETURN"])
-                    .output();
+                run_ipt(
+                    &["-t", "nat", "-A", &chain, "-d", cidr, "-j", "RETURN"],
+                    "nat bypass cidr",
+                )?;
             }
         }
         for own_p in cfg.own_listen_ports() {
             let args = iptables_own_port_return_args(&chain, own_p);
-            let _ = Command::new("iptables").args(&args).output();
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_ipt(&arg_refs, &format!("nat own-port {own_p} local return"))?;
         }
         if cfg.transparent_all_ports {
-            let st = Command::new("iptables")
-                .args([
+            run_ipt(
+                &[
                     "-t",
                     "nat",
                     "-A",
@@ -422,16 +437,14 @@ pub fn enable_transparent(
                     "REDIRECT",
                     "--to-ports",
                     &cfg.transparent_port.to_string(),
-                ])
-                .status()?;
-            if !st.success() {
-                anyhow::bail!("iptables all-ports redirect failed (run with sudo)");
-            }
+                ],
+                "all-ports redirect (run with sudo)",
+            )?;
         } else {
             for p in cfg.effective_transparent_ports() {
                 let p_str = p.to_string();
-                let st = Command::new("iptables")
-                    .args([
+                run_ipt(
+                    &[
                         "-t",
                         "nat",
                         "-A",
@@ -444,50 +457,46 @@ pub fn enable_transparent(
                         "REDIRECT",
                         "--to-ports",
                         &cfg.transparent_port.to_string(),
-                    ])
-                    .status()?;
-                if !st.success() {
-                    anyhow::bail!("iptables redirect failed for port {p_str} (run with sudo)");
-                }
+                    ],
+                    &format!("redirect port {p_str} (run with sudo)"),
+                )?;
             }
         }
         let _ = Command::new("iptables")
             .args(["-t", "nat", "-D", "OUTPUT", "-p", "tcp", "-j", &chain])
             .output();
-        let st = Command::new("iptables")
-            .args(["-t", "nat", "-I", "OUTPUT", "1", "-p", "tcp", "-j", &chain])
-            .status()?;
-        if !st.success() {
-            anyhow::bail!("iptables OUTPUT jump failed (run with sudo)");
-        }
+        run_ipt(
+            &["-t", "nat", "-I", "OUTPUT", "1", "-p", "tcp", "-j", &chain],
+            "nat OUTPUT jump (run with sudo)",
+        )?;
         // Reject outbound UDP:443 (QUIC / HTTP/3) so browsers immediately fall back to TCP:443
         if cfg.transparent_all_ports || cfg.effective_transparent_ports().contains(&443) {
             let quic_chain = format!("{chain}_QUIC");
             let _ = Command::new("iptables")
                 .args(["-t", "filter", "-N", &quic_chain])
                 .output();
-            let _ = Command::new("iptables")
-                .args(["-t", "filter", "-F", &quic_chain])
-                .output();
-            let _ = Command::new("iptables")
-                .args(["-t", "filter", "-A", &quic_chain, "-o", "lo", "-j", "RETURN"])
-                .output();
+            run_ipt(&["-t", "filter", "-F", &quic_chain], "flush quic chain")?;
+            run_ipt(
+                &["-t", "filter", "-A", &quic_chain, "-o", "lo", "-j", "RETURN"],
+                "quic loopback return",
+            )?;
             let mut q_loop = vec!["-t", "filter", "-A", &quic_chain];
             for r in &loop_rule {
                 q_loop.push(r.as_str());
             }
             q_loop.push("-j");
             q_loop.push("RETURN");
-            let _ = Command::new("iptables").args(&q_loop).output();
+            run_ipt(&q_loop, "quic loop-exemption return")?;
             for cidr in &cfg.bypass_cidrs {
                 if !cidr.contains(':') {
-                    let _ = Command::new("iptables")
-                        .args(["-t", "filter", "-A", &quic_chain, "-d", cidr, "-j", "RETURN"])
-                        .output();
+                    run_ipt(
+                        &["-t", "filter", "-A", &quic_chain, "-d", cidr, "-j", "RETURN"],
+                        "quic bypass cidr",
+                    )?;
                 }
             }
-            let _ = Command::new("iptables")
-                .args([
+            run_ipt(
+                &[
                     "-t",
                     "filter",
                     "-A",
@@ -498,14 +507,39 @@ pub fn enable_transparent(
                     "443",
                     "-j",
                     "REJECT",
+                ],
+                "quic reject rule",
+            )?;
+            let _ = Command::new("iptables")
+                .args([
+                    "-t",
+                    "filter",
+                    "-D",
+                    "OUTPUT",
+                    "-p",
+                    "udp",
+                    "--dport",
+                    "443",
+                    "-j",
+                    &quic_chain,
                 ])
                 .output();
-            let _ = Command::new("iptables")
-                .args(["-t", "filter", "-D", "OUTPUT", "-p", "udp", "--dport", "443", "-j", &quic_chain])
-                .output();
-            let _ = Command::new("iptables")
-                .args(["-t", "filter", "-I", "OUTPUT", "1", "-p", "udp", "--dport", "443", "-j", &quic_chain])
-                .output();
+            run_ipt(
+                &[
+                    "-t",
+                    "filter",
+                    "-I",
+                    "OUTPUT",
+                    "1",
+                    "-p",
+                    "udp",
+                    "--dport",
+                    "443",
+                    "-j",
+                    &quic_chain,
+                ],
+                "quic OUTPUT jump",
+            )?;
         }
         if let Some(mp) = manifest_path {
             record_alteration(

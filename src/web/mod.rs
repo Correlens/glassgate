@@ -2808,7 +2808,7 @@ async fn api_flows(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
-    let flows = state.collector.query_flows(&FlowQuery {
+    let flow_q = FlowQuery {
         q: p.q,
         host: p.host,
         path: p.path,
@@ -2821,7 +2821,11 @@ async fn api_flows(
         min_up: p.min_up.unwrap_or(0),
         limit: p.limit.unwrap_or(300),
         mask_secrets: state.mask_secrets.load(Ordering::Relaxed),
-    });
+    };
+    let collector = state.collector.clone();
+    let flows = tokio::task::spawn_blocking(move || collector.query_flows(&flow_q))
+        .await
+        .unwrap_or_default();
     let processes = state.collector.list_processes();
     Json(json!({ "flows": flows, "processes": processes })).into_response()
 }
@@ -2968,7 +2972,16 @@ async fn api_flow_replay(
     }
 
     let raw_body = if let Some(b64) = body.body_b64 {
-        B64.decode(b64).unwrap_or_default()
+        match B64.decode(b64.trim()) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("Invalid base64 in body_b64: {e}") })),
+                )
+                    .into_response();
+            }
+        }
     } else if let Some(txt) = body.body_text {
         txt.into_bytes()
     } else {

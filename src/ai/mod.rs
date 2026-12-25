@@ -883,15 +883,23 @@ async fn connect_ai_socket_marked(host: &str, port: u16) -> Result<TcpStream> {
         {
             if cur_mark > 0 {
                 use std::os::fd::AsRawFd;
+                static AI_SO_MARK_WARNED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
                 let fd = socket.as_raw_fd();
                 let mark = cur_mark as libc::c_int;
-                unsafe {
-                    let _ = libc::setsockopt(
+                let rc = unsafe {
+                    libc::setsockopt(
                         fd,
                         libc::SOL_SOCKET,
                         libc::SO_MARK,
                         &mark as *const _ as *const libc::c_void,
                         std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    )
+                };
+                if rc != 0 && !AI_SO_MARK_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let err = std::io::Error::last_os_error();
+                    tracing::warn!(
+                        "setsockopt(SO_MARK=0x{cur_mark:x}) failed on AI client socket ({err}); CAP_NET_ADMIN is required for transparent loop exemption"
                     );
                 }
             }
