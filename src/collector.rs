@@ -1671,6 +1671,7 @@ fn persist_violation_log(paths: &AppPaths, flow: &FlowRecord) {
     let _ = fs::create_dir_all(&paths.logs_dir);
     rotate_log_if_needed(&paths.violations_log, MAX_LOG_FILE_BYTES);
     if let Ok(mut f) = open_private_append(&paths.violations_log) {
+        crate::config::chown_to_parent_dir_owner_if_root(&paths.violations_log);
         let _ = writeln!(
             f,
             "{} [{}] {}:{} -> {}{} ({}: {})",

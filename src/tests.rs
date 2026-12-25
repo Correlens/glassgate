@@ -9575,3 +9575,39 @@ async fn test_direct_ip_mitm_mirrors_upstream_dns_sans_and_isolates_tls_profile_
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn test_chown_to_parent_dir_owner_if_root_preserves_0600_and_nonroot_noop() {
+    let base = std::env::temp_dir().join(format!("gg-log-chown-{}", Uuid::new_v4().simple()));
+    let logs_dir = base.join("logs");
+    std::fs::create_dir_all(&logs_dir).unwrap();
+    let log_file = logs_dir.join("egress-violations.log");
+    std::fs::write(&log_file, "2026-12-25T00:00:00Z [DENY] test\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&log_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    crate::config::chown_to_parent_dir_owner_if_root(&log_file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = std::fs::metadata(&log_file).unwrap();
+        let parent_meta = std::fs::metadata(&logs_dir).unwrap();
+        assert_eq!(
+            meta.permissions().mode() & 0o777,
+            0o600,
+            "chown_to_parent_dir_owner_if_root must preserve 0600 permissions"
+        );
+        assert_eq!(
+            meta.uid(),
+            parent_meta.uid(),
+            "operational log owner must match parent dir owner"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+

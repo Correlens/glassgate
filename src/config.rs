@@ -326,6 +326,35 @@ pub fn chown_to_effective_user(path: &Path) {
     }
 }
 
+/// When running as `root` and writing an operational log file (`daemon.log`, `egress-violations.log`)
+/// inside a directory owned by a non-root user (for example a bind-mounted host-owned logs directory),
+/// match the file's owner/group to the parent directory while keeping `0600` private permissions so
+/// the host/parent-dir owner can read it without exposing it world-readable.
+pub fn chown_to_parent_dir_owner_if_root(file_path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let Some(parent) = file_path.parent() else {
+            return;
+        };
+        let Ok(meta) = fs::metadata(parent) else {
+            return;
+        };
+        let parent_uid = meta.uid();
+        if parent_uid == 0 {
+            return;
+        }
+        let _ = std::os::unix::fs::chown(file_path, Some(parent_uid), Some(meta.gid()));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file_path;
+    }
+}
+
 impl AppPaths {
     pub fn resolve(cfg: &AppConfig) -> Self {
         let home = effective_user_home();
@@ -448,7 +477,8 @@ impl AppPaths {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let euid = unsafe { libc::geteuid() };
             for priv_dir in [
                 &self.config_dir,
                 &self.creds_dir,
@@ -459,6 +489,12 @@ impl AppPaths {
                 &self.policy_backups_dir,
                 &self.scratch_dir,
             ] {
+                if *priv_dir == self.logs_dir
+                    && euid == 0
+                    && fs::metadata(priv_dir).map(|m| m.uid() != 0).unwrap_or(false)
+                {
+                    continue;
+                }
                 let _ = fs::set_permissions(priv_dir, fs::Permissions::from_mode(0o700));
             }
             let ai_decisions_log = self.logs_dir.join("ai-decisions.jsonl");
@@ -473,6 +509,11 @@ impl AppPaths {
             ] {
                 if priv_file.is_file() {
                     let _ = fs::set_permissions(priv_file, fs::Permissions::from_mode(0o600));
+                }
+            }
+            for op_log in [&self.daemon_log, &self.violations_log] {
+                if op_log.is_file() {
+                    chown_to_parent_dir_owner_if_root(op_log);
                 }
             }
             for d in [

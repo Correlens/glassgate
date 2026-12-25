@@ -746,6 +746,7 @@ pub fn spawn_background_daemon(
         use std::os::unix::fs::PermissionsExt;
         let _ = log_file.set_permissions(fs::Permissions::from_mode(0o600));
     }
+    crate::config::chown_to_parent_dir_owner_if_root(&paths.daemon_log);
     let log_err = log_file.try_clone()?;
 
     let mut cmd = Command::new(&exe);
@@ -972,6 +973,7 @@ impl TeeLogWriter {
         if let Some(ref f) = opened {
             use std::os::unix::fs::PermissionsExt;
             let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+            crate::config::chown_to_parent_dir_owner_if_root(log_path);
         }
         if let Some(ref f) = opened
             && stdio_points_to_same_file(f) {
