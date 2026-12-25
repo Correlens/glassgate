@@ -4,7 +4,7 @@ Each protocol dissector lives in its own folder under `dissectors/<id>/manifest.
 
 Users can enable, disable, load optional plugins (`plugins/dissectors/*`), or add/remove dissectors at runtime via:
 - CLI: `ggate dissectors list`, `ggate dissectors plugins`, `ggate dissectors install <id|dir>`, `ggate dissectors enable <id>`, `ggate dissectors disable <id>`
-- Web Inspector: **Dissectors** tab (per-dissector toggle + one-click optional plugin loading + custom folder rules)
+- Web Inspector: **Dissectors** tab (per-dissector toggle + one-click optional plugin loading + custom declarative dissector manifests)
 - MCP: `list_dissectors`, `toggle_dissector`, `manage_dissector_plugins`, `create_dissector_rule`
 - Filesystem: `~/.config/glassgate/dissectors/<id>/manifest.json`
 

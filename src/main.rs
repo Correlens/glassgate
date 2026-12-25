@@ -316,6 +316,9 @@ enum Commands {
         /// Run live network probes against enabled AI Decision and/or AI LLM providers
         #[arg(long, alias = "ai-probe")]
         probe: bool,
+        /// Drop manifest records of items that were removed or reverted externally
+        #[arg(long)]
+        fix: bool,
     },
     /// Manage Match & Replace and Find & Block rules in rewrites.yaml
     #[command(
@@ -2247,7 +2250,18 @@ async fn async_main() -> Result<()> {
             generate(sh, &mut cmd, &cfg.brand.slug, &mut std::io::stdout());
         }
 
-        Commands::Doctor { json, probe } => {
+        Commands::Doctor { json, probe, fix } => {
+            if fix {
+                let pruned = crate::host::doctor::prune_drifted_manifest_entries(&cfg, &paths)?;
+                if pruned.is_empty() {
+                    eprintln!("Manifest already matches the host: nothing to fix.");
+                } else {
+                    eprintln!("Dropped {} stale manifest record(s):", pruned.len());
+                    for p in &pruned {
+                        eprintln!("  {p}");
+                    }
+                }
+            }
             let mut rep = run_doctor(&cfg, &paths);
             if probe {
                 append_ai_live_probes(&mut rep, &cfg).await;

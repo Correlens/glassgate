@@ -1024,7 +1024,10 @@
     const ct = res.headers.get('content-type') || '';
     const data = ct.includes('application/json') ? await res.json() : await res.text();
     if (!res.ok) {
-      throw new Error((data && (data.error || data.message)) || `HTTP ${res.status}`);
+      const err = new Error((data && (data.error || data.message)) || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -4408,6 +4411,12 @@
         }
       } catch (e) {
         aiStatus.textContent = `Error: ${e.message}`;
+        const errMeta = e.data && typeof e.data === 'object' ? e.data.llm_meta : null;
+        if (errMeta) {
+          const det = renderRawLlmInspector(errMeta);
+          det.open = true;
+          aiRawInspectorSlot.appendChild(det);
+        }
       }
     });
 
@@ -4593,7 +4602,10 @@
           tr.appendChild(el('td', '', `${r.direction}/${r.part}`));
           tr.appendChild(el('td', '', r.match_type));
           tr.appendChild(el('td', 'cell-host', `${r.process || '*'} / ${r.host || '*'} / ${r.path || '*'}`));
-          tr.appendChild(el('td', 'cell-host', `${r.pattern} -> ${r.replacement}`));
+          const actLbl = r.local_response
+            ? `${(r.action || 'respond').toUpperCase()} ${r.local_response.status}: ${String(r.local_response.body || '').slice(0, 160)}`
+            : (r.action === 'block' ? 'BLOCK' : r.replacement);
+          tr.appendChild(el('td', 'cell-host', `${r.pattern} -> ${actLbl}`));
           tb.appendChild(tr);
         });
         tbl.append(thead, tb);
@@ -4606,6 +4618,12 @@
         reviewStageBtn.classList.remove('hidden');
       } catch (e) {
         genStatus.textContent = `Error: ${e.message}`;
+        const meta = e.data && typeof e.data === 'object' ? e.data.llm_meta : null;
+        if (meta) {
+          const det = renderRawLlmInspector(meta);
+          det.open = true;
+          contractBox.appendChild(det);
+        }
       }
     });
 
@@ -5471,7 +5489,7 @@ Result: ${t.result_preview || ''}`);
   }
 
   function openDissectorFolderModal() {
-    $('modal-title').textContent = 'New Custom Dissector Folder';
+    $('modal-title').textContent = 'New Custom Dissector (declarative manifest)';
     const mb = $('modal-body');
     mb.textContent = '';
     const form = el('div', 'form-grid');
@@ -5498,6 +5516,7 @@ Result: ${t.result_preview || ''}`);
     });
     fPluginLbl.appendChild(fPlugin);
     form.append(fId.wrap, fName.wrap, fDesc.wrap, fHosts.wrap, fPaths.wrap, fPluginLbl);
+    mb.appendChild(el('p', 'muted', 'A custom dissector is a manifest, not a program: it routes flows matching these hosts/paths to one of the built-in decoder engines and labels the result. It is saved as dissectors/<id>/manifest.json in your config directory. For custom wire encodings (codecs, auth token envelopes, gRPC schemas), edit that manifest or install a plugin folder with `dissectors install <dir>`.'));
     mb.appendChild(form);
 
     const mf = $('modal-foot');

@@ -817,7 +817,7 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         },
         remediation: if drift_count > 0 {
             Some(format!(
-                "Run `{} rollback` or `{} uninstall` to reconcile manifest.",
+                "Run `{} doctor --fix` to drop stale records of items removed externally (or `{} install --aliases` to restore a removed shell helper block).",
                 cfg.brand.cli_alias, cfg.brand.cli_alias
             ))
         } else {
@@ -1026,7 +1026,29 @@ fn tcp_open(host: &str, port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
 }
 
-fn verify_manifest_entry(entry: &ManifestEntry) -> bool {
+/// Drops manifest entries whose target was removed or reverted outside of us, so the manifest
+/// matches the host again. Nothing on the host is touched: only stale records are forgotten.
+pub fn prune_drifted_manifest_entries(
+    cfg: &crate::config::AppConfig,
+    paths: &crate::config::AppPaths,
+) -> anyhow::Result<Vec<String>> {
+    let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    let mut pruned = Vec::new();
+    manifest.entries.retain(|e| {
+        if verify_manifest_entry(e) {
+            true
+        } else {
+            pruned.push(format!("[{}] {}", e.kind, e.target));
+            false
+        }
+    });
+    if !pruned.is_empty() {
+        manifest.save(&paths.manifest_file)?;
+    }
+    Ok(pruned)
+}
+
+pub(crate) fn verify_manifest_entry(entry: &ManifestEntry) -> bool {
     match entry.kind {
         AlterationKind::Binary
         | AlterationKind::Symlink
@@ -1093,6 +1115,15 @@ fn verify_manifest_entry(entry: &ManifestEntry) -> bool {
                 true
             }
         }
-        AlterationKind::DnsContainer | AlterationKind::DnsRoute => true,
+        AlterationKind::DnsContainer => match entry.meta.get("runtime") {
+            // A tracked sidecar container that no longer exists is drift (e.g. removed by hand).
+            Some(rt) => Command::new(rt)
+                .args(["inspect", "-f", "{{.State.Status}}", &entry.target])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(true),
+            None => true,
+        },
+        AlterationKind::DnsRoute => true,
     }
 }

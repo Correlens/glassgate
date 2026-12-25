@@ -40,6 +40,14 @@ fn temp_paths() -> AppPaths {
 }
 
 #[test]
+fn test_default_ignore_hosts_unique_and_docker_cloudfront() {
+    let cfg = AppConfig::default();
+    let unique: std::collections::HashSet<_> = cfg.ignore_hosts.iter().collect();
+    assert_eq!(unique.len(), cfg.ignore_hosts.len());
+    assert!(cfg.ignore_hosts.iter().any(|host| host == "production.cloudfront.docker.com"));
+}
+
+#[test]
 fn test_xdg_cache_and_manifest_rollback() {
     use crate::host::installer::uninstall_from_manifest;
     use crate::host::manifest::{AlterationKind, SystemManifest};
@@ -1212,6 +1220,73 @@ fn test_pcap_session_recording_and_sharkd_listing() {
     );
 
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[test]
+fn test_dns_ui_port_picker_skips_busy_and_avoided_ports() {
+    use crate::dns::pick_free_dns_ui_port;
+
+    // A busy preferred port (e.g. our own Web UI after a fallback) must never be returned.
+    let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let busy_port = busy.local_addr().unwrap().port();
+    let picked = pick_free_dns_ui_port(busy_port, &[]).unwrap();
+    assert_ne!(picked, busy_port);
+    assert!(picked >= 1024);
+    assert!(std::net::TcpListener::bind(("127.0.0.1", picked)).is_ok());
+
+    // Ports that lost a launch race are skipped on retry.
+    let retry = pick_free_dns_ui_port(picked, &[picked]).unwrap();
+    assert_ne!(retry, picked);
+    assert_ne!(retry, busy_port);
+    drop(busy);
+}
+
+#[test]
+fn test_ai_batch_contract_accepts_respond_with_local_response() {
+    use crate::ai::workbench::parse_and_validate_batch_rules;
+
+    let raw = r#"{
+      "summary": "Canary mock",
+      "rationale": "Answers the canary request locally",
+      "rules": [
+        {
+          "name": "Canary JSON success",
+          "description": "Return success JSON for example.com?canary=test123",
+          "action": "respond",
+          "local_response": {"status": 200, "headers": [["content-type", "application/json"]], "body": "{\"success\":true}"},
+          "direction": "request",
+          "part": "uri",
+          "match_type": "plain",
+          "pattern": "canary=test123",
+          "replacement": "",
+          "case_sensitive": true,
+          "max_replacements": 0,
+          "process": "",
+          "host": "example.com",
+          "path": ""
+        }
+      ]
+    }"#;
+    let batch = parse_and_validate_batch_rules(raw, "canary mock", "aib-resp01").unwrap();
+    assert_eq!(batch.rules.len(), 1);
+    let r = &batch.rules[0];
+    assert_eq!(r.action, "respond");
+    assert_eq!(r.part, "uri");
+    assert_eq!(r.host, "example.com");
+    assert!(!r.enabled, "AI batch rules must stay staged");
+    let lr = r.local_response.as_ref().expect("local_response kept");
+    assert_eq!(lr.status, 200);
+    assert_eq!(lr.body, r#"{"success":true}"#);
+
+    // respond without a local_response must be rejected, not silently staged.
+    assert!(
+        parse_and_validate_batch_rules(
+            r#"{"rules":[{"name":"x","action":"respond","direction":"request","part":"uri","match_type":"plain","pattern":"a"}]}"#,
+            "topic",
+            "aib-1"
+        )
+        .is_err()
+    );
 }
 
 #[test]

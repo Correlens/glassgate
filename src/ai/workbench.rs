@@ -297,6 +297,22 @@ pub struct AiBatchRulesContract {
     pub rules: Vec<RewriteRule>,
 }
 
+/// Batch generation failure that still carries the model telemetry (raw text, HTTP status),
+/// so callers can show exactly what the model returned instead of only an error string.
+#[derive(Debug)]
+pub struct AiContractError {
+    pub message: String,
+    pub meta: Box<LlmTelemetryMeta>,
+}
+
+impl std::fmt::Display for AiContractError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AiContractError {}
+
 /// Strictly validates a raw LLM JSON response against the Glassgate Batch Rewrite Rule Contract.
 /// Every rule is validated via `normalize_rule` and forced into `enabled: false` (staged state).
 pub fn parse_and_validate_batch_rules(
@@ -560,7 +576,8 @@ Return ONLY a valid JSON object matching this exact contract:\n\
     {{\n\
       \"name\": \"Clear descriptive rule name\",\n\
       \"description\": \"What this specific rule matches and replaces or blocks\",\n\
-      \"action\": \"replace\" | \"block\",\n\
+      \"action\": \"replace\" | \"block\" | \"sinkhole\" | \"respond\",\n\
+      \"local_response\": null | {{\"status\": 200, \"headers\": [[\"content-type\", \"application/json\"]], \"body\": \"string\"}},\n\
       \"direction\": \"request\" | \"response\" | \"both\",\n\
       \"part\": \"any\" | \"uri\" | \"headers\" | \"body\" | \"uri,body\" | \"url_path\",\n\
       \"match_type\": \"plain\" | \"regex\" | \"hex\" | \"base64\",\n\
@@ -574,7 +591,9 @@ Return ONLY a valid JSON object matching this exact contract:\n\
     }}\n\
   ]\n\
 }}\n\
-Generate 1 to 5 focused, production-grade rules. Do not wrap in markdown fences."
+Generate 1 to 5 focused, production-grade rules; never return an empty \"rules\" array.\n\
+To answer a matching request with a custom local response (mock, stub, canary), use action \"respond\" with direction \"request\", a non-empty pattern, and local_response (status, headers, body); for every other action local_response must be null.\n\
+Query parameters are part of the URI: match them with part \"uri\". Do not wrap in markdown fences."
     );
 
     let user_prompt = format!(
@@ -601,11 +620,20 @@ Produce the JSON batch contract now.",
             json_mode: true,
             ..Default::default()
         };
-        let res = complete_llm(llm_cfg, &req)
-            .await
-            .map_err(|e| anyhow!("AI LLM error: {e}"))?;
+        let res = complete_llm(llm_cfg, &req).await.map_err(|e| {
+            anyhow::Error::new(AiContractError {
+                message: format!("AI LLM error: {e}"),
+                meta: Box::new(LlmTelemetryMeta::from_error(llm_cfg, &e)),
+            })
+        })?;
         let meta = LlmTelemetryMeta::from_response(llm_cfg, &res);
-        let contract = parse_and_validate_batch_rules(&res.text, &topic_redacted, &batch_id)?;
+        let contract = parse_and_validate_batch_rules(&res.text, &topic_redacted, &batch_id)
+            .map_err(|e| {
+                anyhow::Error::new(AiContractError {
+                    message: e.to_string(),
+                    meta: Box::new(meta.clone()),
+                })
+            })?;
         return Ok((contract, meta));
     }
 

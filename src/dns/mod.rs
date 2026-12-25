@@ -105,6 +105,48 @@ pub fn detect_container_runtime() -> Option<String> {
     None
 }
 
+fn ui_container_port(provider: DnsProvider) -> u16 {
+    match provider {
+        DnsProvider::Adguard => 3000,
+        DnsProvider::Pihole => 80,
+    }
+}
+
+/// Pick a free loopback port for the sidecar admin UI: the configured port when available,
+/// otherwise the next free port above it, otherwise an OS-assigned ephemeral port.
+/// The configured default can collide with our own Web UI after a port fallback.
+pub fn pick_free_dns_ui_port(preferred: u16, avoid: &[u16]) -> Result<u16> {
+    let start = if preferred == 0 { 8091 } else { preferred };
+    for offset in 0u16..=200 {
+        let Some(cand) = start.checked_add(offset) else {
+            break;
+        };
+        if cand < 1024 || avoid.contains(&cand) {
+            continue;
+        }
+        if std::net::TcpListener::bind(("127.0.0.1", cand)).is_ok() {
+            return Ok(cand);
+        }
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .context("find a free loopback port for the DNS admin UI")?;
+    Ok(listener.local_addr()?.port())
+}
+
+/// Host port the running container actually publishes its admin UI on.
+fn published_ui_port(rt: &str, cname: &str, provider: DnsProvider) -> Option<u16> {
+    let out = Command::new(rt)
+        .args(["port", cname, &format!("{}/tcp", ui_container_port(provider))])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.trim().rsplit(':').next()?.parse::<u16>().ok())
+}
+
 fn container_name(cfg: &AppConfig, provider: DnsProvider) -> String {
     format!("{}-dns-{}", cfg.brand.slug, provider)
 }
@@ -155,6 +197,14 @@ pub fn sidecar_status(cfg: &AppConfig, paths: Option<&AppPaths>) -> DnsSidecarSt
     }
 
     let eff_port = effective_dns_listen_port(cfg, runtime.as_deref());
+    let ui_port = if running {
+        runtime
+            .as_deref()
+            .and_then(|rt| published_ui_port(rt, &cname, active_provider))
+    } else {
+        None
+    }
+    .unwrap_or(cfg.dns_ui_port);
     let has_password = running
         && active_provider == DnsProvider::Pihole
         && paths.and_then(read_dns_password).is_some();
@@ -166,7 +216,7 @@ pub fn sidecar_status(cfg: &AppConfig, paths: Option<&AppPaths>) -> DnsSidecarSt
         running,
         dns_port: eff_port,
         dns_endpoint: format!("{}:{eff_port}", cfg.dns_listen_ip),
-        ui_url: provider_ui_url(active_provider, cfg.dns_ui_port),
+        ui_url: provider_ui_url(active_provider, ui_port),
         has_password,
         host_dns: host_dns_status(&cfg.dns_listen_ip),
         detail,
@@ -200,10 +250,8 @@ pub fn enable_sidecar(
     let eff_port = effective_dns_listen_port(cfg, Some(rt.as_str()));
     let dns_bind_udp = format!("{}:{eff_port}:53/udp", cfg.dns_listen_ip);
     let dns_bind_tcp = format!("{}:{eff_port}:53/tcp", cfg.dns_listen_ip);
-    let ui_bind = match provider {
-        DnsProvider::Adguard => format!("127.0.0.1:{}:3000/tcp", cfg.dns_ui_port),
-        DnsProvider::Pihole => format!("127.0.0.1:{}:80/tcp", cfg.dns_ui_port),
-    };
+    // Placeholder: the real UI bind is chosen per launch attempt below.
+    let ui_bind = String::new();
 
     let mut args = vec![
         "run".to_string(),
@@ -218,6 +266,7 @@ pub fn enable_sidecar(
         "-p".to_string(),
         ui_bind,
     ];
+    let ui_bind_idx = args.len() - 1;
 
     match provider {
         DnsProvider::Adguard => {
@@ -254,15 +303,39 @@ pub fn enable_sidecar(
         }
     }
 
-    let out = Command::new(&rt)
-        .args(&args)
-        .output()
-        .with_context(|| format!("launch {provider} container via {rt}"))?;
-    if !out.status.success() {
+    let mut avoid: Vec<u16> = Vec::new();
+    let mut ui_port = 0u16;
+    let mut last_err = String::new();
+    let mut started = false;
+    for _ in 0..4 {
+        ui_port = pick_free_dns_ui_port(cfg.dns_ui_port, &avoid)?;
+        args[ui_bind_idx] = format!("127.0.0.1:{ui_port}:{}/tcp", ui_container_port(provider));
+        let out = Command::new(&rt)
+            .args(&args)
+            .output()
+            .with_context(|| format!("launch {provider} container via {rt}"))?;
+        if out.status.success() {
+            started = true;
+            break;
+        }
+        last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // A failed `run` leaves a container in `Created` state; never leave that orphan behind.
+        let _ = Command::new(&rt).args(["rm", "-f", &cname]).output();
+        let lower = last_err.to_ascii_lowercase();
+        let ui_port_conflict = (lower.contains("address already in use")
+            || lower.contains("port is already allocated"))
+            && last_err.contains(&ui_port.to_string());
+        if !ui_port_conflict {
+            break;
+        }
+        // Lost a race for the UI port: try the next free one.
+        avoid.push(ui_port);
+    }
+    if !started {
         if provider == DnsProvider::Pihole {
             clear_dns_password(paths);
         }
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = last_err;
         if err.contains("server misbehaving")
             || err.contains("no such host")
             || err.contains("lookup ")
@@ -287,6 +360,7 @@ pub fn enable_sidecar(
         HashMap::from([
             ("runtime".into(), rt.clone()),
             ("provider".into(), provider.to_string()),
+            ("ui_port".into(), ui_port.to_string()),
         ]),
     );
 

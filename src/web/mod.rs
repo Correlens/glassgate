@@ -2249,11 +2249,21 @@ async fn api_ai_rewrite_generate_batch(
             }))
             .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => {
+            let meta = e
+                .downcast_ref::<crate::ai::workbench::AiContractError>()
+                .map(|c| c.meta.as_ref().clone());
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "raw_text": meta.as_ref().map(|m| m.raw_text.clone()),
+                    "llm_meta": meta,
+                })),
+            )
+                .into_response()
+        }
     }
 }
 
