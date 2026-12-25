@@ -3,11 +3,21 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.4] - 2026-12-25
 
 ### Security
 
 - **Scoped transparent NAT own-port `RETURN` rules to local destinations**: Restricted `own_listen_ports()` exemptions (`1080`, `8080`, `8090`, `8443`) in both `nftables` (`fib daddr type local`) and `iptables` (`-m addrtype --dst-type LOCAL`) so outbound connections to external hosts on those ports can no longer bypass transparent interception.
+- **Closed `$ENV_VAR`, ambient env-fallback, and `extra_headers` AI draft key exfiltration (`C-01`)**: Hardened `apply_llm_patch` and `apply_decision_patch` to require fresh credentials on cross-origin endpoint changes even when stored keys use `$ENV_VAR` references (including rejecting echoed `api_key_display` values) or custom `extra_headers`, and scoped implicit empty-key env fallbacks (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) to their provider's canonical default origin.
+- **Isolated Web UI / MCP control plane from HTTP/SOCKS5 proxy and hardened SSRF checks (`C-02`, `C-03`)**: Wired `is_self_control_or_proxy_target` across HTTP proxy, CONNECT, SOCKS5, resolved-address validation, and upstream transport settings; normalized IPv4-mapped IPv6 (`::ffff:...`) and blocked IPv4/IPv6 link-local and cloud metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`) across both proxy and AI HTTP clients; canonicalized `credentials_file` targets against symlink escapes inside `creds/`.
+- **Hardened wildcard `--ui-bind 0.0.0.0` DNS-rebinding protection and direct `:8443` listener probes (`L-02`, `L-04`)**: Enforced `Host`-header DNS-rebinding validation on wildcard UI binds (allowing loopback and literal IPs while rejecting arbitrary DNS domain names with `403`), bound the transparent listener to `127.0.0.1` on non-Linux hosts, and rejected direct un-redirected connections (`orig == local_addr`) immediately in `handle_transparent_conn` before protocol peek.
+- **Tightened pre-existing private file permissions and container deploy ownership (`C-04`, `L-01`)**: Tightened existing `config.yaml`, `ui.token`, `ca.key`, and log files to `0600` (and `config_dir` to `0700`) on open and `ensure_dirs()`, routed `ai-decisions.jsonl` persistence through the async `ggate-persist` worker with rotation, and enforced `chown 0:0` + root ownership verification in `scripts/deploy-containers.sh`.
+- **Hardened MCP `replay_flow` masking and cross-origin header handling (`C-07`)**: Enforced `mask_secrets` when loading base flows in `replay_flow`, stripped sensitive credential headers (`authorization`, `proxy-authorization`, `cookie`, `x-api-key`, `x-goog-api-key`) when overriding target origin without explicit headers, and added full `req_body_b64` / `body_b64` decoding.
+
+### Fixed
+
+- **Non-root read-only CLI inspection & canonical repository metadata (`C-06`)**: Added `load_config_read_only` so `status`, `doctor` (without `--fix`), `version`, `manifest`, `completions`, `cache status`, and `ai status` never try to create directories or fail with `Permission denied` when run by unprivileged users, and normalized default-brand `repository` metadata to `DEFAULT_REPOSITORY` on load.
+- **Concurrency, error handling & lock resilience (`C-05`, `C-06`, `C-07`)**: Added a `Semaphore(128)` to the TCP DNS forwarder, moved `api_flows` queries onto `spawn_blocking` with a 500-file archive scan cap, hoisted `workbench.rs` regexes to `LazyLock`, added warn-once diagnostics for `SO_MARK` failures, checked `iptables` rule-insertion exit codes, returned `400 Bad Request` on malformed `body_b64` in `/api/flows/replay`, recovered poisoned `RwLock`s across Web/MCP handlers, and committed rule updates in memory only after atomic disk persistence succeeds.
 
 ## [0.5.3] - 2026-12-25
 
