@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-25
+
+### Fixed
+
+- **CLI `ggate rewrites` live daemon reload (`GG-18`)**: Fixed `sync_rewrites_to_running_daemon` calling the non-existent `/api/rewrites/bulk` path instead of `PUT /api/rewrites` (and added `/api/rewrites/bulk` as a route alias), so `ggate rewrites add`, `enable`, `disable`, and `remove` take effect immediately in the running daemon without `ggate restart`.
+- **CLI `ggate rewrites list` label for `respond` rules (`GG-19`)**: Dispatched target formatting via `RuleAction` so `respond` rules print `-> [LOCAL HTTP <status>]` and `sinkhole` rules print `-> [SINKHOLE 200]` instead of `-> [BLOCKED]`.
+- **Web UI AI enable toggles (`GG-15`)**: Deferred persisting `#ai-dec-enabled` and `#ai-llm-enabled` toggles when the engine is unconfigured or the card has unsaved field edits, showing the amber `Unsaved changes` badge and an inline Save prompt instead of silently saving a default provider with a missing API key.
+
 ## [0.5.2] - 2026-12-25
 
 ### Added
