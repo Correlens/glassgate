@@ -5,17 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-25
+
 ### Added
 
-- **`ggate doctor --fix`**: Drops manifest records of items that were removed or reverted outside of Glassgate (for example a deleted shell helper block), without touching the host.
+- **`ggate doctor --fix` & Web Inspector Fix Manifest Drift**: Drops stale `manifest.json` records for items removed or reverted outside of Glassgate (for example a deleted shell helper block) without touching the host, exposed via CLI (`ggate doctor --fix`), API (`POST /api/doctor/fix`), and the Control Center Doctor panel.
 
 ### Fixed
 
 - **DNS sidecar admin UI port collisions**: The AdGuard Home / Pi-hole sidecar now picks a free loopback admin UI port at start (the configured `dns_ui_port` when free, otherwise the next free port), retries when it loses a race for the port, and reports the port actually published. Previously the fixed default `8091` could collide with Glassgate's own Web UI after a port fallback.
-- **Orphaned sidecar containers**: A failed sidecar start now removes the container left in `Created` state.
-- **Doctor manifest drift**: Doctor now detects a tracked DNS container that no longer exists, and its remediation points to `doctor --fix` instead of `rollback` / `uninstall`.
-- **AI rule batches with local responses**: The batch rule contract now allows `sinkhole` and `respond` actions with `local_response`, so requests such as "return custom JSON for this URL" no longer come back as an empty `rules` array.
-- **Raw model output on AI errors**: Failed batch generation and failed rule suggestions now return the model telemetry, and the Web Inspector shows the Raw LLM Inspector on errors as well as on success.
+- **Orphaned sidecar containers**: A failed sidecar start now removes the container left in `Created` state, and Doctor flags missing or orphaned (`created`/`dead`/`removing`) tracked DNS containers as manifest drift while pointing remediation to `doctor --fix` instead of `rollback` / `uninstall`.
+- **Stale Control Center UI state after mutations**: Invalidated the 5-second Control Center probe cache on DNS start/stop/revert, CA install/uninstall, routing mode changes, rollback, cache clean, and Doctor manifest fix so badges, buttons, DNS admin UI links, and manifest views update immediately.
+- **AI rule batches & single-rule suggestions with local responses**: Expanded both the batch and single-rule AI prompts to support `respond` / `sinkhole` with `local_response` and `part: "uri"` for query parameters, normalized `query` / `querystring` part aliases to `uri`, hardened LLM `local_response` parsing (object-style headers, managed framing header stripping, JSON object bodies), wrapped the batch preview table for horizontal overflow, and cleared stale `local_response` fields on non-respond suggestions.
+- **Raw model output on AI errors**: Failed batch generation and failed rule suggestions now return model telemetry, and the Web Inspector renders the Raw LLM Inspector expanded automatically on errors as well as on success.
 - **Custom dissector modal wording**: Renamed to "New Custom Dissector (declarative manifest)" with an explanation of what it creates.
 
 ## [0.5.1] - 2026-12-24
