@@ -329,10 +329,7 @@ async fn resolve_llm_auth(
 
     match cfg.auth_mode {
         AuthMode::ApiKey => {
-            let fb = match api {
-                LlmApiKind::OpenaiCompletions => Some("OPENAI_API_KEY"),
-                LlmApiKind::AnthropicMessages => Some("ANTHROPIC_API_KEY"),
-            };
+            let fb = crate::ai::llm_fallback_env(api, &cfg.base_url);
             let res = resolve_secret_spec(&cfg.api_key, fb);
             let key = res.value.ok_or_else(|| {
                 cfg_err(format!(

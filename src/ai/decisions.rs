@@ -216,6 +216,10 @@ pub fn provider_key_env(provider_id: &str) -> Option<&'static str> {
     }
 }
 
+pub fn provider_default_endpoint(provider_id: &str) -> Option<&'static str> {
+    get_provider(provider_id).ok().map(|p| p.default_endpoint())
+}
+
 /// Unified trait implemented by every decision provider adapter.
 pub trait DecisionProvider: Send + Sync {
     fn id(&self) -> &'static str;
@@ -1180,7 +1184,9 @@ fn validate_config(
             "decision.endpoint must never carry an API key query parameter".into(),
         ));
     }
-    let secret = resolve_secret_spec(&cfg.api_key, Some(prov.key_env()));
+    let fb = crate::ai::url_matches_canonical_origin(&cfg.endpoint, prov.default_endpoint())
+        .then_some(prov.key_env());
+    let secret = resolve_secret_spec(&cfg.api_key, fb);
     let api_key = secret.value.ok_or_else(|| {
         cfg_err(format!(
             "no API key resolved for decision provider '{}' ({}); export {} or set ai.decision.api_key",
@@ -1361,7 +1367,9 @@ pub async fn list_decision_models(cfg: &DecisionConfig) -> DecisionModelListResu
     } else {
         cfg.endpoint.trim().trim_end_matches('/').to_string()
     };
-    let secret = resolve_secret_spec(&cfg.api_key, Some(prov.key_env()));
+    let fb = crate::ai::url_matches_canonical_origin(&cfg.endpoint, prov.default_endpoint())
+        .then_some(prov.key_env());
+    let secret = resolve_secret_spec(&cfg.api_key, fb);
     let Some(api_key) = secret.value else {
         return DecisionModelListResult {
             ok: false,

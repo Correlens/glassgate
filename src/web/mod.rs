@@ -1404,28 +1404,22 @@ struct AiConfigUpdatePayload {
 }
 
 fn url_origin_key(raw: &str) -> Option<(String, String, u16)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let uri = trimmed.parse::<Uri>().ok()?;
-    let scheme = uri.scheme_str()?.to_ascii_lowercase();
-    let host = uri
-        .host()?
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase();
-    let port = uri
-        .port_u16()
-        .unwrap_or(if scheme == "https" { 443 } else { 80 });
-    Some((scheme, host, port))
+    crate::ai::url_origin_key(raw)
 }
 
-fn has_fresh_secret(spec: Option<&str>) -> bool {
+fn has_fresh_secret_for_origin_change(spec: Option<&str>, prev_key: &str) -> bool {
     let Some(raw) = spec.map(str::trim) else {
         return false;
     };
-    !raw.is_empty() && !raw.contains("••••")
+    if raw.is_empty() || raw.contains("••••") {
+        return false;
+    }
+    // UI populates api_key_display with "$ENV_VAR" verbatim; echoing the unchanged stored
+    // env reference across an origin change must not bypass the origin-change guard.
+    if crate::ai::parse_env_ref(prev_key).is_some() && raw == prev_key.trim() {
+        return false;
+    }
+    true
 }
 
 fn validate_confined_credentials_file(raw: &str, creds_dir: &Path) -> Result<String, String> {
@@ -1445,25 +1439,57 @@ fn validate_confined_credentials_file(raw: &str, creds_dir: &Path) -> Result<Str
         creds_dir.join(p)
     };
     let canon_creds = fs::canonicalize(creds_dir).unwrap_or_else(|_| creds_dir.to_path_buf());
-    let check_parent = candidate
-        .parent()
-        .and_then(|par| fs::canonicalize(par).ok())
-        .unwrap_or_else(|| candidate.parent().unwrap_or(Path::new("/")).to_path_buf());
-    if !check_parent.starts_with(&canon_creds) {
-        return Err(format!(
-            "credentials_file must be an $ENV_VAR or reside inside {}",
-            creds_dir.display()
-        ));
+    // If the target exists (including as a symlink), canonicalize the target itself so a
+    // symlink planted inside creds_dir cannot escape to files outside creds_dir.
+    if fs::symlink_metadata(&candidate).is_ok() {
+        let canon_target = fs::canonicalize(&candidate).map_err(|e| {
+            format!(
+                "credentials_file could not be resolved inside {}: {e}",
+                creds_dir.display()
+            )
+        })?;
+        if !canon_target.starts_with(&canon_creds) {
+            return Err(format!(
+                "credentials_file resolves outside {} (symlink escape rejected)",
+                creds_dir.display()
+            ));
+        }
+        return Ok(canon_target.display().to_string());
     }
-    Ok(candidate.display().to_string())
+    let mut ancestor = candidate.parent();
+    while let Some(dir) = ancestor {
+        if fs::symlink_metadata(dir).is_ok() {
+            let canon_anc = fs::canonicalize(dir).map_err(|e| {
+                format!(
+                    "credentials_file parent could not be resolved inside {}: {e}",
+                    creds_dir.display()
+                )
+            })?;
+            if !canon_anc.starts_with(&canon_creds) {
+                return Err(format!(
+                    "credentials_file must be an $ENV_VAR or reside inside {}",
+                    creds_dir.display()
+                ));
+            }
+            return Ok(candidate.display().to_string());
+        }
+        ancestor = dir.parent();
+    }
+    Err(format!(
+        "credentials_file must be an $ENV_VAR or reside inside {}",
+        creds_dir.display()
+    ))
 }
 
 fn apply_decision_patch(target: &mut DecisionConfig, patch: DecisionPatch) -> Result<(), String> {
     target.schema_version = SCHEMA_VERSION;
     let prev_origin = url_origin_key(&target.endpoint);
-    let had_stored_secret =
-        !target.api_key.trim().is_empty() && !target.api_key.trim().starts_with('$');
-    let fresh_key = has_fresh_secret(patch.api_key.as_deref());
+    let prev_fallback = crate::ai::decision_fallback_env(&target.provider, &target.endpoint);
+    let had_stored_secret = !target.api_key.trim().is_empty()
+        || crate::ai::resolve_secret_spec(&target.api_key, prev_fallback)
+            .value
+            .is_some();
+    let fresh_key = has_fresh_secret_for_origin_change(patch.api_key.as_deref(), &target.api_key);
 
     if let Some(ref v) = patch.endpoint {
         let next = v.trim();
@@ -1531,20 +1557,27 @@ fn apply_llm_patch(
     creds_dir: &Path,
 ) -> Result<(), String> {
     let prev_origin = url_origin_key(&target.base_url);
-    let had_stored_secret =
-        !target.api_key.trim().is_empty() && !target.api_key.trim().starts_with('$');
-    let fresh_key = has_fresh_secret(patch.api_key.as_deref());
+    let prev_fallback = crate::ai::llm_fallback_env(target.api, &target.base_url);
+    let had_stored_secret = !target.api_key.trim().is_empty()
+        || crate::ai::resolve_secret_spec(&target.api_key, prev_fallback)
+            .value
+            .is_some();
+    let fresh_key = has_fresh_secret_for_origin_change(patch.api_key.as_deref(), &target.api_key);
 
     if let Some(ref v) = patch.base_url {
         let next = v.trim();
-        if had_stored_secret
-            && patch.clear_api_key != Some(true)
-            && !fresh_key
-            && url_origin_key(next) != prev_origin
-        {
-            return Err(
-                "Changing the LLM endpoint URL requires re-entering the API key (or clearing it first).".into(),
-            );
+        let origin_changed = url_origin_key(next) != prev_origin;
+        if origin_changed {
+            if had_stored_secret && patch.clear_api_key != Some(true) && !fresh_key {
+                return Err(
+                    "Changing the LLM endpoint URL requires re-entering the API key (or clearing it first).".into(),
+                );
+            }
+            if !target.extra_headers.is_empty() && patch.extra_headers.is_none() {
+                return Err(
+                    "Changing the LLM endpoint URL with saved custom headers requires re-specifying or clearing extra_headers.".into(),
+                );
+            }
         }
         target.base_url = next.to_string();
     }

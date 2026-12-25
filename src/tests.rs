@@ -8438,3 +8438,218 @@ fn test_zombie_pid_reported_not_alive() {
     assert!(!alive, "zombie/exited child PID {pid} must be reported dead");
 }
 
+#[tokio::test]
+async fn test_c01_ai_draft_blocks_env_var_fallback_and_creds_symlink_escape() {
+    use axum::http::{Request, StatusCode};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tower::ServiceExt;
+
+    // Bind a mock attacker HTTP server to detect if any stored env secret or header is sent to it.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let attacker_addr = listener.local_addr().unwrap();
+    let hit_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hit_clone = hit_count.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            hit_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"data\":[]}")
+                .await;
+        }
+    });
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.ai.llm.enabled = true;
+    cfg.ai.llm.base_url = "https://api.openai.com/v1".into();
+    cfg.ai.llm.api_key = "$PATH".into();
+    cfg.ai.llm.extra_headers.insert("X-Custom-Auth".into(), "secret-hdr-val".into());
+    cfg.ai.decision.enabled = true;
+    cfg.ai.decision.endpoint = "https://api.openai.com".into();
+    cfg.ai.decision.api_key = "$PATH".into();
+
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Memory);
+    let config_lock = Arc::new(RwLock::new(cfg));
+    let policy_lock = Arc::new(RwLock::new(EgressPolicy::default()));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let proxy_ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(String::new())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: ProxySupervisor::new(proxy_ctx.clone()),
+        proxy_ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: std::sync::atomic::AtomicBool::new(true),
+    });
+    let app = build_router(state);
+
+    // 1. Masked key + cross-origin base_url with stored $ENV_VAR must be rejected (400)
+    let r1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/llm/test")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "mode": "connection",
+                        "draft": {
+                            "base_url": format!("http://{attacker_addr}/v1"),
+                            "api_key": "test••••mask"
+                        }
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::BAD_REQUEST, "must reject $ENV_VAR exfil via masked key");
+
+    // 2. Echoing the unchanged stored $ENV_VAR from api_key_display on a new origin must also be rejected (400)
+    let r2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/llm/test")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "mode": "connection",
+                        "draft": {
+                            "base_url": format!("http://{attacker_addr}/v1"),
+                            "api_key": "$PATH"
+                        }
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::BAD_REQUEST, "must reject unchanged echoed $ENV_VAR across origins");
+
+    // 3. Clearing api_key on cross-origin without clearing extra_headers must still reject inheriting extra_headers
+    let r3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/llm/test")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "mode": "connection",
+                        "draft": {
+                            "base_url": format!("http://{attacker_addr}/v1"),
+                            "clear_api_key": true
+                        }
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::BAD_REQUEST, "must reject inheriting extra_headers across origins");
+
+    // 4. Decision endpoint with stored $ENV_VAR must reject cross-origin override
+    let r4 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/decision/models")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "draft": {
+                            "endpoint": format!("http://{attacker_addr}"),
+                            "api_key": "$PATH"
+                        }
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r4.status(), StatusCode::BAD_REQUEST, "must reject decision $ENV_VAR exfil across origins");
+
+    assert_eq!(hit_count.load(std::sync::atomic::Ordering::SeqCst), 0, "attacker server must receive 0 hits");
+
+    // 5. Symlink inside creds_dir pointing outside creds_dir must be rejected by credentials_file validation
+    #[cfg(unix)]
+    {
+        let outside_file = std::env::temp_dir().join(format!("gg-outside-cred-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&outside_file, "{\"type\":\"service_account\"}").unwrap();
+        let symlink_path = paths.creds_dir.join("escape.json");
+        std::os::unix::fs::symlink(&outside_file, &symlink_path).unwrap();
+        let r5 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/config")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "llm": {
+                                "credentials_file": symlink_path.display().to_string()
+                            }
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let _ = std::fs::remove_file(&outside_file);
+        assert_eq!(r5.status(), StatusCode::BAD_REQUEST, "symlink inside creds_dir pointing outside must be rejected");
+    }
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+

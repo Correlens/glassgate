@@ -309,6 +309,60 @@ pub fn resolve_value_or_env(raw: &str, fallback_env: Option<&str>) -> Option<Str
     None
 }
 
+/// Parse a URL's normalized `(scheme, host, port)` origin tuple for SSRF/credential checks.
+pub fn url_origin_key(raw: &str) -> Option<(String, String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let uri = trimmed.parse::<Uri>().ok()?;
+    let scheme = uri.scheme_str()?.to_ascii_lowercase();
+    let host = uri
+        .host()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let port = uri
+        .port_u16()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme, host, port))
+}
+
+/// Returns `true` when `raw_url` is empty (meaning use provider default) or matches
+/// the canonical default provider origin `(scheme, host, port)`.
+pub fn url_matches_canonical_origin(raw_url: &str, canonical_default: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    url_origin_key(trimmed).is_some() && url_origin_key(trimmed) == url_origin_key(canonical_default)
+}
+
+pub fn canonical_llm_default_url(api: LlmApiKind) -> &'static str {
+    match api {
+        LlmApiKind::OpenaiCompletions => "https://api.openai.com/v1",
+        LlmApiKind::AnthropicMessages => "https://api.anthropic.com",
+    }
+}
+
+/// Ambient environment-variable fallback is only permitted when talking to the provider's
+/// canonical default origin, preventing implicit credential exfiltration to custom endpoints.
+pub fn llm_fallback_env(api: LlmApiKind, base_url: &str) -> Option<&'static str> {
+    if !url_matches_canonical_origin(base_url, canonical_llm_default_url(api)) {
+        return None;
+    }
+    match api {
+        LlmApiKind::OpenaiCompletions => Some("OPENAI_API_KEY"),
+        LlmApiKind::AnthropicMessages => Some("ANTHROPIC_API_KEY"),
+    }
+}
+
+pub fn decision_fallback_env(provider_id: &str, endpoint: &str) -> Option<&'static str> {
+    let env_name = decisions::provider_key_env(provider_id)?;
+    let default_ep = decisions::provider_default_endpoint(provider_id)?;
+    url_matches_canonical_origin(endpoint, default_ep).then_some(env_name)
+}
+
 /// Resolve an API key specification with full metadata (safe to serialize for Web UI/CLI).
 pub fn resolve_secret_spec(raw: &str, fallback_env: Option<&str>) -> SecretResolution {
     let trimmed = raw.trim();
@@ -1043,7 +1097,7 @@ pub struct LlmConfigView {
 
 pub fn build_ai_config_view(ai: &AiConfig) -> AiConfigView {
     let dec = &ai.decision;
-    let dec_fallback_env = decisions::provider_key_env(&dec.provider);
+    let dec_fallback_env = decision_fallback_env(&dec.provider, &dec.endpoint);
     let dec_res = resolve_secret_spec(&dec.api_key, dec_fallback_env);
     let dec_key_display = if dec_res.is_env_ref && !dec.api_key.trim().is_empty() {
         dec.api_key.trim().to_string()
@@ -1054,10 +1108,7 @@ pub fn build_ai_config_view(ai: &AiConfig) -> AiConfigView {
     };
 
     let l = &ai.llm;
-    let llm_fallback_env = match l.api {
-        LlmApiKind::OpenaiCompletions => Some("OPENAI_API_KEY"),
-        LlmApiKind::AnthropicMessages => Some("ANTHROPIC_API_KEY"),
-    };
+    let llm_fallback_env = llm_fallback_env(l.api, &l.base_url);
     let llm_res = resolve_secret_spec(&l.api_key, llm_fallback_env);
     let llm_key_display = if llm_res.is_env_ref && !l.api_key.trim().is_empty() {
         l.api_key.trim().to_string()
