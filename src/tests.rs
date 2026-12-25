@@ -9354,3 +9354,224 @@ async fn test_c07_mcp_replay_decodes_full_b64_blocks_masked_secret_leak_and_reco
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[tokio::test]
+async fn test_direct_ip_mitm_mirrors_upstream_dns_sans_and_isolates_tls_profile_passthrough() {
+    use crate::proc_map::ProcessInfo;
+    use crate::proxy::listeners::parse_tls_client_profile;
+    use crate::proxy::{TransparentCaptureMode, mitm_tls_stream};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let base = std::env::temp_dir().join(format!("gg-direct-ip-san-{}", Uuid::new_v4().simple()));
+    let ca_dir = base.join("ca");
+    let flows_path = base.join("flows.jsonl");
+
+    // 1. Upstream TLS server on 127.0.0.1:0 whose cert ONLY has DNS SANs (no 127.0.0.1 IP SAN)
+    let up_cert = rcgen::generate_simple_self_signed(vec![
+        "*.httpdns.example.test".to_string(),
+        "httpdns-sc.example.test".to_string(),
+    ])
+    .unwrap();
+    let up_cert_der = CertificateDer::from(up_cert.cert.der().to_vec());
+    let up_key_der =
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(up_cert.key_pair.serialize_der()));
+    let up_srv_cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![up_cert_der], up_key_der)
+        .unwrap();
+    let up_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(up_srv_cfg));
+    let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = up_listener.local_addr().unwrap();
+
+    let up_task = tokio::spawn(async move {
+        // Handle peek connection + real MITM upstream connection
+        for _ in 0..4 {
+            let Ok((tcp, _)) = up_listener.accept().await else {
+                break;
+            };
+            let acc = up_acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acc.accept(tcp).await else {
+                    return;
+                };
+                let mut req_buf = [0u8; 2048];
+                let Ok(n) = tls.read(&mut req_buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let resp =
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhttpdns-ok";
+                let _ = tls.write_all(resp).await;
+                let _ = tls.flush().await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+
+    // 2. ProxyContext with upstream_insecure = true
+    let mut cfg = AppConfig::default();
+    cfg.upstream_insecure = true;
+    cfg.auto_passthrough_on_tls_error = true;
+    let ca = CaAuthority::load_or_generate_in_dir(&ca_dir, &Brand::default()).unwrap();
+    assert!(ca.ca_cert_pem().contains("BEGIN CERTIFICATE"));
+    let ca_der = ca.ca_cert_der().to_vec();
+    let writer = crate::collector::FlowsJsonlWriter::new(flows_path.clone());
+    let collector = FlowCollector::new_router(writer, 64);
+
+    let ctx = Arc::new(ProxyContext {
+        config: Arc::new(RwLock::new(cfg)),
+        policy: Arc::new(RwLock::new(EgressPolicy {
+            enabled: false,
+            ..EgressPolicy::default()
+        })),
+        rewrites: Arc::new(RwLock::new(Vec::new())),
+        custom_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1_insecure(true),
+        tls_client_h2: ProxyContext::build_tls_connector_h2_insecure(true),
+        tls_client_raw: ProxyContext::build_tls_connector_raw_insecure(true),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: true,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+
+    // 3. Local MITM listener passing sni_host="127.0.0.1" and connect_override=Some(upstream_addr)
+    let mitm_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mitm_addr = mitm_listener.local_addr().unwrap();
+    let ctx_mitm = ctx.clone();
+    let mitm_task = tokio::spawn(async move {
+        let (stream, peer) = mitm_listener.accept().await.unwrap();
+        let _ = mitm_tls_stream(
+            stream,
+            "127.0.0.1",
+            Some(upstream_addr),
+            upstream_addr.port(),
+            peer,
+            ProcessInfo::default(),
+            ctx_mitm,
+        )
+        .await;
+    });
+
+    // 4. Client trusts ONLY our MITM CA and verifies wildcard DNS SAN while connecting to IP
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(ca_der)).unwrap();
+    let mut cli_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cli_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(cli_cfg));
+
+    let tcp = TcpStream::connect(mitm_addr).await.unwrap();
+    let server_name = ServerName::try_from("resolvers.httpdns.example.test".to_string()).unwrap();
+    let mut tls = connector
+        .connect(server_name, tcp)
+        .await
+        .expect("direct-IP MITM cert must mirror upstream wildcard DNS SAN");
+    tls.write_all(b"GET /sign_resolve HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    tls.flush().await.unwrap();
+
+    let mut resp_bytes = Vec::new();
+    let _ = tls.read_to_end(&mut resp_bytes).await;
+    let resp_str = String::from_utf8_lossy(&resp_bytes);
+    assert!(
+        resp_str.contains("httpdns-ok"),
+        "expected 'httpdns-ok' in decrypted MITM response, got: {resp_str}"
+    );
+    let _ = mitm_task.await;
+    up_task.abort();
+
+    ctx.collector.flush_persistence();
+    let flows = ctx.collector.query_flows(&FlowQuery::default());
+    assert!(
+        flows.iter().any(|f| {
+            f["path"]
+                .as_str()
+                .map(|p| p.contains("/sign_resolve"))
+                .unwrap_or(false)
+        }),
+        "expected collector to capture /sign_resolve flow, got: {flows:?}"
+    );
+
+    // 5. Verify parse_tls_client_profile stability across random/SNI and isolation across profiles
+    let build_client_hello = |random_byte: u8, sni: &str, ciphers: &[u16]| -> Vec<u8> {
+        let mut sni_ext = Vec::new();
+        let sni_bytes = sni.as_bytes();
+        let list_len = (1 + 2 + sni_bytes.len()) as u16;
+        sni_ext.extend_from_slice(&0x0000u16.to_be_bytes());
+        sni_ext.extend_from_slice(&(2 + list_len).to_be_bytes());
+        sni_ext.extend_from_slice(&list_len.to_be_bytes());
+        sni_ext.push(0x00); // host_name
+        sni_ext.extend_from_slice(&(sni_bytes.len() as u16).to_be_bytes());
+        sni_ext.extend_from_slice(sni_bytes);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy version
+        body.extend_from_slice(&[random_byte; 32]); // 32-byte random
+        body.push(0x00); // session_id_len = 0
+        body.extend_from_slice(&((ciphers.len() * 2) as u16).to_be_bytes());
+        for &c in ciphers {
+            body.extend_from_slice(&c.to_be_bytes());
+        }
+        body.push(0x01); // compression_methods_len = 1
+        body.push(0x00); // null compression
+        body.extend_from_slice(&(sni_ext.len() as u16).to_be_bytes());
+        body.extend_from_slice(&sni_ext);
+
+        let hs_len = body.len();
+        let mut hs = Vec::with_capacity(4 + hs_len);
+        hs.push(0x01); // ClientHello
+        hs.push(((hs_len >> 16) & 0xff) as u8);
+        hs.push(((hs_len >> 8) & 0xff) as u8);
+        hs.push((hs_len & 0xff) as u8);
+        hs.extend_from_slice(&body);
+
+        let mut rec = Vec::with_capacity(5 + hs.len());
+        rec.push(0x16); // Handshake
+        rec.extend_from_slice(&[0x03, 0x01]);
+        rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+        rec.extend_from_slice(&hs);
+        rec
+    };
+
+    let ch_a1 = build_client_hello(0x11, "alpha.icube.example", &[0x1301, 0x1302]);
+    let ch_a2 = build_client_hello(0x99, "beta.icube.example", &[0x1301, 0x1302]);
+    let ch_b = build_client_hello(0x11, "alpha.icube.example", &[0x1301, 0xc02f]);
+
+    let prof_a = parse_tls_client_profile(&ch_a1).expect("profile a1");
+    let prof_a_same = parse_tls_client_profile(&ch_a2).expect("profile a2");
+    let prof_b = parse_tls_client_profile(&ch_b).expect("profile b");
+    assert_eq!(
+        prof_a, prof_a_same,
+        "ClientHello differing only in random/SNI must produce the same TLS profile hash"
+    );
+    assert_ne!(
+        prof_a, prof_b,
+        "ClientHello with different cipher suites must produce a different TLS profile hash"
+    );
+
+    for _ in 0..3 {
+        ctx.record_tls_failure_scoped("icube.example", Some(prof_a), "UnknownCA");
+    }
+    assert!(
+        ctx.is_session_passthrough_scoped("icube.example", Some(prof_a)),
+        "prof_a must enter session_passthrough after 3 failures"
+    );
+    assert!(
+        !ctx.is_session_passthrough_scoped("icube.example", Some(prof_b)),
+        "prof_b must remain isolated from prof_a session_passthrough on the same host"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+

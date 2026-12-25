@@ -130,12 +130,28 @@ pub(super) async fn handle_socks5_conn(
     }
 
     // Peek initial bytes with server-speaks-first timeout
-    let mut peek = [0u8; 64];
+    // (4096 B accommodates hybrid post-quantum X25519MLKEM768 TLS 1.3 ClientHellos)
+    let mut peek = vec![0u8; 4096];
     let n = tokio::time::timeout(PROTOCOL_PEEK_TIMEOUT, stream.peek(&mut peek))
         .await
         .unwrap_or(Ok(0))
         .unwrap_or(0);
     if n > 0 && looks_like_tls_client_hello(&peek[..n]) {
+        if ctx.is_session_passthrough_scoped(&host, parse_tls_client_profile(&peek[..n])) {
+            return splice_passthrough_labeled(
+                stream,
+                &host,
+                &host,
+                port,
+                peer,
+                &proc_info,
+                &ctx,
+                "TLS-PASSTHROUGH",
+                "auto_passthrough",
+                "SOCKS5 auto-passthrough after prior TLS failure",
+            )
+            .await;
+        }
         return mitm_tls_stream(stream, &host, None, port, peer, proc_info, ctx).await;
     }
     if n > 0 && looks_like_http_or_h2(&peek[..n]) {
@@ -276,7 +292,7 @@ pub(super) async fn handle_transparent_conn(
             )
             .await;
         }
-        if ctx.is_session_passthrough(&sni) {
+        if ctx.is_session_passthrough_scoped(&sni, parse_tls_client_profile(peeked)) {
             let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
             let ev = evaluate_policy(&pol, &sni, Some(&proc_info.name), Some(&sni), None);
             if !ev.allowed {
@@ -418,6 +434,76 @@ pub fn parse_tls_sni(buf: &[u8]) -> Option<String> {
         pos += elen;
     }
     None
+}
+
+/// Computes a deterministic 64-bit FNV-1a fingerprint of a TLS ClientHello's
+/// structural profile (version, non-GREASE cipher suites, non-GREASE non-padding
+/// extension types, and ALPN protocols), ignoring per-connection randoms and SNI.
+pub fn parse_tls_client_profile(buf: &[u8]) -> Option<u64> {
+    if buf.len() < 43 || buf[0] != 0x16 || buf[5] != 0x01 {
+        return None;
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    // Record(5) + handshake header(4) -> legacy/client_version (2 bytes)
+    feed(&mut hash, &buf[9..11]);
+    feed(&mut hash, &[0x01]);
+
+    let mut pos = 5 + 4 + 2 + 32;
+    if pos >= buf.len() {
+        return None;
+    }
+    let sid_len = buf[pos] as usize;
+    pos = pos.checked_add(1)?.checked_add(sid_len)?;
+    if pos + 2 > buf.len() {
+        return None;
+    }
+    let cs_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+    pos = pos.checked_add(2)?;
+    let cs_end = pos.saturating_add(cs_len).min(buf.len());
+    let mut cp = pos;
+    while cp + 2 <= cs_end {
+        let cs = u16::from_be_bytes([buf[cp], buf[cp + 1]]);
+        if (cs & 0x0f0f) != 0x0a0a {
+            feed(&mut hash, &buf[cp..cp + 2]);
+        }
+        cp += 2;
+    }
+    feed(&mut hash, &[0x02]);
+    pos = pos.checked_add(cs_len)?;
+    if pos >= buf.len() {
+        return None;
+    }
+    let comp_len = buf[pos] as usize;
+    pos = pos.checked_add(1)?.checked_add(comp_len)?;
+    if pos + 2 <= buf.len() {
+        let ext_total = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+        pos = pos.checked_add(2)?;
+        let ext_end = pos.saturating_add(ext_total).min(buf.len());
+        while pos + 4 <= ext_end {
+            let etype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+            let elen = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
+            pos += 4;
+            if pos.saturating_add(elen) > ext_end {
+                break;
+            }
+            if (etype & 0x0f0f) != 0x0a0a && etype != 0x0015 {
+                feed(&mut hash, &etype.to_be_bytes());
+            }
+            pos += elen;
+        }
+    }
+    feed(&mut hash, &[0x03]);
+    for proto in parse_tls_alpn(buf) {
+        feed(&mut hash, &[proto.len() as u8]);
+        feed(&mut hash, &proto);
+    }
+    Some(hash)
 }
 
 /// Minimal pure-Rust TLS ClientHello ALPN parser (extension 0x0010, bounds-checked, panic-free).

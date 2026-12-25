@@ -1,4 +1,4 @@
-mod listeners;
+pub(crate) mod listeners;
 pub mod pool;
 pub mod ca;
 pub mod upstream;
@@ -55,12 +55,20 @@ use tokio::sync::{Mutex, mpsc, watch};
 type MtlsCacheKey = (String, String, Vec<Vec<u8>>, bool);
 type MtlsCacheVal = (u128, u64, u128, u64, TlsConnector);
 
+#[derive(Clone, Default)]
+pub(crate) struct UpstreamIpCertInfo {
+    pub sans: Vec<String>,
+    pub has_target_ip: bool,
+    pub fallback_verify_dns: Option<String>,
+}
+
 #[derive(Default)]
 pub struct ProxyPools {
     h2: DashMap<H2PoolKey, H2PoolEntry>,
     h1: DashMap<H1PoolKey, H1PoolEntryList>,
     mtls: DashMap<MtlsCacheKey, MtlsCacheVal>,
     dissectors: RwLock<Vec<DissectorMeta>>,
+    pub(crate) upstream_ip_sans: DashMap<(std::net::IpAddr, u16), Arc<UpstreamIpCertInfo>>,
 }
 
 impl ProxyPools {
@@ -68,6 +76,7 @@ impl ProxyPools {
         self.h2.clear();
         self.h1.clear();
         self.mtls.clear();
+        self.upstream_ip_sans.clear();
     }
 }
 
@@ -440,6 +449,254 @@ impl rustls::client::danger::ServerCertVerifier for InsecureServerCertVerifier {
     }
 }
 
+/// Read-only verifier used ONLY to peek an upstream server's leaf certificate DER
+/// for direct-IP / no-SNI SAN mirroring. Never sends application data.
+#[derive(Debug)]
+struct CertPeekVerifier {
+    supported: rustls::crypto::WebPkiSupportedAlgorithms,
+    captured: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+impl CertPeekVerifier {
+    fn new(captured: Arc<std::sync::Mutex<Option<Vec<u8>>>>) -> Self {
+        Self {
+            supported: shared_crypto_provider().signature_verification_algorithms,
+            captured,
+        }
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for CertPeekVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if let Ok(mut guard) = self.captured.lock() {
+            *guard = Some(end_entity.as_ref().to_vec());
+        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.supported)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.supported)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.supported.supported_schemes()
+    }
+}
+
+pub(crate) fn extract_cert_san_info(
+    der: &[u8],
+    target_ip: std::net::IpAddr,
+) -> UpstreamIpCertInfo {
+    use x509_parser::extensions::GeneralName;
+    let Ok((_rem, cert)) = x509_parser::parse_x509_certificate(der) else {
+        return UpstreamIpCertInfo::default();
+    };
+    let mut info = UpstreamIpCertInfo::default();
+    let mut seen = HashSet::new();
+    let mut first_concrete_dns: Option<String> = None;
+    let mut first_wildcard_base: Option<String> = None;
+
+    fn push_dns(
+        raw: &str,
+        info: &mut UpstreamIpCertInfo,
+        seen: &mut HashSet<String>,
+        first_concrete_dns: &mut Option<String>,
+        first_wildcard_base: &mut Option<String>,
+    ) {
+        let d = raw.trim().to_ascii_lowercase();
+        if d.is_empty() || d.len() > 253 {
+            return;
+        }
+        if let Some(base) = d.strip_prefix("*.") {
+            if !base.is_empty() && !base.contains('*') && first_wildcard_base.is_none() {
+                *first_wildcard_base = Some(base.to_string());
+            }
+        } else if !d.contains('*')
+            && d.parse::<std::net::IpAddr>().is_err()
+            && first_concrete_dns.is_none()
+        {
+            *first_concrete_dns = Some(d.clone());
+        }
+        if info.sans.len() < 64 && seen.insert(d.clone()) {
+            info.sans.push(d);
+        }
+    }
+
+    if let Ok(Some(ext)) = cert.subject_alternative_name() {
+        for name in &ext.value.general_names {
+            match name {
+                GeneralName::DNSName(d) => push_dns(
+                    d,
+                    &mut info,
+                    &mut seen,
+                    &mut first_concrete_dns,
+                    &mut first_wildcard_base,
+                ),
+                GeneralName::IPAddress(bytes) => {
+                    let parsed = match bytes.len() {
+                        4 => Some(std::net::IpAddr::V4(Ipv4Addr::new(
+                            bytes[0], bytes[1], bytes[2], bytes[3],
+                        ))),
+                        16 => {
+                            let Ok(arr) = <[u8; 16]>::try_from(*bytes) else {
+                                continue;
+                            };
+                            Some(std::net::IpAddr::V6(std::net::Ipv6Addr::from(arr)))
+                        }
+                        _ => None,
+                    };
+                    if let Some(ip) = parsed {
+                        if ip == target_ip {
+                            info.has_target_ip = true;
+                        }
+                        let s = ip.to_string();
+                        if info.sans.len() < 64 && seen.insert(s.clone()) {
+                            info.sans.push(s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for cn in cert.subject().iter_common_name() {
+        if let Ok(raw) = cn.as_str() {
+            let trimmed = raw.trim();
+            if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+                if ip == target_ip {
+                    info.has_target_ip = true;
+                }
+                let s = ip.to_string();
+                if info.sans.len() < 64 && seen.insert(s.clone()) {
+                    info.sans.push(s);
+                }
+            } else if trimmed.contains('.')
+                && trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '*'))
+            {
+                push_dns(
+                    trimmed,
+                    &mut info,
+                    &mut seen,
+                    &mut first_concrete_dns,
+                    &mut first_wildcard_base,
+                );
+            }
+        }
+    }
+
+    info.fallback_verify_dns =
+        first_concrete_dns.or_else(|| first_wildcard_base.map(|base| format!("probe.{base}")));
+    info
+}
+
+async fn peek_or_get_upstream_ip_cert_info(
+    ctx: &Arc<ProxyContext>,
+    target_ip: std::net::IpAddr,
+    connect_override: Option<SocketAddr>,
+    dst_port: u16,
+    proc_name: &str,
+) -> Arc<UpstreamIpCertInfo> {
+    let cache_key = (target_ip, dst_port);
+    if let Some(cached) = ctx.pools.upstream_ip_sans.get(&cache_key) {
+        return cached.clone();
+    }
+
+    let dial_addr = connect_override.unwrap_or_else(|| SocketAddr::new(target_ip, dst_port));
+    let ip_str = target_ip.to_string();
+    let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mark = cfg_snap.socket_mark;
+    if is_resolved_addr_forbidden(&cfg_snap, &ip_str, dial_addr).is_some() {
+        return Arc::new(UpstreamIpCertInfo::default());
+    }
+    let allowed = {
+        let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
+        evaluate_policy(&pol, &ip_str, Some(proc_name), None, None).allowed
+    };
+    if !allowed {
+        return Arc::new(UpstreamIpCertInfo::default());
+    }
+
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let peek_result = async {
+        let tcp = if let Some(addr) = connect_override {
+            tokio::time::timeout(
+                Duration::from_millis(1500),
+                connect_upstream_addr_marked(addr, mark),
+            )
+            .await
+            .ok()?
+            .ok()?
+        } else {
+            tokio::time::timeout(
+                Duration::from_millis(1500),
+                connect_upstream_marked(&cfg_snap, &ip_str, dst_port, mark),
+            )
+            .await
+            .ok()?
+            .ok()?
+        };
+        let cfg = ClientConfig::builder_with_provider(shared_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .ok()?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(CertPeekVerifier::new(captured.clone())))
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(cfg));
+        let server_name = ServerName::IpAddress(target_ip.into());
+        let tls = tokio::time::timeout(
+            Duration::from_millis(1500),
+            connector.connect(server_name, tcp),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        drop(tls);
+        let der = captured.lock().ok()?.take()?;
+        Some(extract_cert_san_info(&der, target_ip))
+    }
+    .await;
+
+    let info = Arc::new(peek_result.unwrap_or_default());
+    if ctx.pools.upstream_ip_sans.len() > 1024 {
+        let drop_keys: Vec<(std::net::IpAddr, u16)> = ctx
+            .pools
+            .upstream_ip_sans
+            .iter()
+            .take(128)
+            .map(|e| *e.key())
+            .collect();
+        for k in drop_keys {
+            ctx.pools.upstream_ip_sans.remove(&k);
+        }
+    }
+    ctx.pools.upstream_ip_sans.insert(cache_key, info.clone());
+    info
+}
+
 pub struct ProxyContext {
     pub config: Arc<RwLock<AppConfig>>,
     pub policy: Arc<RwLock<EgressPolicy>>,
@@ -776,20 +1033,54 @@ impl ProxyContext {
         false
     }
 
-    pub fn record_tls_failure(&self, host: &str, _err_msg: &str) -> Option<u32> {
+    pub(crate) fn resolve_upstream_verify_host(&self, host: &str, port: u16) -> String {
+        if let Ok(ip) = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            && let Some(info) = self.pools.upstream_ip_sans.get(&(ip, port))
+            && !info.has_target_ip
+            && let Some(ref dns_name) = info.fallback_verify_dns
+        {
+            return dns_name.clone();
+        }
+        host.to_string()
+    }
+
+    fn scoped_tls_key(host: &str, tls_profile: Option<u64>) -> String {
         let key = host.trim().to_ascii_lowercase();
-        if key.is_empty() || self.tls_fail_threshold == 0 {
+        match tls_profile {
+            Some(p) if !key.is_empty() => format!("{key}#tls:{p:016x}"),
+            _ => key,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn record_tls_failure(&self, host: &str, err_msg: &str) -> Option<u32> {
+        self.record_tls_failure_scoped(host, None, err_msg)
+    }
+
+    pub fn record_tls_failure_scoped(
+        &self,
+        host: &str,
+        tls_profile: Option<u64>,
+        _err_msg: &str,
+    ) -> Option<u32> {
+        let host_lc = host.trim().to_ascii_lowercase();
+        if host_lc.is_empty() || self.tls_fail_threshold == 0 {
             return None;
         }
         // Never auto-bypass MITM for hosts with explicit L7 rewrite/path rules
-        if self.is_host_l7_protected(&key) {
+        if self.is_host_l7_protected(&host_lc) {
             return None;
         }
-        let mut entry = self.tls_fail_counts.entry(key.clone()).or_insert(0);
+        let scoped_key = Self::scoped_tls_key(&host_lc, tls_profile);
+        let mut entry = self.tls_fail_counts.entry(scoped_key.clone()).or_insert(0);
         *entry = entry.saturating_add(1);
         let count = *entry;
         if count >= self.tls_fail_threshold {
-            let newly_inserted = self.session_passthrough.insert(key);
+            let newly_inserted = self.session_passthrough.insert(scoped_key);
             if newly_inserted || count == self.tls_fail_threshold {
                 Some(count)
             } else {
@@ -806,9 +1097,28 @@ impl ProxyContext {
             || self.session_passthrough.contains(host)
     }
 
+    pub fn is_session_passthrough_scoped(&self, host: &str, tls_profile: Option<u64>) -> bool {
+        if self.is_session_passthrough(host) {
+            return true;
+        }
+        if tls_profile.is_some() {
+            let scoped_key = Self::scoped_tls_key(host, tls_profile);
+            return !scoped_key.is_empty() && self.session_passthrough.contains(&scoped_key);
+        }
+        false
+    }
+
     pub fn session_passthrough_list(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.session_passthrough.iter().map(|e| e.clone()).collect();
+        let mut v: Vec<String> = self
+            .session_passthrough
+            .iter()
+            .map(|e| {
+                let s = e.as_str();
+                s.split('#').next().unwrap_or(s).to_string()
+            })
+            .collect();
         v.sort();
+        v.dedup();
         v
     }
 }
@@ -1481,7 +1791,27 @@ async fn handle_explicit_request(
                     };
                     let prefixed = PrefixedStream::new(Bytes::copy_from_slice(&sniff[..n]), io);
                     if n > 0 && looks_like_tls_client_hello(&sniff[..n]) {
-                        if let Err(e) =
+                        if ctx.is_session_passthrough_scoped(
+                            &host,
+                            parse_tls_client_profile(&sniff[..n]),
+                        ) {
+                            if let Err(e) = splice_passthrough_labeled(
+                                prefixed,
+                                &host,
+                                &host,
+                                port,
+                                peer,
+                                &proc_info,
+                                &ctx,
+                                "TLS-PASSTHROUGH",
+                                "auto_passthrough",
+                                "Auto-passthrough after prior TLS handshake failure (cert pinning / mTLS)",
+                            )
+                            .await
+                            {
+                                debug!("session passthrough error for {host}:{port}: {e}");
+                            }
+                        } else if let Err(e) =
                             mitm_tls_stream(prefixed, &host, None, port, peer, proc_info, ctx).await
                         {
                             debug!("mitm tls error for {host}:{port}: {e}");
@@ -1891,12 +2221,39 @@ where
         return Ok(());
     }
     let client_alpn = parse_tls_alpn(&hello_buf[..hello_n]);
+    let tls_profile = parse_tls_client_profile(&hello_buf[..hello_n]);
     let prefixed_client = PrefixedStream::new(
         Bytes::copy_from_slice(&hello_buf[..hello_n]),
         client_stream,
     );
 
-    let server_cfg = ctx.ca.server_config_for_with_alpn(sni_host, &client_alpn)?;
+    let direct_ip: Option<std::net::IpAddr> = sni_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
+        .or_else(|| {
+            if sni_host.is_empty() {
+                connect_override.map(|a| a.ip())
+            } else {
+                None
+            }
+        });
+    let server_cfg = if let Some(ip) = direct_ip {
+        let info = peek_or_get_upstream_ip_cert_info(
+            &ctx,
+            ip,
+            connect_override,
+            dst_port,
+            &proc_info.name,
+        )
+        .await;
+        ctx.ca
+            .server_config_for_with_alpn_and_sans(sni_host, &client_alpn, &info.sans)?
+    } else {
+        ctx.ca.server_config_for_with_alpn(sni_host, &client_alpn)?
+    };
     let acceptor = TlsAcceptor::from(server_cfg);
     let mut tls_stream = match tokio::time::timeout(
         Duration::from_secs(15),
@@ -1913,7 +2270,7 @@ where
                 .unwrap_or_else(|er| er.into_inner())
                 .clone();
             let note = if cfg_snap.auto_passthrough_on_tls_error && !sni_host.is_empty() {
-                if let Some(count) = ctx.record_tls_failure(sni_host, &e_str) {
+                if let Some(count) = ctx.record_tls_failure_scoped(sni_host, tls_profile, &e_str) {
                     format!(
                         "TLS accept failed ({e}); reached threshold {count}/{}; cached '{sni_host}' in session auto-passthrough for retries",
                         ctx.tls_fail_threshold
@@ -1921,7 +2278,7 @@ where
                 } else {
                     let count = ctx
                         .tls_fail_counts
-                        .get(&sni_host.trim().to_ascii_lowercase())
+                        .get(&ProxyContext::scoped_tls_key(sni_host, tls_profile))
                         .map(|v| *v)
                         .unwrap_or(0);
                     if count > 0 {
@@ -2041,8 +2398,9 @@ where
             .peer_addr()
             .map(|a| a.ip().to_string())
             .unwrap_or_default();
-        let server_name = ServerName::try_from(sni_host.to_string())
-            .map_err(|_| anyhow::anyhow!("invalid TLS server name: {sni_host}"))?;
+        let verify_host = ctx.resolve_upstream_verify_host(sni_host, dst_port);
+        let server_name = ServerName::try_from(verify_host.clone())
+            .map_err(|_| anyhow::anyhow!("invalid TLS server name: {verify_host}"))?;
         let alpn = match negotiated_alpn.as_ref() {
             Some(p) => vec![p.clone()],
             None => Vec::new(),
@@ -3622,7 +3980,8 @@ async fn handle_websocket_upgrade(
     };
 
     let upstream_resp_res = if is_tls {
-        match ServerName::try_from(host.clone()) {
+        let verify_host = ctx.resolve_upstream_verify_host(&host, dst_port);
+        match ServerName::try_from(verify_host.clone()) {
             Ok(sn) => match ctx.effective_upstream_tls_connector(
                 &host,
                 vec![b"http/1.1".to_vec()],
@@ -3648,7 +4007,7 @@ async fn handle_websocket_upgrade(
                 }
                 Err(e) => Err(e),
             },
-            Err(_) => Err(anyhow::anyhow!("invalid TLS server name: {host}")),
+            Err(_) => Err(anyhow::anyhow!("invalid TLS server name: {verify_host}")),
         }
     } else {
         match hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await {
@@ -3930,7 +4289,7 @@ type H2PoolEntry = (hyper::client::conn::http2::SendRequest<ProxyBody>, String);
 type H1PoolEntryList = Vec<(hyper::client::conn::http1::SendRequest<ProxyBody>, String)>;
 
 #[allow(unused_imports)]
-pub use listeners::{parse_tls_alpn, parse_tls_sni};
+pub use listeners::{parse_tls_alpn, parse_tls_client_profile, parse_tls_sni};
 use listeners::{handle_socks5_conn, handle_transparent_conn};
 pub use pool::{GovernedReplayInput, ReplayError, execute_governed_replay};
 use pool::send_upstream_request_with_addr;

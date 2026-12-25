@@ -163,6 +163,15 @@ impl CaAuthority {
         host: &str,
         client_alpn: &[Vec<u8>],
     ) -> Result<Arc<ServerConfig>> {
+        self.server_config_for_with_alpn_and_sans(host, client_alpn, &[])
+    }
+
+    pub fn server_config_for_with_alpn_and_sans(
+        &self,
+        host: &str,
+        client_alpn: &[Vec<u8>],
+        extra_sans: &[String],
+    ) -> Result<Arc<ServerConfig>> {
         let clean = host
             .trim()
             .trim_start_matches('[')
@@ -191,7 +200,7 @@ impl CaAuthority {
                 .collect()
         };
 
-        let cache_key = if custom_alpn.is_empty() {
+        let mut cache_key = if custom_alpn.is_empty() {
             key.clone()
         } else {
             let tag = custom_alpn
@@ -201,12 +210,34 @@ impl CaAuthority {
                 .join(",");
             format!("{key}#alpn:{tag}")
         };
+        if !extra_sans.is_empty() {
+            let mut sorted: Vec<String> = extra_sans
+                .iter()
+                .map(|s| s.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            sorted.sort();
+            sorted.dedup();
+            sorted.truncate(64);
+            if !sorted.is_empty() {
+                let mut h: u64 = 0xcbf29ce484222325;
+                for item in &sorted {
+                    for b in item.as_bytes() {
+                        h ^= u64::from(*b);
+                        h = h.wrapping_mul(0x100000001b3);
+                    }
+                    h ^= 0xff;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+                cache_key.push_str(&format!("#sans:{h:016x}"));
+            }
+        }
 
         if let Some(cfg) = self.cache.get(&cache_key) {
             return Ok(cfg.clone());
         }
 
-        let params = build_leaf_params(&key);
+        let params = build_leaf_params_with_sans(&key, extra_sans);
 
         let leaf_cert = params
             .signed_by(&self.leaf_key, &self.ca_cert, &self.ca_key)
@@ -250,7 +281,12 @@ fn random_positive_serial() -> SerialNumber {
     SerialNumber::from_slice(&bytes)
 }
 
+#[cfg(test)]
 fn build_leaf_params(key: &str) -> CertificateParams {
+    build_leaf_params_with_sans(key, &[])
+}
+
+fn build_leaf_params_with_sans(key: &str, extra_sans: &[String]) -> CertificateParams {
     let mut params = CertificateParams::default();
     let ((nb_y, nb_m, nb_d), (na_y, na_m, na_d)) = validity_ymd_window(1, 365);
     params.not_before = date_time_ymd(nb_y, nb_m, nb_d);
@@ -267,11 +303,34 @@ fn build_leaf_params(key: &str) -> CertificateParams {
     // OpenSSL / Node / curl / wget can disambiguate when multiple Glassgate
     // Root CAs (e.g. host CA + container CA) share the same Subject DN in one bundle.
     params.use_authority_key_identifier_extension = true;
-    if let Ok(ip) = key.parse::<IpAddr>() {
-        params.subject_alt_names = vec![SanType::IpAddress(ip)];
-    } else if let Ok(dns) = key.to_string().try_into() {
-        params.subject_alt_names = vec![SanType::DnsName(dns)];
+    let mut seen = HashSet::new();
+    let mut sans = Vec::new();
+    let push_san = |raw: &str, seen: &mut HashSet<String>, sans: &mut Vec<SanType>| {
+        if sans.len() >= 65 {
+            return;
+        }
+        let cleaned = raw
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        if cleaned.is_empty() || !seen.insert(cleaned.clone()) {
+            return;
+        }
+        if let Ok(ip) = cleaned.parse::<IpAddr>() {
+            sans.push(SanType::IpAddress(ip));
+        } else if let Ok(dns) = cleaned.try_into() {
+            sans.push(SanType::DnsName(dns));
+        }
+    };
+    push_san(key, &mut seen, &mut sans);
+    for extra in extra_sans {
+        if sans.len() >= 65 {
+            break;
+        }
+        push_san(extra, &mut seen, &mut sans);
     }
+    params.subject_alt_names = sans;
     params
 }
 

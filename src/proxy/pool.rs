@@ -375,8 +375,9 @@ pub(super) async fn send_upstream_request_with_addr(
         .unwrap_or_default();
 
     if is_tls {
-        let server_name = ServerName::try_from(host.to_string())
-            .map_err(|_| anyhow::anyhow!("invalid TLS server name: {host}"))?;
+        let verify_host = ctx.resolve_upstream_verify_host(host, port);
+        let server_name = ServerName::try_from(verify_host.clone())
+            .map_err(|_| anyhow::anyhow!("invalid TLS server name: {verify_host}"))?;
         let alpn = if prefer_h2 {
             vec![b"h2".to_vec(), b"http/1.1".to_vec()]
         } else {
