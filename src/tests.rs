@@ -8873,3 +8873,87 @@ async fn test_c02_c03_l04_proxy_blocks_ui_port_ipv4_mapped_v6_ai_rebinding_and_w
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn test_c04_preexisting_log_and_config_permissions_tightened_and_ai_decisions_rotated() {
+    use crate::collector::AiDecisionItem;
+    use crate::host::instance::TeeLogWriter;
+    use std::os::unix::fs::PermissionsExt;
+
+    let paths = temp_paths();
+    paths.ensure_dirs().unwrap();
+    let ai_log = paths.logs_dir.join("ai-decisions.jsonl");
+
+    // Pre-create config and log files with permissive 0o664 mode (simulating pre-v0.5 installs)
+    for f in [
+        &paths.config_file,
+        &paths.daemon_log,
+        &paths.violations_log,
+        &paths.rewrite_hits_log,
+        &ai_log,
+    ] {
+        std::fs::write(f, "seed\n").unwrap();
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o664)).unwrap();
+    }
+
+    // 1. ensure_dirs() must tighten pre-existing config/log files to 0600 and config_dir to 0700
+    paths.ensure_dirs().unwrap();
+    assert_eq!(
+        std::fs::metadata(&paths.config_dir).unwrap().permissions().mode() & 0o777,
+        0o700,
+        "config_dir must be tightened to 0700"
+    );
+    for f in [
+        &paths.config_file,
+        &paths.daemon_log,
+        &paths.violations_log,
+        &paths.rewrite_hits_log,
+        &ai_log,
+    ] {
+        assert_eq!(
+            std::fs::metadata(f).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "ensure_dirs must tighten pre-existing {} to 0600",
+            f.display()
+        );
+    }
+
+    // 2. Opening a pre-existing 0644 daemon.log via TeeLogWriter must tighten it to 0600
+    std::fs::set_permissions(&paths.daemon_log, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let _writer = TeeLogWriter::new(&paths.daemon_log, false);
+    assert_eq!(
+        std::fs::metadata(&paths.daemon_log).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "TeeLogWriter::new must tighten pre-existing daemon.log to 0600"
+    );
+
+    // 3. upsert_ai_decision must tighten pre-existing ai-decisions.jsonl to 0600 and flush via persist worker
+    std::fs::set_permissions(&ai_log, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 64, 16, LoggingMode::Flagged);
+    collector.upsert_ai_decision(AiDecisionItem {
+        id: "aid-c04".into(),
+        flow_id: "fl-c04".into(),
+        timestamp: "2026-12-25T18:00:00Z".into(),
+        status: "completed".into(),
+        process: "curl".into(),
+        method: "GET".into(),
+        host: "example.com".into(),
+        path: "/".into(),
+        verdict: "ALLOW".into(),
+        provider: "openai".into(),
+        model: "gpt-4.1-mini".into(),
+        summary: "ok".into(),
+        ..Default::default()
+    });
+    collector.flush_persistence();
+    assert_eq!(
+        std::fs::metadata(&ai_log).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "ai-decisions.jsonl must be tightened to 0600 on append"
+    );
+    let raw = std::fs::read_to_string(&ai_log).unwrap();
+    assert!(raw.contains("aid-c04"), "ai-decisions.jsonl must contain flushed decision");
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+

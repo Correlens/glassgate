@@ -741,6 +741,11 @@ pub fn spawn_background_daemon(
     let log_file = log_opts
         .open(&paths.daemon_log)
         .with_context(|| format!("open daemon log {}", paths.daemon_log.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = log_file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
     let log_err = log_file.try_clone()?;
 
     let mut cmd = Command::new(&exe);
@@ -963,6 +968,11 @@ impl TeeLogWriter {
             log_opts.mode(0o600);
         }
         let opened = log_opts.open(log_path).ok();
+        #[cfg(unix)]
+        if let Some(ref f) = opened {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
         if let Some(ref f) = opened
             && stdio_points_to_same_file(f) {
                 mirror_stderr = false;

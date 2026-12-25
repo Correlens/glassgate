@@ -450,6 +450,7 @@ impl AppPaths {
         {
             use std::os::unix::fs::PermissionsExt;
             for priv_dir in [
+                &self.config_dir,
                 &self.creds_dir,
                 &self.ca_dir,
                 &self.captures_dir,
@@ -459,6 +460,20 @@ impl AppPaths {
                 &self.scratch_dir,
             ] {
                 let _ = fs::set_permissions(priv_dir, fs::Permissions::from_mode(0o700));
+            }
+            let ai_decisions_log = self.logs_dir.join("ai-decisions.jsonl");
+            for priv_file in [
+                &self.config_file,
+                &self.token_file,
+                &self.ca_key,
+                &self.daemon_log,
+                &self.violations_log,
+                &self.rewrite_hits_log,
+                &ai_decisions_log,
+            ] {
+                if priv_file.is_file() {
+                    let _ = fs::set_permissions(priv_file, fs::Permissions::from_mode(0o600));
+                }
             }
             for d in [
                 &self.config_dir,

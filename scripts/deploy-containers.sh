@@ -175,16 +175,18 @@ deploy_main() {
   old_ver="$(docker exec -u 0 "$c" /usr/local/bin/glassgate --version 2>/dev/null || echo unknown)"
   log "Replacing /usr/local/bin/glassgate (was: $old_ver)..."
   docker cp "$BIN_DIR/glassgate-linux-amd64" "$c:/usr/local/bin/glassgate.new"
-  docker exec -u 0 "$c" sh -c 'chmod 0755 /usr/local/bin/glassgate.new && mv /usr/local/bin/glassgate.new /usr/local/bin/glassgate'
+  docker exec -u 0 "$c" sh -c 'chown 0:0 /usr/local/bin/glassgate.new && chmod 0755 /usr/local/bin/glassgate.new && mv /usr/local/bin/glassgate.new /usr/local/bin/glassgate'
   log "Restarting sentinel daemon..."
   docker exec -u 0 "$c" /usr/local/bin/sentinel restart >/dev/null
   verify_main "$c"
 }
 
 verify_main() {
-  local c="$1" ver
+  local c="$1" ver owner
   ver="$(docker exec -u 0 "$c" /usr/local/bin/glassgate --version 2>/dev/null || true)"
   [[ "$ver" == *"$VERSION"* ]] || die "main container binary version '$ver' does not match $VERSION"
+  owner="$(docker exec -u 0 "$c" stat -c '%U:%G' /usr/local/bin/glassgate 2>/dev/null || true)"
+  [[ "$owner" == "root:root" ]] || die "main container /usr/local/bin/glassgate owned by '$owner' (expected root:root)"
   tcp_wait "$c" 127.0.0.1 8090 \
     || die "main container glassgate UI :8090 not accepting connections after restart"
   local pid

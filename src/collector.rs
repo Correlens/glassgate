@@ -279,7 +279,13 @@ fn open_private_append(path: &Path) -> std::io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)
+    let f = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    Ok(f)
 }
 
 fn create_private_file(path: &Path) -> std::io::Result<File> {
@@ -295,7 +301,13 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)
+    let f = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    Ok(f)
 }
 
 fn open_flows_append(path: &Path) -> std::io::Result<File> {
@@ -471,6 +483,9 @@ enum PersistJob {
     ArchiveOnly {
         flow: Box<FlowRecord>,
         max_archived: usize,
+    },
+    AiDecision {
+        item: Box<AiDecisionItem>,
     },
     Flush(std::sync::mpsc::SyncSender<()>),
 }
@@ -1438,12 +1453,15 @@ impl FlowCollector {
         };
 
         if mode != LoggingMode::Memory && (item.status == "completed" || item.status == "failed") {
-            let _ = fs::create_dir_all(&self.paths.logs_dir);
-            let ai_log = self.paths.logs_dir.join("ai-decisions.jsonl");
-            if let Ok(mut f) = open_private_append(&ai_log)
-                && let Ok(line) = serde_json::to_string(&item)
-            {
-                let _ = writeln!(f, "{line}");
+            let job = PersistJob::AiDecision {
+                item: Box::new(item.clone()),
+            };
+            if let Some(ref tx) = self.persist_tx {
+                if tx.try_send(job).is_err() {
+                    persist_ai_decision(&self.paths, &item);
+                }
+            } else {
+                persist_ai_decision(&self.paths, &item);
             }
         }
 
@@ -1603,6 +1621,9 @@ fn spawn_persist_worker(
                     PersistJob::ArchiveOnly { flow, max_archived } => {
                         let _ = persist_archive_flow(&paths, &archived_files, &flow, max_archived);
                     }
+                    PersistJob::AiDecision { item } => {
+                        persist_ai_decision(&paths, &item);
+                    }
                     PersistJob::Flush(ack) => {
                         if let Ok(mut guard) = pcap.lock()
                             && let Some(rec) = guard.as_mut()
@@ -1673,6 +1694,17 @@ fn persist_rewrite_hits(paths: &AppPaths, hits: &[RewriteHit]) {
                 let _ = writeln!(f, "{line}");
             }
         }
+    }
+}
+
+fn persist_ai_decision(paths: &AppPaths, item: &AiDecisionItem) {
+    let _ = fs::create_dir_all(&paths.logs_dir);
+    let ai_log = paths.logs_dir.join("ai-decisions.jsonl");
+    rotate_log_if_needed(&ai_log, MAX_LOG_FILE_BYTES);
+    if let Ok(mut f) = open_private_append(&ai_log)
+        && let Ok(line) = serde_json::to_string(item)
+    {
+        let _ = writeln!(f, "{line}");
     }
 }
 
