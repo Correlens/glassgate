@@ -274,6 +274,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .post(api_upsert_rewrite)
                 .put(api_save_rewrites),
         )
+        .route("/api/rewrites/bulk", put(api_save_rewrites))
         .route("/api/rewrites/{id}", delete(api_delete_rewrite))
         .route("/api/rewrites/test", post(api_test_rewrite))
         .route(

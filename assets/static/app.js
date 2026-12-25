@@ -7260,10 +7260,19 @@ Result: ${t.result_preview || ''}`);
 
   let savedLlmSig = '';
   let savedDecSig = '';
+  let savedLlmFieldsSig = '';
+  let savedDecFieldsSig = '';
 
   function draftSig(obj) {
     const copy = Object.assign({}, obj);
     delete copy.models;
+    return JSON.stringify(copy);
+  }
+
+  function draftSigNoEnabled(obj) {
+    const copy = Object.assign({}, obj);
+    delete copy.models;
+    delete copy.enabled;
     return JSON.stringify(copy);
   }
 
@@ -7393,6 +7402,8 @@ Result: ${t.result_preview || ''}`);
     updateDecisionProviderVisibility();
     savedLlmSig = draftSig(readLlmDraft());
     savedDecSig = draftSig(readDecisionDraft());
+    savedLlmFieldsSig = draftSigNoEnabled(readLlmDraft());
+    savedDecFieldsSig = draftSigNoEnabled(readDecisionDraft());
     refreshAiDirtyBadges();
     renderAiDrawerContext();
   }
@@ -7413,24 +7424,33 @@ Result: ${t.result_preview || ''}`);
           $('ai-llm-status-badge').textContent = wantOn ? 'ON' : 'OFF';
           $('ai-llm-status-badge').className = wantOn ? 'badge badge-ok' : 'badge badge-warn';
         }
+        refreshAiDirtyBadges();
+        const savedL = aiCatalog.llm_config || {};
+        const savedResolved = savedL.auth_mode === 'google_credentials'
+          ? Boolean(savedL.credentials_info?.exists && !savedL.credentials_info?.error)
+          : Boolean(savedL.api_key_resolution?.resolved);
+        const savedReady = savedResolved && Boolean((savedL.default_model || '').trim());
+        const fieldsDirty = Boolean(savedLlmFieldsSig) && draftSigNoEnabled(readLlmDraft()) !== savedLlmFieldsSig;
+        if ((wantOn && !savedReady) || fieldsDirty) {
+          if (msgEl) {
+            msgEl.className = 'status-banner warn mt-12';
+            msgEl.textContent = wantOn && !savedReady
+              ? 'AI LLM Engine enabled in draft (not saved yet) — finish configuring provider, credentials & model, then click Save LLM Config.'
+              : 'Unsaved changes in AI LLM Engine — click Save LLM Config to persist.';
+            appendSaveShortcut(msgEl, 'ai-llm-save', 'Save LLM Config');
+          }
+          return;
+        }
         try {
           const res = await api('/api/ai/config', { method: 'POST', body: { llm: readLlmDraft() } });
           renderAiConfig(res.ai);
-          const resolved = res.ai?.llm?.auth_mode === 'google_credentials'
-            ? (res.ai?.llm?.credentials_info?.exists && !res.ai?.llm?.credentials_info?.error)
-            : Boolean(res.ai?.llm?.api_key_resolution?.resolved);
-          const hasModel = Boolean((res.ai?.llm?.default_model || '').trim());
-          if (wantOn && (!resolved || !hasModel)) {
-            msgEl.className = 'status-banner warn mt-12';
-            msgEl.textContent = `AI LLM Engine ENABLED, but credentials/model are incomplete (${res.ai?.llm?.api_key_resolution?.source_label || 'no key'}). Configure and click Save LLM Config.`;
-          } else {
-            msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
-            msgEl.textContent = wantOn
-              ? `AI LLM Engine ENABLED (${res.ai?.llm?.default_model || 'no model set yet'}) and saved.`
-              : 'AI LLM Engine turned OFF and saved.';
-          }
+          msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
+          msgEl.textContent = wantOn
+            ? `AI LLM Engine ENABLED (${res.ai?.llm?.default_model || 'no model set yet'}) and saved.`
+            : 'AI LLM Engine turned OFF and saved.';
         } catch (e) {
           $('ai-llm-enabled').checked = !wantOn;
+          refreshAiDirtyBadges();
           msgEl.className = 'status-banner err mt-12';
           msgEl.textContent = e.message;
         }
@@ -7444,21 +7464,30 @@ Result: ${t.result_preview || ''}`);
           $('ai-dec-status-badge').textContent = wantOn ? 'ON' : 'OFF';
           $('ai-dec-status-badge').className = wantOn ? 'badge badge-ok' : 'badge badge-warn';
         }
+        refreshAiDirtyBadges();
+        const savedD = aiCatalog.dec_config || {};
+        const savedReady = Boolean(savedD.api_key_resolution?.resolved) && Boolean((savedD.model || '').trim());
+        const fieldsDirty = Boolean(savedDecFieldsSig) && draftSigNoEnabled(readDecisionDraft()) !== savedDecFieldsSig;
+        if ((wantOn && !savedReady) || fieldsDirty) {
+          if (msgEl) {
+            msgEl.className = 'status-banner warn mt-12';
+            msgEl.textContent = wantOn && !savedReady
+              ? 'AI Decision Engine enabled in draft (not saved yet) — configure provider, API key & model, then click Save Decision Config.'
+              : 'Unsaved changes in AI Decision Engine — click Save Decision Config to persist.';
+            appendSaveShortcut(msgEl, 'ai-dec-save', 'Save Decision Config');
+          }
+          return;
+        }
         try {
           const res = await api('/api/ai/config', { method: 'POST', body: { decision: readDecisionDraft() } });
           renderAiConfig(res.ai);
-          const resolved = Boolean(res.ai?.decision?.api_key_resolution?.resolved);
-          if (wantOn && !resolved) {
-            msgEl.className = 'status-banner warn mt-12';
-            msgEl.textContent = `AI Decision Engine ENABLED, but API key is missing (${res.ai?.decision?.provider}/${res.ai?.decision?.model} · ${res.ai?.decision?.api_key_resolution?.source_label || 'unresolved'}). Update fields and click Save Decision Config before queuing decisions.`;
-          } else {
-            msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
-            msgEl.textContent = wantOn
-              ? `AI Decision Engine ENABLED (${res.ai?.decision?.provider}/${res.ai?.decision?.model || 'default'}) and saved.`
-              : 'AI Decision Engine turned OFF and saved.';
-          }
+          msgEl.className = wantOn ? 'status-banner ok mt-12' : 'status-banner mt-12';
+          msgEl.textContent = wantOn
+            ? `AI Decision Engine ENABLED (${res.ai?.decision?.provider}/${res.ai?.decision?.model || 'default'}) and saved.`
+            : 'AI Decision Engine turned OFF and saved.';
         } catch (e) {
           $('ai-dec-enabled').checked = !wantOn;
+          refreshAiDirtyBadges();
           msgEl.className = 'status-banner err mt-12';
           msgEl.textContent = e.message;
         }
@@ -7602,6 +7631,7 @@ Result: ${t.result_preview || ''}`);
             $('ai-dec-cal-badge').className = meta.calibrated_default ? 'badge badge-ok' : 'badge';
           }
         }
+        refreshAiDirtyBadges();
       };
     }
     if ($('ai-dec-save')) {

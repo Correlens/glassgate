@@ -1373,6 +1373,340 @@ fn test_prune_drifted_manifest_entries_drops_only_stale_records() {
 }
 
 #[test]
+fn test_cli_rewrites_list_target_formatting() {
+    use crate::format_rewrite_rule_target;
+    use crate::rewrite::LocalResponse;
+
+    let rep = RewriteRule {
+        action: "replace".into(),
+        pattern: "secret@test.local".into(),
+        replacement: "[REDACTED]".into(),
+        ..RewriteRule::default()
+    };
+    assert_eq!(
+        format_rewrite_rule_target(&rep),
+        "\"secret@test.local\" -> \"[REDACTED]\""
+    );
+
+    let blk = RewriteRule {
+        action: "block".into(),
+        pattern: "BLOCK_TOKEN_V052".into(),
+        ..RewriteRule::default()
+    };
+    assert_eq!(
+        format_rewrite_rule_target(&blk),
+        "\"BLOCK_TOKEN_V052\" -> [BLOCKED]"
+    );
+
+    let sink = RewriteRule {
+        action: "sinkhole".into(),
+        pattern: "telemetry.example".into(),
+        ..RewriteRule::default()
+    };
+    assert_eq!(
+        format_rewrite_rule_target(&sink),
+        "\"telemetry.example\" -> [SINKHOLE 200]"
+    );
+
+    let resp = RewriteRule {
+        action: "respond".into(),
+        pattern: "LOCAL_418_DEMO".into(),
+        local_response: Some(LocalResponse {
+            status: 418,
+            headers: vec![("x-glassgate-local".into(), "v052".into())],
+            body: r#"{"local":"ok"}"#.into(),
+        }),
+        ..RewriteRule::default()
+    };
+    assert_eq!(
+        format_rewrite_rule_target(&resp),
+        "\"LOCAL_418_DEMO\" -> [LOCAL HTTP 418]"
+    );
+}
+
+#[tokio::test]
+async fn test_cli_rewrites_add_live_reloads_running_daemon() {
+    use crate::{RewritesCmd, handle_rewrites_cli};
+    use crate::web::build_router;
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let paths = temp_paths();
+
+    // Local upstream echo server
+    let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_port = up_listener.local_addr().unwrap().port();
+    let up_task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = up_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let svc = service_fn(|req: Request<Incoming>| async move {
+                    let uri = req.uri().to_string();
+                    let body = req.into_body().collect().await.unwrap().to_bytes();
+                    let resp = serde_json::json!({
+                        "echo_uri": uri,
+                        "echo_body": String::from_utf8_lossy(&body),
+                    })
+                    .to_string();
+                    Ok::<_, hyper::Error>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .body(Full::new(Bytes::from(resp)))
+                            .unwrap(),
+                    )
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    // Bind Web UI + pick HTTP proxy port
+    let ui_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ui_port = ui_listener.local_addr().unwrap().port();
+    let p_probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_port = p_probe.local_addr().unwrap().port();
+    drop(p_probe);
+
+    let mut cfg = AppConfig::default();
+    cfg.ui_bind = "127.0.0.1".into();
+    cfg.ui_port = ui_port;
+    cfg.http_proxy_port = http_port;
+    cfg.socks5_port = 0;
+    cfg.transparent_port = 0;
+    cfg.socket_mark = 0;
+    cfg.logging_mode = LoggingMode::Memory;
+    crate::ai::set_ai_socket_mark(0);
+
+    let mut pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
+    pol.mitigations.block_direct_ip = false;
+
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 100, 100, LoggingMode::Memory);
+    let config_lock = Arc::new(RwLock::new(cfg.clone()));
+    let policy_lock = Arc::new(RwLock::new(pol));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+
+    let ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 1,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let supervisor = ProxySupervisor::new(ctx.clone());
+    supervisor.start().await.unwrap();
+
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let app_state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(DEFAULT_POLICY_YAML.to_string())),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{\"rules\":[]}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor: supervisor.clone(),
+        proxy_ctx: ctx,
+        sharkd: Arc::new(crate::sharkd::SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token)),
+        mask_secrets: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    let router = build_router(app_state);
+    let web_task = tokio::spawn(async move {
+        let _ = axum::serve(ui_listener, router).await;
+    });
+
+    // Add replace, block, and respond rules via CLI against the running daemon (NO restart!)
+    handle_rewrites_cli(
+        &cfg,
+        &paths,
+        RewritesCmd::Add {
+            name: Some("redact-email".into()),
+            description: String::new(),
+            action: "replace".into(),
+            block: false,
+            sinkhole: false,
+            status: None,
+            headers: vec![],
+            body: None,
+            body_file: None,
+            pattern: "secret@test.local".into(),
+            replacement: "[REDACTED]".into(),
+            direction: Some("request".into()),
+            part: Some("body".into()),
+            match_type: "plain".into(),
+            ignore_case: false,
+            max_replacements: 0,
+            process: String::new(),
+            host: String::new(),
+            path: String::new(),
+            staged: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    handle_rewrites_cli(
+        &cfg,
+        &paths,
+        RewritesCmd::Add {
+            name: Some("block-v052-token".into()),
+            description: String::new(),
+            action: "block".into(),
+            block: false,
+            sinkhole: false,
+            status: None,
+            headers: vec![],
+            body: None,
+            body_file: None,
+            pattern: "BLOCK_TOKEN_V052".into(),
+            replacement: String::new(),
+            direction: Some("request".into()),
+            part: Some("uri,body".into()),
+            match_type: "plain".into(),
+            ignore_case: false,
+            max_replacements: 0,
+            process: String::new(),
+            host: String::new(),
+            path: String::new(),
+            staged: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    handle_rewrites_cli(
+        &cfg,
+        &paths,
+        RewritesCmd::Add {
+            name: Some("local-418-demo".into()),
+            description: String::new(),
+            action: "respond".into(),
+            block: false,
+            sinkhole: false,
+            status: Some(418),
+            headers: vec!["X-Glassgate-Local: v052".into()],
+            body: Some(r#"{"local":"ok"}"#.into()),
+            body_file: None,
+            pattern: "LOCAL_418_DEMO".into(),
+            replacement: String::new(),
+            direction: Some("request".into()),
+            part: Some("uri".into()),
+            match_type: "plain".into(),
+            ignore_case: false,
+            max_replacements: 0,
+            process: String::new(),
+            host: String::new(),
+            path: String::new(),
+            staged: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        rewrites_lock.read().unwrap().len(),
+        3,
+        "running daemon must have live-reloaded all 3 CLI-added rules"
+    );
+
+    // 1. Replace rule applies immediately without restart
+    let mut s1 = TcpStream::connect(format!("127.0.0.1:{http_port}"))
+        .await
+        .unwrap();
+    let b1 = r#"{"email":"secret@test.local"}"#;
+    let r1 = format!(
+        "POST http://127.0.0.1:{up_port}/post HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b1}",
+        b1.len()
+    );
+    s1.write_all(r1.as_bytes()).await.unwrap();
+    let mut buf1 = Vec::new();
+    s1.read_to_end(&mut buf1).await.unwrap();
+    let txt1 = String::from_utf8_lossy(&buf1);
+    assert!(txt1.contains("200 OK"), "replace resp: {txt1}");
+    assert!(txt1.contains("[REDACTED]"), "replace did not apply live: {txt1}");
+    assert!(!txt1.contains("secret@test.local"), "secret leaked: {txt1}");
+
+    // 2. Respond rule applies immediately without restart
+    let mut s2 = TcpStream::connect(format!("127.0.0.1:{http_port}"))
+        .await
+        .unwrap();
+    let r2 = format!(
+        "GET http://127.0.0.1:{up_port}/?trigger=LOCAL_418_DEMO HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\nConnection: close\r\n\r\n"
+    );
+    s2.write_all(r2.as_bytes()).await.unwrap();
+    let mut buf2 = Vec::new();
+    s2.read_to_end(&mut buf2).await.unwrap();
+    let txt2 = String::from_utf8_lossy(&buf2);
+    assert!(txt2.contains("418"), "respond 418 did not apply live: {txt2}");
+    assert!(txt2.to_ascii_lowercase().contains("x-glassgate-local: v052"), "missing custom header: {txt2}");
+    assert!(txt2.contains(r#"{"local":"ok"}"#), "missing custom body: {txt2}");
+
+    // 3. Block rule applies immediately without restart
+    let mut s3 = TcpStream::connect(format!("127.0.0.1:{http_port}"))
+        .await
+        .unwrap();
+    let r3 = format!(
+        "GET http://127.0.0.1:{up_port}/?k=BLOCK_TOKEN_V052 HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\nConnection: close\r\n\r\n"
+    );
+    s3.write_all(r3.as_bytes()).await.unwrap();
+    let mut buf3 = Vec::new();
+    s3.read_to_end(&mut buf3).await.unwrap();
+    let txt3 = String::from_utf8_lossy(&buf3);
+    assert!(txt3.contains("403"), "block 403 did not apply live: {txt3}");
+
+    // 4. Disable block rule via CLI -> immediately stops blocking without restart
+    handle_rewrites_cli(
+        &cfg,
+        &paths,
+        RewritesCmd::Disable {
+            target: "block-v052-token".into(),
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    let mut s4 = TcpStream::connect(format!("127.0.0.1:{http_port}"))
+        .await
+        .unwrap();
+    s4.write_all(r3.as_bytes()).await.unwrap();
+    let mut buf4 = Vec::new();
+    s4.read_to_end(&mut buf4).await.unwrap();
+    let txt4 = String::from_utf8_lossy(&buf4);
+    assert!(txt4.contains("200 OK"), "disable did not live-reload: {txt4}");
+
+    supervisor.stop().await;
+    web_task.abort();
+    up_task.abort();
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[test]
 fn test_dns_provider_ui_urls_and_random_creds_lifecycle() {
     use crate::config::DnsProvider;
     use crate::dns::{

@@ -462,7 +462,7 @@ enum CaCmd {
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand, Debug)]
-enum RewritesCmd {
+pub(crate) enum RewritesCmd {
     /// List all Match & Replace / Block rules in rewrites.yaml
     List {
         #[arg(long)]
@@ -3583,7 +3583,7 @@ async fn sync_rewrites_to_running_daemon(
     } else {
         eff.ui_bind.as_str()
     };
-    let url = format!("http://{ui_host}:{}/api/rewrites/bulk", eff.ui_port);
+    let url = format!("http://{ui_host}:{}/api/rewrites", eff.ui_port);
     let origin = format!("http://{ui_host}:{}", eff.ui_port);
     let payload = serde_json::json!({ "rules": rules });
     let Ok(body_bytes) = serde_json::to_vec(&payload) else {
@@ -3606,7 +3606,25 @@ async fn sync_rewrites_to_running_daemon(
     .unwrap_or(false)
 }
 
-async fn handle_rewrites_cli(
+pub(crate) fn format_rewrite_rule_target(r: &RewriteRule) -> String {
+    match r.parsed_action() {
+        crate::rewrite::RuleAction::Respond => {
+            let st = r.local_response.as_ref().map(|l| l.status).unwrap_or(200);
+            format!("{:?} -> [LOCAL HTTP {st}]", r.pattern)
+        }
+        crate::rewrite::RuleAction::Sinkhole => {
+            format!("{:?} -> [SINKHOLE 200]", r.pattern)
+        }
+        crate::rewrite::RuleAction::Block => {
+            format!("{:?} -> [BLOCKED]", r.pattern)
+        }
+        crate::rewrite::RuleAction::Replace => {
+            format!("{:?} -> {:?}", r.pattern, r.replacement)
+        }
+    }
+}
+
+pub(crate) async fn handle_rewrites_cli(
     cfg: &AppConfig,
     paths: &AppPaths,
     action: RewritesCmd,
@@ -3635,16 +3653,7 @@ async fn handle_rewrites_cli(
                 for r in &rules {
                     let state = if r.enabled { "ACTIVE" } else { "STAGED" };
                     let act = r.action.to_ascii_uppercase();
-                    let target = if r.is_block() {
-                        format!("{:?} -> [BLOCKED]", r.pattern)
-                    } else if r.action.eq_ignore_ascii_case("sinkhole") {
-                        format!("{:?} -> [SINKHOLE 200]", r.pattern)
-                    } else if r.action.eq_ignore_ascii_case("respond") {
-                        let st = r.local_response.as_ref().map(|l| l.status).unwrap_or(200);
-                        format!("{:?} -> [RESPOND {st}]", r.pattern)
-                    } else {
-                        format!("{:?} -> {:?}", r.pattern, r.replacement)
-                    };
+                    let target = format_rewrite_rule_target(r);
                     let scope = format!(
                         "proc={} host={} path={}",
                         if r.process.is_empty() { "*" } else { &r.process },
