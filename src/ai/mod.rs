@@ -1058,6 +1058,231 @@ pub async fn http_request(
         .map_err(|_| anyhow!("request to '{url}' timed out after {}s", timeout.as_secs()))?
 }
 
+/// Returns true for transient upstream HTTP status codes that are safe to retry.
+pub(crate) fn is_retryable_http_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
+}
+
+/// Returns true when an HTTP 429 response represents a hard quota, daily-limit, or billing
+/// exhaustion error that cannot succeed on immediate retry.
+pub(crate) fn is_non_retryable_quota_error(status: u16, body: &str) -> bool {
+    if status != 429 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    [
+        "insufficient_quota",
+        "quota_exceeded",
+        "free_daily_limit_exceeded",
+        "daily_limit_exceeded",
+        "billing_hard_limit_reached",
+        "credit_balance_too_low",
+        "exceeded your current quota",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn compute_backoff_delay_ms(attempt: usize, initial_ms: u64, max_ms: u64) -> u64 {
+    if initial_ms == 0 || max_ms == 0 {
+        return 0;
+    }
+    let exp = initial_ms
+        .saturating_mul(1u64 << attempt.min(6))
+        .min(max_ms);
+    let jitter = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos() as u64)
+        % 250;
+    exp.saturating_add(jitter).min(max_ms)
+}
+
+/// Computes the retry delay in milliseconds from `Retry-After-Ms` / numeric `Retry-After`
+/// headers (clamped to `max_ms`, respecting explicit `0` without a high floor), or falls back
+/// to bounded exponential backoff with small monotonic jitter.
+pub(crate) fn compute_retry_delay_ms(
+    resp: &RawHttpResponse,
+    attempt: usize,
+    initial_ms: u64,
+    max_ms: u64,
+) -> u64 {
+    if let Some(ms) = resp
+        .header("retry-after-ms")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return ms.min(max_ms);
+    }
+    if let Some(secs) = resp
+        .header("retry-after")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        return ((secs * 1000.0) as u64).min(max_ms);
+    }
+    compute_backoff_delay_ms(attempt, initial_ms, max_ms)
+}
+
+/// Returns true only for transient socket/IO transport errors (reset, broken pipe,
+/// unexpected EOF, connection aborted, timed out). Never retries SSRF/forbidden address,
+/// redirect refusal, invalid URL/headers, TLS/certificate errors, or DNS failures.
+pub(crate) fn is_retryable_transport_error(err: &anyhow::Error) -> bool {
+    let mut full_chain = String::new();
+    for cause in err.chain() {
+        if !full_chain.is_empty() {
+            full_chain.push_str(" | ");
+        }
+        full_chain.push_str(&cause.to_string());
+    }
+    let lower = full_chain.to_ascii_lowercase();
+
+    // Explicitly exclude non-retryable security, configuration, DNS, and TLS failures.
+    for non_retryable in [
+        "invalid url",
+        "url missing",
+        "unsupported url scheme",
+        "invalid header",
+        "http redirect",
+        "refused (auth headers",
+        "refused upstream connection",
+        "forbidden",
+        "ssrf",
+        "dns lookup failed",
+        "no addresses resolved",
+        "tls handshake",
+        "invalid tls server name",
+        "certificate",
+    ] {
+        if lower.contains(non_retryable) {
+            return false;
+        }
+    }
+
+    for cause in err.chain() {
+        if let Some(io_err) = cause.downcast_ref::<std::io::Error>()
+            && matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::TimedOut
+            )
+        {
+            return true;
+        }
+        if let Some(hyper_err) = cause.downcast_ref::<hyper::Error>()
+            && (hyper_err.is_incomplete_message()
+                || hyper_err.is_closed()
+                || hyper_err.is_body_write_aborted()
+                || hyper_err.is_canceled())
+        {
+            return true;
+        }
+    }
+
+    lower.contains("timed out")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("connection aborted")
+}
+
+/// Executes an HTTP/HTTPS request with bounded retries on transient HTTP statuses
+/// (408/429/500/502/503/504/529) and transient transport IO failures.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn http_request_with_retry(
+    method: Method,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<Vec<u8>>,
+    attempt_timeout: Duration,
+    max_retries: usize,
+    initial_backoff_ms: u64,
+    max_backoff_ms: u64,
+    total_budget: Duration,
+    secret_to_redact: Option<&str>,
+) -> Result<RawHttpResponse> {
+    let started = Instant::now();
+    let mut attempt = 0usize;
+    let redacted_url = redact_secret(url, secret_to_redact);
+
+    loop {
+        match http_request(
+            method.clone(),
+            url,
+            headers,
+            body.clone(),
+            attempt_timeout,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let body_for_check = if resp.status == 429 {
+                    resp.body_text()
+                } else {
+                    String::new()
+                };
+                if is_retryable_http_status(resp.status)
+                    && !is_non_retryable_quota_error(resp.status, &body_for_check)
+                    && attempt < max_retries
+                {
+                    let delay_ms = compute_retry_delay_ms(
+                        &resp,
+                        attempt,
+                        initial_backoff_ms,
+                        max_backoff_ms,
+                    );
+                    if started.elapsed() + Duration::from_millis(delay_ms) <= total_budget {
+                        let snippet =
+                            sanitize_diagnostic(&resp.body_text(), secret_to_redact, 200);
+                        tracing::warn!(
+                            url = %redacted_url,
+                            status = resp.status,
+                            attempt = attempt + 1,
+                            max_attempts = max_retries + 1,
+                            delay_ms,
+                            body = %snippet,
+                            "transient AI HTTP status; retrying request"
+                        );
+                        if delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
+                        attempt += 1;
+                        continue;
+                    }
+                }
+                return Ok(resp);
+            }
+            Err(err) => {
+                if is_retryable_transport_error(&err) && attempt < max_retries {
+                    let delay_ms =
+                        compute_backoff_delay_ms(attempt, initial_backoff_ms, max_backoff_ms);
+                    if started.elapsed() + Duration::from_millis(delay_ms) <= total_budget {
+                        let err_msg =
+                            sanitize_diagnostic(&format!("{err:#}"), secret_to_redact, 200);
+                        tracing::warn!(
+                            url = %redacted_url,
+                            attempt = attempt + 1,
+                            max_attempts = max_retries + 1,
+                            delay_ms,
+                            error = %err_msg,
+                            "transient AI transport error; retrying request"
+                        );
+                        if delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
+                        attempt += 1;
+                        continue;
+                    }
+                }
+                return Err(err);
+            }
+        }
+    }
+}
+
 /// Redacted view of `AiConfig` returned to the Web UI and `ggate ai status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct AiConfigView {

@@ -13,7 +13,8 @@ use crate::ai::{
         curated_semantic_presets, evaluate_semantic_rule_on_flow, normalize_semantic_rule,
     },
     tools::{
-        ChatMessageInput, ToolHarness, UiContext, execute_tool, published_tool_defs, run_agent_chat,
+        AgentChatEvent, ChatMessageInput, ToolHarness, UiContext, execute_tool,
+        published_tool_defs, run_agent_chat, run_agent_chat_with_events,
     },
     workbench::{
         LlmTelemetryMeta, PROMPT_INJECTION_GUARD_SYSTEM, analyze_flow_with_ai,
@@ -207,6 +208,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/ai/flows/ask", post(api_ai_flow_ask))
         .route("/api/ai/tools", get(api_ai_tools))
         .route("/api/ai/chat", post(api_ai_chat))
+        .route("/api/ai/chat/stream", post(api_ai_chat_stream))
         .route(
             "/api/semantic-rules",
             get(api_get_semantic_rules).post(api_upsert_semantic_rule),
@@ -3859,7 +3861,9 @@ struct AiChatPayload {
     #[serde(default)]
     ui_context: UiContext,
     #[serde(default)]
-    allow_unmasked: bool,
+    allow_unmasked: Option<bool>,
+    #[serde(default)]
+    mask_secrets: Option<bool>,
     #[serde(default)]
     auto_execute_mutations: bool,
 }
@@ -3889,26 +3893,107 @@ async fn api_ai_chat(
         proxy_ctx: state.proxy_ctx.clone(),
         sharkd: state.sharkd.clone(),
     };
+    let allow_unmasked = payload
+        .allow_unmasked
+        .unwrap_or_else(|| payload.mask_secrets.map(|m| !m).unwrap_or(false));
     match run_agent_chat(
         &harness,
         &payload.messages,
         &payload.ui_context,
-        payload.allow_unmasked,
+        allow_unmasked,
         payload.auto_execute_mutations,
     )
     .await
     {
         Ok(res) => Json(res).into_response(),
-        Err((meta, err_msg)) => (
+        Err(err) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({
                 "ok": false,
-                "error": err_msg,
-                "llm_meta": meta,
+                "error": err.error,
+                "llm_meta": err.llm_meta,
+                "tool_trace": err.tool_trace,
+                "ui_actions": err.ui_actions,
             })),
         )
             .into_response(),
     }
+}
+
+async fn api_ai_chat_stream(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<AiChatPayload>,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    if !check_same_origin(&headers) {
+        return forbidden_origin();
+    }
+    let harness = ToolHarness {
+        config: state.config.clone(),
+        paths: state.paths.clone(),
+        policy: state.policy.clone(),
+        policy_raw: state.policy_raw.clone(),
+        rewrites: state.rewrites.clone(),
+        custom_rules: state.custom_rules.clone(),
+        custom_rules_raw: state.custom_rules_raw.clone(),
+        fingerprints: state.fingerprints.clone(),
+        semantic_rules: state.semantic_rules.clone(),
+        collector: state.collector.clone(),
+        proxy_ctx: state.proxy_ctx.clone(),
+        sharkd: state.sharkd.clone(),
+    };
+    let allow_unmasked = payload
+        .allow_unmasked
+        .unwrap_or_else(|| payload.mask_secrets.map(|m| !m).unwrap_or(false));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AgentChatEvent>();
+    let messages = payload.messages;
+    let ui_context = payload.ui_context;
+    let auto_execute_mutations = payload.auto_execute_mutations;
+
+    tokio::spawn(async move {
+        match run_agent_chat_with_events(
+            &harness,
+            &messages,
+            &ui_context,
+            allow_unmasked,
+            auto_execute_mutations,
+            Some(tx.clone()),
+        )
+        .await
+        {
+            Ok(result) => {
+                let _ = tx.send(AgentChatEvent::Done { result });
+            }
+            Err(err) => {
+                let _ = tx.send(AgentChatEvent::Error {
+                    error: err.error,
+                    llm_meta: err.llm_meta,
+                    tool_trace: err.tool_trace,
+                    ui_actions: err.ui_actions,
+                });
+            }
+        }
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        let ev = rx.recv().await?;
+        let mut line = serde_json::to_string(&ev).unwrap_or_else(|e| {
+            json!({ "type": "error", "error": format!("serialize event: {e}") }).to_string()
+        });
+        line.push('\n');
+        Some((Ok::<_, std::convert::Infallible>(bytes::Bytes::from(line)), rx))
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn api_get_semantic_rules(

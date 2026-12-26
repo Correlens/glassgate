@@ -1,6 +1,6 @@
 use crate::ai::{
-    AiModelInfo, DecisionConfig, RawHttpResponse, http_request, redact_secret, resolve_secret_spec,
-    sanitize_diagnostic,
+    AiModelInfo, DecisionConfig, RawHttpResponse, compute_retry_delay_ms, http_request,
+    is_retryable_http_status, redact_secret, resolve_secret_spec, sanitize_diagnostic,
 };
 use http::Method;
 use serde::{Deserialize, Serialize};
@@ -1256,8 +1256,9 @@ pub async fn evaluate_decision(
 
         let raw_text = redact_secret(&resp.body_text(), Some(&api_key));
         if !(200..300).contains(&resp.status) {
-            let retryable =
-                resp.status == 429 || resp.status == 529 || (500..600).contains(&resp.status);
+            let retryable = (is_retryable_http_status(resp.status)
+                || (500..600).contains(&resp.status))
+                && !crate::ai::is_non_retryable_quota_error(resp.status, &raw_text);
             if retryable && attempt < MAX_RETRIES {
                 let delay_ms = retry_delay_ms(&resp, attempt);
                 if started.elapsed() + Duration::from_millis(delay_ms)
@@ -1316,19 +1317,7 @@ pub async fn evaluate_decision(
 }
 
 fn retry_delay_ms(resp: &RawHttpResponse, attempt: usize) -> u64 {
-    if let Some(ms) = resp
-        .header("retry-after-ms")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-    {
-        return ms.min(BACKOFF_MAX_MS);
-    }
-    if let Some(secs) = resp
-        .header("retry-after")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        && secs.is_finite() && secs >= 0.0 {
-            return ((secs * 1000.0) as u64).min(BACKOFF_MAX_MS);
-        }
-    (BACKOFF_INITIAL_MS.saturating_mul(1u64 << attempt.min(4))).min(BACKOFF_MAX_MS)
+    compute_retry_delay_ms(resp, attempt, BACKOFF_INITIAL_MS, BACKOFF_MAX_MS)
 }
 
 #[derive(Debug, Clone, Serialize)]

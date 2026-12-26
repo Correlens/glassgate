@@ -9611,3 +9611,603 @@ fn test_chown_to_parent_dir_owner_if_root_preserves_0600_and_nonroot_noop() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[tokio::test]
+async fn test_llm_retry_transient_502_429_529_and_fail_fast_401() {
+    use crate::ai::llm::{
+        AnthropicCompatibleProvider, LlmMessage, LlmProvider, LlmRequest, OpenAiCompatibleProvider,
+    };
+    use crate::ai::{LlmApiKind, LlmConfig};
+    use axum::http::{HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits_502 = Arc::new(AtomicUsize::new(0));
+    let hits_429 = Arc::new(AtomicUsize::new(0));
+    let hits_529 = Arc::new(AtomicUsize::new(0));
+    let hits_401 = Arc::new(AtomicUsize::new(0));
+    let hits_quota = Arc::new(AtomicUsize::new(0));
+
+    let h502 = hits_502.clone();
+    let h429 = hits_429.clone();
+    let h529 = hits_529.clone();
+    let h401 = hits_401.clone();
+    let hq = hits_quota.clone();
+
+    let app = axum::Router::new()
+        .route(
+            "/openai-502/v1/chat/completions",
+            post(move || {
+                let h = h502.clone();
+                async move {
+                    let n = h.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        let mut resp = (
+                            StatusCode::BAD_GATEWAY,
+                            r#"{"error":{"message":"Generation failed before the first token. Retry the request."}}"#,
+                        )
+                            .into_response();
+                        resp.headers_mut()
+                            .insert("retry-after-ms", HeaderValue::from_static("10"));
+                        resp
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "id": "chatcmpl-502-ok",
+                            "model": "gpt-test",
+                            "choices": [{
+                                "message": { "role": "assistant", "content": "recovered-502" },
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/openai-429/v1/chat/completions",
+            post(move || {
+                let h = h429.clone();
+                async move {
+                    let n = h.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        let mut resp = (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rate limit exceeded"}}"#,
+                        )
+                            .into_response();
+                        resp.headers_mut()
+                            .insert("retry-after-ms", HeaderValue::from_static("10"));
+                        resp
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "id": "chatcmpl-429-ok",
+                            "model": "gpt-test",
+                            "choices": [{
+                                "message": { "role": "assistant", "content": "recovered-429" },
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/anthropic-529/v1/messages",
+            post(move || {
+                let h = h529.clone();
+                async move {
+                    let n = h.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        let mut resp = (
+                            StatusCode::from_u16(529).unwrap(),
+                            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+                        )
+                            .into_response();
+                        resp.headers_mut()
+                            .insert("retry-after-ms", HeaderValue::from_static("10"));
+                        resp
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "id": "msg-529-ok",
+                            "model": "claude-test",
+                            "content": [{ "type": "text", "text": "recovered-529" }],
+                            "stop_reason": "end_turn"
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/openai-401/v1/chat/completions",
+            post(move || {
+                let h = h401.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":{"message":"Invalid API key"}}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/openai-429-quota/v1/chat/completions",
+            post(move || {
+                let h = hq.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        r#"{"error":{"message":"The daily free limit is reached.","type":"insufficient_quota","code":"free_daily_limit_exceeded"}}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let req = LlmRequest {
+        model: "gpt-test".into(),
+        messages: vec![LlmMessage::user("ping")],
+        ..Default::default()
+    };
+
+    // 1. OpenAI HTTP 502 retries and succeeds on attempt 2
+    let cfg_502 = LlmConfig {
+        enabled: true,
+        api: LlmApiKind::OpenaiCompletions,
+        base_url: format!("{base}/openai-502/v1"),
+        api_key: "sk-test-retry".into(),
+        default_model: "gpt-test".into(),
+        timeout_secs: 15,
+        ..Default::default()
+    };
+    let res_502 = OpenAiCompatibleProvider
+        .complete(&cfg_502, &req)
+        .await
+        .expect("502 should retry and succeed");
+    assert_eq!(res_502.text, "recovered-502");
+    assert_eq!(hits_502.load(Ordering::SeqCst), 2);
+
+    // 2. OpenAI HTTP 429 retries and succeeds on attempt 2
+    let cfg_429 = LlmConfig {
+        base_url: format!("{base}/openai-429/v1"),
+        ..cfg_502.clone()
+    };
+    let res_429 = OpenAiCompatibleProvider
+        .complete(&cfg_429, &req)
+        .await
+        .expect("429 should retry and succeed");
+    assert_eq!(res_429.text, "recovered-429");
+    assert_eq!(hits_429.load(Ordering::SeqCst), 2);
+
+    // 3. Anthropic HTTP 529 retries and succeeds on attempt 2
+    let cfg_529 = LlmConfig {
+        enabled: true,
+        api: LlmApiKind::AnthropicMessages,
+        base_url: format!("{base}/anthropic-529"),
+        api_key: "sk-ant-test-retry".into(),
+        default_model: "claude-test".into(),
+        timeout_secs: 15,
+        ..Default::default()
+    };
+    let ant_req = LlmRequest {
+        model: "claude-test".into(),
+        messages: vec![LlmMessage::user("ping")],
+        ..Default::default()
+    };
+    let res_529 = AnthropicCompatibleProvider
+        .complete(&cfg_529, &ant_req)
+        .await
+        .expect("529 should retry and succeed");
+    assert_eq!(res_529.text, "recovered-529");
+    assert_eq!(hits_529.load(Ordering::SeqCst), 2);
+
+    // 4. Non-retryable HTTP 401 fails immediately after 1 attempt
+    let cfg_401 = LlmConfig {
+        base_url: format!("{base}/openai-401/v1"),
+        ..cfg_502.clone()
+    };
+    let err_401 = OpenAiCompatibleProvider
+        .complete(&cfg_401, &req)
+        .await
+        .expect_err("401 must fail without retrying");
+    assert_eq!(err_401.http_status, Some(401));
+    assert_eq!(hits_401.load(Ordering::SeqCst), 1);
+
+    // 5. Hard quota-exhausted HTTP 429 fails immediately without burning retries
+    let cfg_quota = LlmConfig {
+        base_url: format!("{base}/openai-429-quota/v1"),
+        ..cfg_502
+    };
+    let err_quota = OpenAiCompatibleProvider
+        .complete(&cfg_quota, &req)
+        .await
+        .expect_err("quota-exhausted 429 must fail fast");
+    assert_eq!(err_quota.http_status, Some(429));
+    assert_eq!(hits_quota.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn test_ai_chat_partial_tool_trace_mask_secrets_and_stream() {
+    use crate::collector::FlowRecord;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    let fail_step2_calls = Arc::new(AtomicUsize::new(0));
+    let mask_check_calls = Arc::new(AtomicUsize::new(0));
+    let stream_calls = Arc::new(AtomicUsize::new(0));
+
+    let f2 = fail_step2_calls.clone();
+    let mc = mask_check_calls.clone();
+    let sc = stream_calls.clone();
+
+    let mock_app = axum::Router::new()
+        .route(
+            "/fail-step2/v1/chat/completions",
+            post(move || {
+                let c = f2.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        axum::Json(serde_json::json!({
+                            "id": "cmpl-step1",
+                            "model": "gpt-test",
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [{
+                                        "id": "call_flow_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_flow_detail",
+                                            "arguments": r#"{"flow_id":"flw-secret-1"}"#
+                                        }
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }]
+                        }))
+                        .into_response()
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"error":{"message":"upstream auth expired"}}"#,
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/mask-check/v1/chat/completions",
+            post(move || {
+                let c = mc.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n % 2 == 1 {
+                        axum::Json(serde_json::json!({
+                            "id": "cmpl-mask-1",
+                            "model": "gpt-test",
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [{
+                                        "id": "call_mask_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_flow_detail",
+                                            "arguments": r#"{"flow_id":"flw-secret-1"}"#
+                                        }
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }]
+                        }))
+                        .into_response()
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "id": "cmpl-mask-2",
+                            "model": "gpt-test",
+                            "choices": [{
+                                "message": { "role": "assistant", "content": "inspected flow" },
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/stream-check/v1/chat/completions",
+            post(move || {
+                let c = sc.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        axum::Json(serde_json::json!({
+                            "id": "cmpl-stream-1",
+                            "model": "gpt-test",
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [{
+                                        "id": "call_stream_q",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "query_flows",
+                                            "arguments": r#"{"host":"secret.example.com"}"#
+                                        }
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }]
+                        }))
+                        .into_response()
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "id": "cmpl-stream-2",
+                            "model": "gpt-test",
+                            "choices": [{
+                                "message": { "role": "assistant", "content": "streamed reply ok" },
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let paths = temp_paths();
+    let mut cfg = AppConfig::default();
+    cfg.ai.llm.enabled = true;
+    cfg.ai.llm.name = "openai".into();
+    cfg.ai.llm.api = crate::ai::LlmApiKind::OpenaiCompletions;
+    cfg.ai.llm.default_model = "gpt-test".into();
+    cfg.ai.llm.api_key = "sk-test-key".into();
+    cfg.ai.llm.base_url = format!("{base_url}/fail-step2/v1");
+    let config_lock = Arc::new(RwLock::new(cfg.clone()));
+    let policy: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
+    let policy_lock = Arc::new(RwLock::new(policy));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let fp_lock = Arc::new(RwLock::new(Vec::new()));
+    let sem_lock = Arc::new(RwLock::new(Vec::new()));
+    let collector = FlowCollector::new(paths.clone(), 200, 100, LoggingMode::Memory);
+    collector.record(FlowRecord {
+        id: "flw-secret-1".into(),
+        timestamp: crate::time_util::now_rfc3339(),
+        ts_epoch: 1730000000.0,
+        process: "secret-agent".into(),
+        pid: 4321,
+        uid: Some(1000),
+        src_port: 51235,
+        container: None,
+        method: "GET".into(),
+        scheme: "https".into(),
+        host: "secret.example.com".into(),
+        sni: "secret.example.com".into(),
+        path: "/v1/me".into(),
+        dst_ip: "198.51.100.11".into(),
+        dst_port: 443,
+        proto: "HTTP/1.1".into(),
+        status_code: 200,
+        duration_ms: 12,
+        req_bytes: 80,
+        resp_bytes: 40,
+        verdict: "ALLOWED".into(),
+        rule_name: "default".into(),
+        reason: String::new(),
+        rewrites: Vec::new(),
+        dlp_alerts: Vec::new(),
+        matched_fingerprints: Vec::new(),
+        pinned: false,
+        passthrough: false,
+        req_headers: vec![(
+            "authorization".into(),
+            "Bearer sk-super-secret-token-999999".into(),
+        )],
+        resp_headers: vec![("content-type".into(), "application/json".into())],
+        req_body_preview: String::new(),
+        resp_body_preview: r#"{"ok":true}"#.into(),
+        req_body_b64: None,
+        resp_body_b64: None,
+        dissection: None,
+    });
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 1,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: false,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let sup = ProxySupervisor::new(ctx.clone());
+    let token = "test-chat-token".to_string();
+    let state = Arc::new(AppState {
+        config: config_lock.clone(),
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(DEFAULT_POLICY_YAML.to_string())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{\"rules\":[]}".into())),
+        fingerprints: fp_lock,
+        semantic_rules: sem_lock,
+        collector,
+        ca,
+        supervisor: sup,
+        proxy_ctx: ctx,
+        sharkd: Arc::new(SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: AtomicBool::new(false),
+    });
+    let router = build_router(state);
+
+    // 1. Partial tool_trace is preserved when step 2 fails with HTTP 401
+    let r_fail = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/ai/chat")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"messages":[{"role":"user","content":"Inspect flw-secret-1"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_fail.status(), StatusCode::BAD_GATEWAY);
+    let fail_v: serde_json::Value =
+        serde_json::from_slice(&r_fail.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(fail_v["ok"], false);
+    assert_eq!(fail_v["llm_meta"]["http_status"], 401);
+    let trace = fail_v["tool_trace"].as_array().unwrap();
+    assert_eq!(trace.len(), 1);
+    assert_eq!(trace[0]["name"], "get_flow_detail");
+    assert_eq!(trace[0]["ok"], true);
+
+    // 2. mask_secrets: true masks the token, while mask_secrets: false sets allow_unmasked = true
+    config_lock.write().unwrap().ai.llm.base_url = format!("{base_url}/mask-check/v1");
+    let r_masked = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/ai/chat")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"messages":[{"role":"user","content":"Inspect flow"}],"mask_secrets":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_masked.status(), StatusCode::OK);
+    let masked_v: serde_json::Value =
+        serde_json::from_slice(&r_masked.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let masked_preview = masked_v["tool_trace"][0]["result_preview"].as_str().unwrap();
+    assert!(
+        !masked_preview.contains("sk-super-secret-token-999999"),
+        "mask_secrets: true must redact secret token in tool result: {masked_preview}"
+    );
+
+    let r_unmasked = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/ai/chat")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"messages":[{"role":"user","content":"Inspect flow"}],"mask_secrets":false}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_unmasked.status(), StatusCode::OK);
+    let unmasked_v: serde_json::Value =
+        serde_json::from_slice(&r_unmasked.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    let unmasked_preview = unmasked_v["tool_trace"][0]["result_preview"]
+        .as_str()
+        .unwrap();
+    assert!(
+        unmasked_preview.contains("sk-super-secret-token-999999"),
+        "mask_secrets: false must set allow_unmasked=true and expose raw token: {unmasked_preview}"
+    );
+
+    // 3. POST /api/ai/chat/stream emits status -> tool_start -> tool_result -> status -> done NDJSON
+    config_lock.write().unwrap().ai.llm.base_url = format!("{base_url}/stream-check/v1");
+    let r_stream = router
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/ai/chat/stream")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"messages":[{"role":"user","content":"Find secret.example.com flows"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_stream.status(), StatusCode::OK);
+    let ct = r_stream
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        ct.contains("application/x-ndjson"),
+        "expected application/x-ndjson content-type, got {ct}"
+    );
+    let body_bytes = r_stream.into_body().collect().await.unwrap().to_bytes();
+    let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+    let events: Vec<serde_json::Value> = body_str
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let event_types: Vec<&str> = events
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        event_types,
+        vec!["status", "tool_start", "tool_result", "status", "done"],
+        "unexpected NDJSON stream event sequence: {events:?}"
+    );
+    assert_eq!(events[1]["name"], "query_flows");
+    assert_eq!(events[2]["entry"]["name"], "query_flows");
+    assert_eq!(events[2]["entry"]["ok"], true);
+    assert_eq!(events[4]["result"]["ok"], true);
+    assert_eq!(events[4]["result"]["reply"], "streamed reply ok");
+
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+

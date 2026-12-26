@@ -78,6 +78,43 @@ pub struct AgentChatResult {
     pub llm_meta: LlmTelemetryMeta,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentChatError {
+    pub llm_meta: LlmTelemetryMeta,
+    pub error: String,
+    pub tool_trace: Vec<ToolTraceEntry>,
+    pub ui_actions: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentChatEvent {
+    Status {
+        step: usize,
+        phase: String,
+        message: String,
+    },
+    ToolStart {
+        step: usize,
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    ToolResult {
+        step: usize,
+        entry: ToolTraceEntry,
+    },
+    Done {
+        result: AgentChatResult,
+    },
+    Error {
+        error: String,
+        llm_meta: LlmTelemetryMeta,
+        tool_trace: Vec<ToolTraceEntry>,
+        ui_actions: Vec<Value>,
+    },
+}
+
 pub fn published_tool_defs() -> Vec<LlmToolDef> {
     vec![
         LlmToolDef {
@@ -1867,7 +1904,32 @@ pub async fn run_agent_chat(
     ui_ctx: &UiContext,
     allow_unmasked: bool,
     auto_execute_mutations: bool,
-) -> Result<AgentChatResult, (LlmTelemetryMeta, String)> {
+) -> Result<AgentChatResult, AgentChatError> {
+    run_agent_chat_with_events(
+        harness,
+        messages_in,
+        ui_ctx,
+        allow_unmasked,
+        auto_execute_mutations,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err)]
+pub async fn run_agent_chat_with_events(
+    harness: &ToolHarness,
+    messages_in: &[ChatMessageInput],
+    ui_ctx: &UiContext,
+    allow_unmasked: bool,
+    auto_execute_mutations: bool,
+    event_tx: Option<tokio::sync::mpsc::UnboundedSender<AgentChatEvent>>,
+) -> Result<AgentChatResult, AgentChatError> {
+    let emit = |ev: AgentChatEvent| {
+        if let Some(ref tx) = event_tx {
+            let _ = tx.send(ev);
+        }
+    };
     let llm_cfg = harness
         .config
         .read()
@@ -1889,10 +1951,12 @@ pub async fn run_agent_chat(
             raw_text: "AI LLM Engine is disabled or has no model configured.".into(),
             raw_response: None,
         };
-        return Err((
-            err_meta,
-            "AI LLM Engine is disabled or no default model is configured. Enable it in Control Center -> AI LLM Engine.".into(),
-        ));
+        return Err(AgentChatError {
+            llm_meta: err_meta,
+            error: "AI LLM Engine is disabled or no default model is configured. Enable it in Control Center -> AI LLM Engine.".into(),
+            tool_trace: Vec::new(),
+            ui_actions: Vec::new(),
+        });
     }
 
     let mask_secrets = !allow_unmasked;
@@ -1953,16 +2017,27 @@ Be concise, factual, and cite exact flow IDs, frame numbers, hosts, and tool out
         })
         .collect();
     if msgs.is_empty() {
-        return Err((
-            LlmTelemetryMeta::local_fallback(&llm_cfg, "empty", &json!({})),
-            "Empty chat message".into(),
-        ));
+        return Err(AgentChatError {
+            llm_meta: LlmTelemetryMeta::local_fallback(&llm_cfg, "empty", &json!({})),
+            error: "Empty chat message".into(),
+            tool_trace: Vec::new(),
+            ui_actions: Vec::new(),
+        });
     }
 
     let tools = published_tool_defs();
     let mut tool_trace = Vec::new();
     let mut ui_actions = Vec::new();
     let mut last_meta: Option<LlmTelemetryMeta> = None;
+
+    let effective_max_tokens = if llm_cfg.max_tokens > 0 {
+        llm_cfg.max_tokens
+    } else if llm_cfg.thinking_enabled {
+        4096
+    } else {
+        2048
+    };
+    let effective_temperature = llm_cfg.temperature.or(Some(0.1));
 
     // 0 means unlimited (up to a hard 256-step safety ceiling against runaway infinite loops)
     let max_steps: usize = if llm_cfg.max_tool_steps == 0 {
@@ -1973,20 +2048,29 @@ Be concise, factual, and cite exact flow IDs, frame numbers, hosts, and tool out
     let mut prev_call_sig = String::new();
     let mut repeat_sig_count = 0usize;
 
-    for _step in 0..max_steps {
+    for step_idx in 0..max_steps {
+        let step = step_idx + 1;
+        emit(AgentChatEvent::Status {
+            step,
+            phase: "thinking".into(),
+            message: format!("Calling model (step {step})…"),
+        });
         let req = LlmRequest {
             model: llm_cfg.default_model.clone(),
             messages: msgs.clone(),
             system: Some(sys_prompt.clone()),
-            max_tokens: Some(if llm_cfg.thinking_enabled { 4096 } else { 2048 }),
-            temperature: Some(0.1),
+            max_tokens: Some(effective_max_tokens),
+            temperature: effective_temperature,
             thinking_enabled: llm_cfg.thinking_enabled,
             thinking_effort: llm_cfg.thinking_effort,
             json_mode: false,
             tools: tools.clone(),
         };
-        let res = complete_llm(&llm_cfg, &req).await.map_err(|e| {
-            (LlmTelemetryMeta::from_error(&llm_cfg, &e), e.to_string())
+        let res = complete_llm(&llm_cfg, &req).await.map_err(|e| AgentChatError {
+            llm_meta: LlmTelemetryMeta::from_error(&llm_cfg, &e),
+            error: e.to_string(),
+            tool_trace: tool_trace.clone(),
+            ui_actions: ui_actions.clone(),
         })?;
         last_meta = Some(LlmTelemetryMeta::from_response(&llm_cfg, &res));
 
@@ -2018,6 +2102,12 @@ Be concise, factual, and cite exact flow IDs, frame numbers, hosts, and tool out
             res.tool_calls.clone(),
         ));
         for tc in &res.tool_calls {
+            emit(AgentChatEvent::ToolStart {
+                step,
+                id: tc.id.clone(),
+                name: tc.name.clone(),
+                arguments: tc.arguments.clone(),
+            });
             let out_res = execute_tool(
                 harness,
                 tc,
@@ -2031,13 +2121,15 @@ Be concise, factual, and cite exact flow IDs, frame numbers, hosts, and tool out
                 Err(err_s) => (false, json!({ "error": err_s })),
             };
             let serialized = serde_json::to_string(&payload_val).unwrap_or_else(|_| "{}".into());
-            tool_trace.push(ToolTraceEntry {
+            let entry = ToolTraceEntry {
                 id: tc.id.clone(),
                 name: tc.name.clone(),
                 arguments: tc.arguments.clone(),
                 ok,
                 result_preview: clip_str(&serialized, 500),
-            });
+            };
+            tool_trace.push(entry.clone());
+            emit(AgentChatEvent::ToolResult { step, entry });
             msgs.push(LlmMessage::tool_result(
                 tc.id.clone(),
                 tc.name.clone(),
@@ -2052,6 +2144,11 @@ Be concise, factual, and cite exact flow IDs, frame numbers, hosts, and tool out
 
     // Final synthesis turn with tools disabled so the model always answers the operator
     // with what it found instead of returning a bare step-limit message.
+    emit(AgentChatEvent::Status {
+        step: max_steps + 1,
+        phase: "synthesizing".into(),
+        message: "Synthesizing final answer…".into(),
+    });
     msgs.push(LlmMessage {
         role: "user".into(),
         content: "Tool execution budget reached or repeated calls detected. Based on the tool outputs gathered so far, provide your complete diagnosis and answer to the operator now without calling further tools.".into(),
@@ -2061,8 +2158,8 @@ Be concise, factual, and cite exact flow IDs, frame numbers, hosts, and tool out
         model: llm_cfg.default_model.clone(),
         messages: msgs,
         system: Some(sys_prompt),
-        max_tokens: Some(if llm_cfg.thinking_enabled { 4096 } else { 2048 }),
-        temperature: Some(0.1),
+        max_tokens: Some(effective_max_tokens),
+        temperature: effective_temperature,
         thinking_enabled: llm_cfg.thinking_enabled,
         thinking_effort: llm_cfg.thinking_effort,
         json_mode: false,

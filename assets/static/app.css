@@ -1332,6 +1332,12 @@ body.ai-drawer-open .about-layout {
 .badge-info { background: var(--info-soft); border-color: var(--info); color: var(--info); }
 .badge-accent, .badge-primary { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
 .badge-purple { background: var(--purple-soft); border-color: var(--purple); color: var(--purple); }
+.badge-running {
+  background: var(--info-soft);
+  border-color: var(--info);
+  color: var(--info);
+  animation: ai-pulse 1.3s ease-in-out infinite;
+}
 
 /* ---- Segmented Control ---- */
 
@@ -2513,6 +2519,29 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
   background: var(--crit-soft);
   border-color: var(--crit);
   color: var(--crit);
+}
+.ai-live-status {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.ai-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--info);
+  flex-shrink: 0;
+  animation: ai-pulse 1.3s ease-in-out infinite;
+}
+@keyframes ai-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .badge-running, .ai-live-dot { animation: none; }
 }
 .ai-tool-trace { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.3rem; }
 .ai-tool-pill {

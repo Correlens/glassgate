@@ -2339,7 +2339,11 @@
     const modLabel = meta.model || 'default';
     const latLabel = typeof meta.latency_ms === 'number' ? `${meta.latency_ms} ms` : '-';
     const left = el('span', '', `Raw LLM Inspector · ${provLabel} (${modLabel}) · ${latLabel}`);
-    const right = el('span', 'badge', meta.source === 'llm' ? 'LIVE LLM' : 'LOCAL ENGINE');
+    const badgeText = meta.source === 'llm'
+      ? 'LIVE LLM'
+      : (meta.source === 'llm_error' ? 'LLM ERROR' : 'LOCAL ENGINE');
+    const badgeClass = meta.source === 'llm_error' ? 'badge badge-danger' : 'badge';
+    const right = el('span', badgeClass, badgeText);
     sum.append(left, right);
     det.appendChild(sum);
 
@@ -4736,6 +4740,11 @@
     try {
       const res = await api('/api/ai/config', { method: 'POST', body: { llm: draft } });
       renderAiConfig(res.ai);
+      const msgEl = $('ai-llm-msg');
+      if (msgEl) {
+        msgEl.className = 'status-banner ok mt-12';
+        msgEl.textContent = `AI LLM Engine ENABLED (${res.ai?.llm?.default_model || draft.default_model}) and saved.`;
+      }
       toast(`AI LLM Engine enabled (${res.ai?.llm?.default_model || draft.default_model})`);
       if (retryPrompt) {
         await sendAiChatMessage(retryPrompt);
@@ -4986,6 +4995,29 @@
     container.appendChild(wrap);
   }
 
+  function renderToolTraceList(card, toolTrace) {
+    if (!Array.isArray(toolTrace) || !toolTrace.length) return;
+    const trWrap = el('div', 'ai-tool-trace');
+    toolTrace.forEach((t) => {
+      const det = document.createElement('details');
+      det.className = 'ai-tool-pill';
+      const sum = document.createElement('summary');
+      if (t.running) {
+        sum.appendChild(el('span', 'badge badge-running', 'RUN'));
+      } else {
+        sum.appendChild(el('span', t.ok ? 'badge badge-ok' : 'badge badge-danger', t.ok ? 'OK' : 'ERR'));
+      }
+      sum.appendChild(document.createTextNode(` ${t.name}`));
+      det.appendChild(sum);
+      const pre = el('pre', '', t.running
+        ? `Args: ${JSON.stringify(t.arguments || {}, null, 2)}\n\nRunning…`
+        : `Args: ${JSON.stringify(t.arguments || {}, null, 2)}\n\nResult: ${t.result_preview || ''}`);
+      det.appendChild(pre);
+      trWrap.appendChild(det);
+    });
+    card.appendChild(trWrap);
+  }
+
   function renderAiChatMessages() {
     const box = $('ai-drawer-messages');
     if (!box) return;
@@ -4999,19 +5031,47 @@
     }
     state.aiChatMessages.forEach((m, idx) => {
       const card = el('div', `ai-msg ${m.role === 'user' ? 'ai-msg-user' : (m.error ? 'ai-msg-error' : 'ai-msg-assistant')}`);
+      if (m.pending) {
+        const statusRow = el('div', 'ai-live-status');
+        statusRow.appendChild(el('span', 'ai-live-dot', ''));
+        statusRow.appendChild(el('span', '', m.statusText || 'Thinking…'));
+        card.appendChild(statusRow);
+        renderToolTraceList(card, m.tool_trace);
+        box.appendChild(card);
+        return;
+      }
       if (m.error) {
         card.appendChild(el('strong', '', 'AI Analyst Error'));
         card.appendChild(el('div', 'mt-4', m.content));
+        renderToolTraceList(card, m.tool_trace);
+        if (m.llm_meta) {
+          card.appendChild(renderRawLlmInspector(m.llm_meta));
+        }
         const actions = el('div', 'btn-row wrap mt-8');
         const llm = aiCatalog.llm_config;
         if (llm && !llm.enabled && llm.default_model) {
           const prevUser = idx > 0 && state.aiChatMessages[idx - 1]?.role === 'user'
             ? state.aiChatMessages[idx - 1].content
-            : null;
+            : (m.retryPrompt || null);
           const enBtn = el('button', 'btn btn-xs btn-primary', prevUser ? 'Enable AI LLM & Retry' : 'Enable AI LLM Now');
           enBtn.type = 'button';
           enBtn.onclick = () => quickEnableAiLlm(prevUser);
           actions.appendChild(enBtn);
+        } else if (m.retryPrompt) {
+          const retryBtn = el('button', 'btn btn-xs btn-primary', 'Retry');
+          retryBtn.type = 'button';
+          retryBtn.onclick = () => {
+            const prompt = m.retryPrompt;
+            if (state.aiChatMessages[state.aiChatMessages.length - 1] === m) {
+              state.aiChatMessages.pop();
+              const prev = state.aiChatMessages[state.aiChatMessages.length - 1];
+              if (prev && prev.role === 'user' && prev.content === prompt) {
+                state.aiChatMessages.pop();
+              }
+            }
+            sendAiChatMessage(prompt);
+          };
+          actions.appendChild(retryBtn);
         }
         const cfgBtn = el('button', 'btn btn-xs', 'Open AI LLM Config');
         cfgBtn.type = 'button';
@@ -5028,23 +5088,7 @@
         renderSafeMarkdown(card, m.content || '');
       }
 
-      if (Array.isArray(m.tool_trace) && m.tool_trace.length) {
-        const trWrap = el('div', 'ai-tool-trace');
-        m.tool_trace.forEach((t) => {
-          const det = document.createElement('details');
-          det.className = 'ai-tool-pill';
-          const sum = document.createElement('summary');
-          sum.appendChild(el('span', t.ok ? 'badge badge-ok' : 'badge badge-danger', t.ok ? 'OK' : 'ERR'));
-          sum.appendChild(document.createTextNode(` ${t.name}`));
-          det.appendChild(sum);
-          const pre = el('pre', '', `Args: ${JSON.stringify(t.arguments || {}, null, 2)}
-
-Result: ${t.result_preview || ''}`);
-          det.appendChild(pre);
-          trWrap.appendChild(det);
-        });
-        card.appendChild(trWrap);
-      }
+      renderToolTraceList(card, m.tool_trace);
 
       if (Array.isArray(m.ui_actions)) {
         m.ui_actions.filter((a) => a && a.type === 'replay_result').forEach((a) => {
@@ -5188,41 +5232,153 @@ Result: ${t.result_preview || ''}`);
 
     state.aiChatHistory.push({ role: 'user', content: text });
     state.aiChatMessages.push({ role: 'user', content: text });
+    const pendingMsg = {
+      role: 'assistant',
+      pending: true,
+      statusText: 'Calling model (step 1)…',
+      content: '',
+      tool_trace: [],
+      ui_actions: [],
+      llm_meta: null,
+    };
+    state.aiChatMessages.push(pendingMsg);
     renderAiChatMessages();
 
     const maskSecrets = $('ai-drawer-mask-secrets') ? $('ai-drawer-mask-secrets').checked : true;
     const autoApply = $('ai-drawer-auto-apply') ? $('ai-drawer-auto-apply').checked : false;
+    const reqBody = {
+      messages: state.aiChatHistory.slice(-16),
+      ui_context: buildUiContext(),
+      allow_unmasked: !maskSecrets,
+      auto_execute_mutations: autoApply,
+    };
+
+    const finalizeError = (errMsg, toolTrace, llmMeta) => {
+      state.aiChatHistory.pop();
+      delete pendingMsg.pending;
+      delete pendingMsg.statusText;
+      pendingMsg.error = true;
+      pendingMsg.content = errMsg || 'AI chat request failed';
+      pendingMsg.tool_trace = Array.isArray(toolTrace)
+        ? toolTrace.map((t) => (t && t.running ? Object.assign({}, t, { running: false, ok: false }) : t))
+        : [];
+      pendingMsg.llm_meta = llmMeta || null;
+      pendingMsg.retryPrompt = text;
+      renderAiChatMessages();
+    };
+
+    const finalizeDone = (res) => {
+      const reply = res.reply || '(No response text)';
+      delete pendingMsg.pending;
+      delete pendingMsg.statusText;
+      pendingMsg.content = reply;
+      pendingMsg.tool_trace = Array.isArray(res.tool_trace) ? res.tool_trace : [];
+      pendingMsg.ui_actions = Array.isArray(res.ui_actions) ? res.ui_actions : [];
+      pendingMsg.llm_meta = res.llm_meta || null;
+      state.aiChatHistory.push({ role: 'assistant', content: reply });
+      renderAiChatMessages();
+      applyAiUiActions(pendingMsg.ui_actions);
+    };
 
     await withButtonLoading($('btn-ai-drawer-send'), 'Thinking...', async () => {
       try {
-        const res = await api('/api/ai/chat', {
+        const headers = { 'Content-Type': 'application/json' };
+        if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+        const streamRes = await fetch('/api/ai/chat/stream', {
           method: 'POST',
-          body: {
-            messages: state.aiChatHistory.slice(-16),
-            ui_context: buildUiContext(),
-            mask_secrets: maskSecrets,
-            auto_execute_mutations: autoApply,
-          },
+          headers,
+          body: JSON.stringify(reqBody),
         });
-        const reply = res.reply || '(No response text)';
-        state.aiChatHistory.push({ role: 'assistant', content: reply });
-        state.aiChatMessages.push({
-          role: 'assistant',
-          content: reply,
-          tool_trace: res.tool_trace || [],
-          ui_actions: res.ui_actions || [],
-          llm_meta: res.llm_meta || null,
-        });
-        renderAiChatMessages();
-        applyAiUiActions(res.ui_actions || []);
+        if (streamRes.status === 401) {
+          showAuthOverlay('Session token required or expired.');
+          throw new Error('Unauthorized');
+        }
+        if (streamRes.status === 404 || streamRes.status === 405 || !streamRes.body) {
+          const res = await api('/api/ai/chat', { method: 'POST', body: reqBody });
+          finalizeDone(res);
+          return;
+        }
+        if (!streamRes.ok) {
+          const ct = streamRes.headers.get('content-type') || '';
+          const data = ct.includes('application/json') ? await streamRes.json() : await streamRes.text();
+          const err = new Error((data && (data.error || data.message)) || `HTTP ${streamRes.status}`);
+          err.status = streamRes.status;
+          err.data = data;
+          throw err;
+        }
+
+        const reader = streamRes.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buf = '';
+        let finished = false;
+
+        const handleEventLine = (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          let ev;
+          try {
+            ev = JSON.parse(trimmed);
+          } catch (_) {
+            return;
+          }
+          if (!ev || !ev.type) return;
+          if (ev.type === 'status') {
+            pendingMsg.statusText = ev.message || 'Thinking…';
+            renderAiChatMessages();
+          } else if (ev.type === 'tool_start') {
+            pendingMsg.tool_trace.push({
+              id: ev.id || '',
+              name: ev.name || 'tool',
+              arguments: ev.arguments || {},
+              running: true,
+              ok: true,
+              result_preview: '',
+            });
+            pendingMsg.statusText = `Running ${ev.name || 'tool'}…`;
+            renderAiChatMessages();
+          } else if (ev.type === 'tool_result') {
+            const entry = ev.entry || {};
+            const idx = pendingMsg.tool_trace.findIndex((t) => t.running && ((entry.id && t.id === entry.id) || t.name === entry.name));
+            if (idx >= 0) {
+              pendingMsg.tool_trace[idx] = entry;
+            } else {
+              pendingMsg.tool_trace.push(entry);
+            }
+            renderAiChatMessages();
+          } else if (ev.type === 'done') {
+            finished = true;
+            finalizeDone(ev.result || {});
+          } else if (ev.type === 'error') {
+            finished = true;
+            finalizeError(
+              ev.error || 'AI chat request failed',
+              Array.isArray(ev.tool_trace) && ev.tool_trace.length ? ev.tool_trace : pendingMsg.tool_trace,
+              ev.llm_meta || null
+            );
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let nl = buf.indexOf('\n');
+          while (nl >= 0) {
+            handleEventLine(buf.slice(0, nl));
+            buf = buf.slice(nl + 1);
+            nl = buf.indexOf('\n');
+          }
+        }
+        buf += decoder.decode();
+        if (buf.trim()) handleEventLine(buf);
+        if (!finished) {
+          finalizeError('AI chat stream ended unexpectedly', pendingMsg.tool_trace, pendingMsg.llm_meta);
+        }
       } catch (e) {
-        state.aiChatHistory.pop();
-        state.aiChatMessages.push({
-          role: 'assistant',
-          error: true,
-          content: e.message || 'AI chat request failed',
-        });
-        renderAiChatMessages();
+        const preservedTrace = Array.isArray(e.data?.tool_trace) && e.data.tool_trace.length
+          ? e.data.tool_trace
+          : pendingMsg.tool_trace;
+        finalizeError(e.message || 'AI chat request failed', preservedTrace, e.data?.llm_meta || null);
       }
     });
   }
@@ -7336,6 +7492,13 @@ Result: ${t.result_preview || ''}`);
     if ($('ai-llm-status-badge')) {
       $('ai-llm-status-badge').textContent = l.enabled ? 'ON' : 'OFF';
       $('ai-llm-status-badge').className = l.enabled ? 'badge badge-ok' : 'badge badge-warn';
+    }
+    if (l.enabled) {
+      const llmMsgEl = $('ai-llm-msg');
+      if (llmMsgEl && llmMsgEl.textContent && llmMsgEl.textContent.includes('AI LLM Engine is OFF')) {
+        llmMsgEl.textContent = '';
+        llmMsgEl.className = 'status-banner hidden mt-12';
+      }
     }
     if ($('ai-llm-api')) $('ai-llm-api').value = l.api || 'openai-completions';
     if ($('ai-llm-name')) $('ai-llm-name').value = l.name || '';

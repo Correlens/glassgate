@@ -1,7 +1,7 @@
 use crate::ai::{
     AiModelInfo, AuthMode, LlmApiKind, LlmConfig, ThinkingEffort, get_google_access_token,
-    http_request, redact_secret, resolve_credentials_path, resolve_secret_spec,
-    resolve_value_or_env, sanitize_diagnostic,
+    http_request, http_request_with_retry, redact_secret, resolve_credentials_path,
+    resolve_secret_spec, resolve_value_or_env, sanitize_diagnostic,
 };
 use http::Method;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const VERTEX_ANTHROPIC_VERSION: &str = "vertex-2023-10-16";
+const LLM_MAX_RETRIES: usize = 3;
+const LLM_BACKOFF_INITIAL_MS: u64 = 800;
+const LLM_BACKOFF_MAX_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmToolDef {
@@ -873,23 +876,35 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 })
             };
 
+            let total_budget = timeout.max(Duration::from_secs(30));
             let mut use_comp_tok = prefers_completion_tokens;
             let mut omit_temp = is_reasoning_model;
             let body_bytes = build_openai_payload(use_comp_tok, omit_temp)?;
-            let mut resp = http_request(Method::POST, &url, &auth.headers, Some(body_bytes), timeout)
-                .await
-                .map_err(|e| LlmError {
-                    api: LlmApiKind::OpenaiCompletions,
-                    http_status: None,
-                    message: sanitize_diagnostic(
-                        &format!("{e:#}"),
-                        Some(&auth.secret_to_redact),
-                        500,
-                    ),
-                    raw_body: String::new(),
-                    request_url: Some(url.clone()),
-                    config_error: false,
-                })?;
+            let mut resp = http_request_with_retry(
+                Method::POST,
+                &url,
+                &auth.headers,
+                Some(body_bytes),
+                timeout,
+                LLM_MAX_RETRIES,
+                LLM_BACKOFF_INITIAL_MS,
+                LLM_BACKOFF_MAX_MS,
+                total_budget,
+                Some(&auth.secret_to_redact),
+            )
+            .await
+            .map_err(|e| LlmError {
+                api: LlmApiKind::OpenaiCompletions,
+                http_status: None,
+                message: sanitize_diagnostic(
+                    &format!("{e:#}"),
+                    Some(&auth.secret_to_redact),
+                    500,
+                ),
+                raw_body: String::new(),
+                request_url: Some(url.clone()),
+                config_error: false,
+            })?;
             let mut raw_text = redact_secret(&resp.body_text(), Some(&auth.secret_to_redact));
 
             if resp.status == 400 {
@@ -904,20 +919,31 @@ impl LlmProvider for OpenAiCompatibleProvider {
                         omit_temp = true;
                     }
                     let retry_bytes = build_openai_payload(use_comp_tok, omit_temp)?;
-                    resp = http_request(Method::POST, &url, &auth.headers, Some(retry_bytes), timeout)
-                        .await
-                        .map_err(|e| LlmError {
-                            api: LlmApiKind::OpenaiCompletions,
-                            http_status: None,
-                            message: sanitize_diagnostic(
-                                &format!("{e:#}"),
-                                Some(&auth.secret_to_redact),
-                                500,
-                            ),
-                            raw_body: String::new(),
-                            request_url: Some(url.clone()),
-                            config_error: false,
-                        })?;
+                    resp = http_request_with_retry(
+                        Method::POST,
+                        &url,
+                        &auth.headers,
+                        Some(retry_bytes),
+                        timeout,
+                        LLM_MAX_RETRIES,
+                        LLM_BACKOFF_INITIAL_MS,
+                        LLM_BACKOFF_MAX_MS,
+                        total_budget,
+                        Some(&auth.secret_to_redact),
+                    )
+                    .await
+                    .map_err(|e| LlmError {
+                        api: LlmApiKind::OpenaiCompletions,
+                        http_status: None,
+                        message: sanitize_diagnostic(
+                            &format!("{e:#}"),
+                            Some(&auth.secret_to_redact),
+                            500,
+                        ),
+                        raw_body: String::new(),
+                        request_url: Some(url.clone()),
+                        config_error: false,
+                    })?;
                     raw_text = redact_secret(&resp.body_text(), Some(&auth.secret_to_redact));
                 }
             }
@@ -1327,6 +1353,7 @@ impl LlmProvider for AnthropicCompatibleProvider {
             }
             payload.insert("max_tokens".into(), json!(max_tokens));
 
+            let total_budget = timeout.max(Duration::from_secs(30));
             let body_bytes = serde_json::to_vec(&Value::Object(payload)).map_err(|e| LlmError {
                 api: LlmApiKind::AnthropicMessages,
                 http_status: None,
@@ -1335,20 +1362,31 @@ impl LlmProvider for AnthropicCompatibleProvider {
                 request_url: Some(url.clone()),
                 config_error: false,
             })?;
-            let resp = http_request(Method::POST, &url, &auth.headers, Some(body_bytes), timeout)
-                .await
-                .map_err(|e| LlmError {
-                    api: LlmApiKind::AnthropicMessages,
-                    http_status: None,
-                    message: sanitize_diagnostic(
-                        &format!("{e:#}"),
-                        Some(&auth.secret_to_redact),
-                        500,
-                    ),
-                    raw_body: String::new(),
-                    request_url: Some(url.clone()),
-                    config_error: false,
-                })?;
+            let resp = http_request_with_retry(
+                Method::POST,
+                &url,
+                &auth.headers,
+                Some(body_bytes),
+                timeout,
+                LLM_MAX_RETRIES,
+                LLM_BACKOFF_INITIAL_MS,
+                LLM_BACKOFF_MAX_MS,
+                total_budget,
+                Some(&auth.secret_to_redact),
+            )
+            .await
+            .map_err(|e| LlmError {
+                api: LlmApiKind::AnthropicMessages,
+                http_status: None,
+                message: sanitize_diagnostic(
+                    &format!("{e:#}"),
+                    Some(&auth.secret_to_redact),
+                    500,
+                ),
+                raw_body: String::new(),
+                request_url: Some(url.clone()),
+                config_error: false,
+            })?;
             let raw_text = redact_secret(&resp.body_text(), Some(&auth.secret_to_redact));
             if !(200..300).contains(&resp.status) {
                 return Err(LlmError {
