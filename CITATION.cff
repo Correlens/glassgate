@@ -3,8 +3,8 @@ message: "If you use Glassgate in research, security testing, or engineering wor
 title: "Glassgate"
 abstract: "A standalone Rust L7 egress inspector, transparent nftables proxy, AI-era telemetry guard, modular protocol dissector engine, and boundary-isolated MCP server."
 type: software
-version: "0.5.4"
-date-released: "2026-12-25"
+version: "0.5.5"
+date-released: "2026-12-26"
 license: Apache-2.0
 repository-code: "https://github.com/Correlens/glassgate"
 url: "https://correlens.com"

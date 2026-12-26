@@ -3,6 +3,22 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.5] - 2026-12-26
+
+### Added
+
+- **Live NDJSON streaming for AI Analyst tool calls (`POST /api/ai/chat/stream`)**: Emits real-time `status`, `tool_start`, `tool_result`, `done`, and `error` NDJSON events alongside the backwards-compatible `POST /api/ai/chat` endpoint so the AI Analyst drawer displays live step status and running tool pills (`RUN` -> `OK`/`ERR`) as tools execute, plus a **Retry** button and preserved partial tool traces / `Raw LLM Inspector` on mid-turn errors.
+- **Bounded transient HTTP & transport retry for AI LLM completions**: Added a shared retry engine (`src/ai/mod.rs`) wired into both OpenAI-compatible and Anthropic providers (and reused by the Decision Engine) that retries transient `408`/`429`/`500`/`502`/`503`/`504`/`529` responses and transient socket resets/timeouts with `Retry-After` / `Retry-After-Ms` support and bounded jittered backoff, while failing fast on non-retryable auth/config errors and hard quota-exhausted `429` responses (`insufficient_quota`, `free_daily_limit_exceeded`, etc.).
+
+### Fixed
+
+- **AI Analyst drawer `mask_secrets` wiring & configured LLM parameters**: Accepted both `allow_unmasked` and `mask_secrets` in `/api/ai/chat` and `/api/ai/chat/stream`, updated the drawer to send `allow_unmasked: !maskSecrets`, and respected configured `ai.llm.max_tokens` (> 0) and `ai.llm.temperature` during agent chat turns.
+- **Control Center stale `"AI LLM Engine is OFF"` banner & error badge**: Cleared the yellow warning banner and `Enable AI LLM Now` button immediately when AI LLM is enabled via any control, and labeled `Raw LLM Inspector` error entries as `LLM ERROR` instead of `LOCAL ENGINE`.
+
+### Changed
+
+- **Dependency & CI updates**: Updated Rust dependencies (`webpki-roots` `1.0.12`, `rand` `0.10.5`, `zstd` `0.14.6`, `tower-http` `0.7.1`, `toml` `1.2.3+spec-1.1.0`) and SHA-pinned GitHub Actions workflows.
+
 ## [0.5.4] - 2026-12-25
 
 ### Security

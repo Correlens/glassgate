@@ -1,6 +1,6 @@
 [package]
 name = "glassgate"
-version = "0.5.4"
+version = "0.5.5"
 rust-version = "1.91"
 edition = "2024"
 description = "High-throughput standalone L7 egress inspector, policy guard, and match-replace proxy"
