@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.6] - 2026-12-28
+
+### Security
+
+- **Enforced egress policy across all transparent TCP and TLS-passthrough connections**: Transparent proxy mode (`server_speaks_first`, `non_http_passthrough`, `RawTcp`, `HttpOnly`, `ignore_hosts`, and `auto_passthrough`) and explicit `CONNECT` passthrough tunnels now evaluate the egress policy before connecting or forwarding any bytes upstream, matching TLS SNI when available and falling back to the destination IP (with client source-port and process matching, `AUDIT_VIOLATION` logging in `audit` mode, and `SINKHOLED` drop enforcement).
+  - **Behavior change for existing deployments**: Raw non-HTTP TCP connections (such as SSH, SMTP, FTP, or database traffic) to destinations that are not allowlisted are now **blocked** instead of passing through unconditionally. Because raw TCP protocols carry no HTTP `Host` header or TLS SNI, destinations known only by IP must be permitted explicitly by adding the destination IP literal to `allowed_domains` and setting `mitigations.block_direct_ip: false` (note that allowing a shared IP permits raw TCP to any service hosted on that IP).
+
+### Fixed
+
+- **Container CA trust installation and `doctor` checks without an OS trust store**: `ggate ca install` (and Control Center CA trust) now still installs into supported Linux trust stores inside containers that have `ca-certificates` (such as devcontainers), while gracefully skipping OS self-trust with clear client-container guidance—and no false `"OS store updated"` warning or `ca install` `doctor` remediation—when running in a minimal container router without an OS trust store layout. On non-container hosts without a recognized trust store layout, the error message now lists the checked store paths and recommends installing `ca-certificates` or appending to the system bundle rather than pointing `SSL_CERT_FILE` at the proxy CA alone.
+
 ## [0.5.5] - 2026-12-26
 
 ### Added
