@@ -122,6 +122,79 @@ def run(os_name, arch, scenario, expected, *, keep_old=False, source=False):
         print(f"PASS {os_name} {arch}: {scenario} => {expected}")
 
 
+def run_version_prompt(os_name, arch, installed_ver, answer, expected_outcome):
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        tools = work / "bin"
+        tools.mkdir()
+        (work / "tmp").mkdir()
+        home = work / "home"
+        home.mkdir()
+        (tools / "curl").write_text(CURL)
+        (tools / "curl").chmod(0o755)
+        tool(tools / "uname", 'case "$1" in -s) echo "$OS_STUB";; -m) echo "$ARCH_STUB";; esac\n')
+        tool(tools / "git", 'echo source-git >> "$TEST_LOG"; exit 42\n')
+        tool(tools / "cargo", 'echo unexpected-cargo >> "$TEST_LOG"; exit 45\n')
+
+        new_body = b'#!/bin/bash\nprintf "fixture %s\\n" "$*" >> "$TEST_LOG"\n'
+        asset_os = "linux" if os_name == "Linux" else "macos"
+        asset_name = f"glassgate-v0.5.0-{asset_os}-{arch}.tar.gz"
+        archive = work / asset_name
+        with tarfile.open(archive, "w:gz") as tar:
+            metadata = tarfile.TarInfo("glassgate")
+            metadata.size = len(new_body)
+            metadata.mode = 0o755
+            tar.addfile(metadata, io.BytesIO(new_body))
+        archive.with_suffix(".gz.sha256").write_text(
+            hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + asset_name + "\n"
+        )
+
+        # Pre-install an existing glassgate stub reporting installed_ver
+        installed = home / ".local/bin/glassgate"
+        installed.parent.mkdir(parents=True)
+        old_body = f'#!/bin/bash\necho "glassgate {installed_ver}"\n'.encode()
+        installed.write_bytes(old_body)
+        installed.chmod(0o755)
+
+        # Copy install.sh into temp dir (no Cargo.toml) so script runs remote release path
+        # while reading prompt answers cleanly from stdin.
+        script_copy = work / "install.sh"
+        script_copy.write_text(INSTALLER.read_text())
+        script_copy.chmod(0o755)
+
+        log = work / "fetch.log"
+        env = dict(
+            PATH=f"{tools}:/usr/bin:/bin",
+            HOME=str(home),
+            TMPDIR=str(work / "tmp"),
+            TEST_LOG=str(log),
+            OS_STUB=os_name,
+            ARCH_STUB=arch,
+            CASE="good",
+            ASSETS=str(work),
+            GLASSGATE_ASSUME_TTY="1",
+        )
+        result = subprocess.run(
+            ["/bin/bash", str(script_copy)],
+            input=answer,
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        stdout, stderr = result.stdout, result.stderr
+        requests = log.read_text() if log.exists() else ""
+        assert result.returncode == 0, (stdout, stderr)
+        assert f"v{installed_ver}" in stdout, (stdout, stderr)
+        if expected_outcome == "cancelled":
+            assert installed.read_bytes() == old_body, "binary should stay untouched when declined"
+            assert f"/{asset_name}\n" not in requests, f"should not download tarball when declined: {requests}"
+        elif expected_outcome == "updated":
+            assert installed.read_bytes() == new_body, (stdout, stderr)
+            assert f"/{asset_name}\n" in requests, requests
+        print(f"PASS prompt {os_name} {arch}: installed={installed_ver} answer={answer!r} => {expected_outcome}")
+
+
 if __name__ == "__main__":
     run("Darwin", "arm64", "good", "success")
     run("Darwin", "arm64", "upper", "success")
@@ -138,3 +211,7 @@ if __name__ == "__main__":
     run("Linux", "x86_64", "good", "success")
     run("Linux", "arm64", "good", "success")
     run("Linux", "x86_64", "missing", "source")
+    run_version_prompt("Linux", "x86_64", "0.4.0", "n\n", "cancelled")
+    run_version_prompt("Linux", "x86_64", "0.4.0", "y\n", "updated")
+    run_version_prompt("Linux", "x86_64", "0.5.0", "\n", "cancelled")
+    run_version_prompt("Darwin", "arm64", "0.4.0", "\n", "updated")

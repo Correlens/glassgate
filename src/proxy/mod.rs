@@ -1981,7 +1981,10 @@ async fn connect_upstream_marked(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no addresses resolved for {host}:{port}")))
 }
 
-async fn connect_upstream_addr_marked(addr: SocketAddr, mark: u32) -> std::io::Result<TcpStream> {
+pub(crate) async fn connect_upstream_addr_marked(
+    addr: SocketAddr,
+    mark: u32,
+) -> std::io::Result<TcpStream> {
     let socket = if addr.is_ipv4() {
         tokio::net::TcpSocket::new_v4()?
     } else {

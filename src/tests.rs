@@ -10966,3 +10966,241 @@ fn test_container_ca_install_and_doctor_with_and_without_os_trust_store() {
 
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[tokio::test]
+async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
+    use crate::host::manifest::{AlterationKind, SystemManifest};
+    use crate::host::updater::{
+        check_for_update_with_base, current_release_os_arch, extract_binary_from_tar_gz,
+        parse_sha256_checksum, upgrade_from_release_with_base,
+    };
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use ring::digest;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    fn build_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar = Vec::new();
+        for (name, payload) in entries {
+            let mut hdr = [0u8; 512];
+            let nb = name.as_bytes();
+            hdr[..nb.len()].copy_from_slice(nb);
+            hdr[100..108].copy_from_slice(b"0000755\0");
+            hdr[108..116].copy_from_slice(b"0000000\0");
+            hdr[116..124].copy_from_slice(b"0000000\0");
+            let size_oct = format!("{:011o}\0", payload.len());
+            hdr[124..136].copy_from_slice(size_oct.as_bytes());
+            hdr[136..148].copy_from_slice(b"00000000000\0");
+            hdr[148..156].copy_from_slice(b"        ");
+            hdr[156] = b'0';
+            hdr[257..263].copy_from_slice(b"ustar\0");
+            hdr[263..265].copy_from_slice(b"00");
+            let cksum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+            let ck_str = format!("{cksum:06o}\0 ");
+            hdr[148..156].copy_from_slice(ck_str.as_bytes());
+            tar.extend_from_slice(&hdr);
+            tar.extend_from_slice(payload);
+            let rem = payload.len() % 512;
+            if rem != 0 {
+                tar.resize(tar.len() + (512 - rem), 0);
+            }
+        }
+        tar.resize(tar.len() + 1024, 0);
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&tar).unwrap();
+        enc.finish().unwrap()
+    }
+
+    let (os, arch) = current_release_os_arch().unwrap();
+    let asset_name = format!("glassgate-v99.0.1-{os}-{arch}.tar.gz");
+    let sha_name = format!("{asset_name}.sha256");
+    let elf_payload = b"\x7fELF\x02\x01\x01\x00mock-upgraded-glassgate-v99.0.1".to_vec();
+    let archive_bytes = build_tar_gz(&[
+        ("../evil-escape", b"ignored"),
+        ("LICENSE", b"Apache-2.0\n"),
+        ("glassgate", &elf_payload),
+    ]);
+    let good_sha = hex::encode(digest::digest(&digest::SHA256, &archive_bytes).as_ref());
+    let good_sha_body = format!("{good_sha}  {asset_name}\n");
+    let bad_sha_body = format!("{}  {asset_name}\n", "0".repeat(64));
+
+    // Verify pure-Rust tar.gz extractor & SHA parser directly
+    assert_eq!(
+        parse_sha256_checksum(&good_sha_body, &asset_name).unwrap(),
+        good_sha
+    );
+    let extracted = extract_binary_from_tar_gz(&archive_bytes, "glassgate").unwrap();
+    assert_eq!(extracted, elf_payload);
+
+    // CDN listener on 127.0.0.1 (host "localhost" -> distinct host from "127.0.0.1" for cross-origin test!)
+    let cdn_auth_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let cdn_auth_ref = cdn_auth_seen.clone();
+    let arc_for_cdn = archive_bytes.clone();
+    let cdn_app = axum::Router::new().route(
+        "/cdn/archive.tar.gz",
+        get(move |headers: HeaderMap| {
+            let seen = cdn_auth_ref.clone();
+            let bytes = arc_for_cdn.clone();
+            async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                seen.lock().unwrap().push(auth);
+                (StatusCode::OK, bytes)
+            }
+        }),
+    );
+    let cdn_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn_port = cdn_listener.local_addr().unwrap().port();
+    let cdn_task = tokio::spawn(async move {
+        let _ = axum::serve(cdn_listener, cdn_app).await;
+    });
+
+    let api_auth_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let tamper_sha = Arc::new(AtomicBool::new(true));
+    let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let api_base = format!("http://127.0.0.1:{}", api_addr.port());
+    let dl_archive_url = format!("{api_base}/download/{asset_name}");
+    let dl_sha_url = format!("{api_base}/download/{sha_name}");
+
+    let api_auth_ref = api_auth_seen.clone();
+    let tamper_ref = tamper_sha.clone();
+    let asset_name_cl = asset_name.clone();
+    let sha_name_cl = sha_name.clone();
+    let good_sha_cl = good_sha_body.clone();
+    let bad_sha_cl = bad_sha_body.clone();
+    let cdn_redirect_url = format!("http://localhost:{cdn_port}/cdn/archive.tar.gz");
+
+    let api_app = axum::Router::new()
+        .route(
+            "/repos/Correlens/glassgate/releases/latest",
+            get(move |headers: HeaderMap| {
+                let seen = api_auth_ref.clone();
+                let an = asset_name_cl.clone();
+                let sn = sha_name_cl.clone();
+                let au = dl_archive_url.clone();
+                let su = dl_sha_url.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    seen.lock().unwrap().push(auth);
+                    axum::Json(serde_json::json!({
+                        "tag_name": "v99.0.1",
+                        "html_url": "https://github.com/Correlens/glassgate/releases/tag/v99.0.1",
+                        "assets": [
+                            { "name": an, "browser_download_url": au },
+                            { "name": sn, "browser_download_url": su }
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/download/{file}",
+            get(
+                move |axum::extract::Path(file): axum::extract::Path<String>| {
+                    let t = tamper_ref.clone();
+                    let g = good_sha_cl.clone();
+                    let b = bad_sha_cl.clone();
+                    let redir = cdn_redirect_url.clone();
+                    async move {
+                        if file.ends_with(".sha256") {
+                            let body = if t.load(std::sync::atomic::Ordering::SeqCst) {
+                                b
+                            } else {
+                                g
+                            };
+                            (StatusCode::OK, body).into_response()
+                        } else {
+                            (
+                                StatusCode::FOUND,
+                                [(axum::http::header::LOCATION, redir)],
+                                "",
+                            )
+                                .into_response()
+                        }
+                    }
+                },
+            ),
+        );
+    let api_task = tokio::spawn(async move {
+        let _ = axum::serve(api_listener, api_app).await;
+    });
+
+    let paths = temp_paths();
+    let base = paths.config_dir.parent().unwrap().to_path_buf();
+    let target_bin = base.join("bin/glassgate");
+    std::fs::create_dir_all(target_bin.parent().unwrap()).unwrap();
+    let original_bytes = b"\x7fELF\x02\x01\x01\x00old-glassgate-binary".to_vec();
+    std::fs::write(&target_bin, &original_bytes).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.http_proxy_port = 0;
+    cfg.socks5_port = 0;
+    cfg.transparent_port = 0;
+    cfg.ui_port = 0;
+    cfg.socket_mark = 0x1337;
+
+    let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    manifest.upsert(
+        format!("binary:{}", target_bin.display()),
+        AlterationKind::Binary,
+        target_bin.display().to_string(),
+        false,
+        HashMap::new(),
+    );
+    manifest.save(&paths.manifest_file).unwrap();
+
+    // 1. Version check with socket_mark configured succeeds
+    let chk = check_for_update_with_base(&cfg, &api_base, Some("ghp_test_token")).await;
+    assert!(chk.update_available, "got: {chk:?}");
+    assert_eq!(chk.latest_version.as_deref(), Some("99.0.1"));
+    assert_eq!(chk.status, "update_available");
+
+    // 2. Tampered SHA-256 must fail closed and leave existing binary untouched
+    let err = upgrade_from_release_with_base(&cfg, &paths, &api_base, Some("ghp_test_token"))
+        .await
+        .expect_err("tampered checksum must fail");
+    assert!(
+        err.to_string().contains("SHA-256 checksum mismatch"),
+        "got: {err}"
+    );
+    assert_eq!(
+        std::fs::read(&target_bin).unwrap(),
+        original_bytes,
+        "existing binary must remain untouched on checksum mismatch"
+    );
+
+    // 3. Valid SHA-256 upgrades binary atomically and strips Authorization on cross-origin redirect
+    tamper_sha.store(false, std::sync::atomic::Ordering::SeqCst);
+    let outcome = upgrade_from_release_with_base(&cfg, &paths, &api_base, Some("ghp_test_token"))
+        .await
+        .expect("valid release upgrade must succeed");
+    assert_eq!(outcome.version, "99.0.1");
+    assert_eq!(outcome.sha256, good_sha);
+    assert_eq!(std::fs::read(&target_bin).unwrap(), elf_payload);
+
+    let api_auths = api_auth_seen.lock().unwrap();
+    assert!(
+        api_auths
+            .iter()
+            .any(|h| h.as_deref() == Some("Bearer ghp_test_token")),
+        "API request should carry Bearer token when provided: {api_auths:?}"
+    );
+    let cdn_auths = cdn_auth_seen.lock().unwrap();
+    assert!(!cdn_auths.is_empty(), "expected redirected CDN fetch");
+    assert!(
+        cdn_auths.iter().all(|h| h.is_none()),
+        "Authorization header must be stripped on cross-origin CDN redirect: {cdn_auths:?}"
+    );
+
+    api_task.abort();
+    cdn_task.abort();
+    let _ = std::fs::remove_dir_all(&base);
+}

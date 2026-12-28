@@ -1182,6 +1182,7 @@
         $('auth-cli-hint').textContent = `${b.cli_alias} token show`;
         $('cc-cmd-env').textContent = `eval "$(${b.cli_alias} env)"`;
         $('cc-cmd-run').textContent = `${b.cli_alias} run -- curl https://api.github.com/zen`;
+        if ($('about-cmd-upgrade')) $('about-cmd-upgrade').textContent = `${b.cli_alias} update`;
         $('about-cmd-check').textContent = `${b.cli_alias} update --check`;
         $('about-cmd-local').textContent = `${b.cli_alias} update --from-local ./target/release/${b.slug}`;
       }
@@ -5924,11 +5925,32 @@
     box.textContent = '';
     const hasUpdate = res.status === 'update_available';
     $('tab-about-update-dot').classList.toggle('hidden', !hasUpdate);
-    box.className = hasUpdate ? 'status-banner busy' : (res.status === 'up_to_date' ? 'status-banner ok' : 'status-banner');
+    box.className = hasUpdate
+      ? 'status-banner busy'
+      : (res.status === 'up_to_date'
+          ? 'status-banner ok'
+          : (res.status === 'offline' || res.status === 'error' ? 'status-banner warn' : 'status-banner'));
     const label = hasUpdate
       ? `New version available: v${res.latest_version} (running v${res.current_version}). ${res.detail || ''}`
       : `${res.detail || res.status} (v${res.current_version})`;
     box.appendChild(document.createTextNode(label));
+    if (hasUpdate && !state.isContainerRuntime) {
+      const upBtn = el('button', 'btn btn-xs btn-primary', `Upgrade to v${res.latest_version}`);
+      upBtn.type = 'button';
+      upBtn.onclick = () => withButtonLoading(upBtn, 'Upgrading...', async () => {
+        try {
+          const out = await api('/api/update/apply', { method: 'POST', body: {} });
+          box.className = 'status-banner ok';
+          box.textContent = `${out.message || `Upgraded to v${out.version}.`} Restart the daemon (ggate restart) to load v${out.version}.`;
+          $('tab-about-update-dot').classList.add('hidden');
+          toast(`Upgraded to v${out.version} (SHA-256 verified)`);
+        } catch (e) {
+          box.className = 'status-banner err';
+          box.textContent = `Upgrade failed: ${e.message}`;
+        }
+      });
+      box.appendChild(upBtn);
+    }
     if (res.release_url) {
       const a = el('a', 'btn btn-xs', 'View Release');
       a.href = res.release_url;
@@ -5946,6 +5968,7 @@
   }
 
   function renderAbout(meta) {
+    state.isContainerRuntime = Boolean(meta.runtime && meta.runtime.is_container);
     const b = meta.build;
     $('about-title').textContent = b.brand.app_name;
     $('about-tagline').textContent = b.brand.tagline;

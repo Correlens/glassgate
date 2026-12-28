@@ -47,7 +47,10 @@ use crate::host::manifest::{
     RuntimePortsSnapshot, SystemManifest, clear_runtime_ports, record_runtime_ports,
 };
 use crate::host::privilege::{PrivilegedOp, RuntimeContext, execute_direct, execute_privileged};
-use crate::host::updater::{check_for_update, update_from_local_binary};
+use crate::host::updater::{
+    check_for_update, detect_binary_version, is_newer_semver, resolve_update_target_path,
+    update_from_local_binary, upgrade_from_github_release,
+};
 use crate::policy::load_or_seed_policy;
 use crate::proc_map::ProcessMapper;
 use crate::proxy::ca::CaAuthority;
@@ -276,6 +279,9 @@ enum Commands {
         /// Auto-install missing browser CA dependency ('certutil' / libnss3-tools) if needed
         #[arg(long)]
         provision_tools: bool,
+        /// Skip interactive update/reinstall confirmation prompts
+        #[arg(short = 'y', long = "yes")]
+        yes: bool,
     },
     /// Uninstall using ~/.config/<slug>/manifest.json to cleanly roll back every alteration
     Uninstall {
@@ -353,14 +359,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Check for updates or atomically upgrade from a local compiled binary
+    /// Check for updates or atomically upgrade from GitHub Releases (or a local binary)
     Update {
-        /// Check GitHub Releases API (supports GITHUB_TOKEN for private repos)
+        /// Check GitHub Releases API without modifying the installed binary
         #[arg(long)]
         check: bool,
-        /// Atomically replace installed binary from a local ELF binary path
+        /// Atomically replace installed binary from a local ELF/Mach-O binary path
         #[arg(long)]
         from_local: Option<PathBuf>,
+        /// Skip interactive confirmation prompts when upgrading
+        #[arg(short = 'y', long = "yes")]
+        yes: bool,
     },
     /// Display brand identity, version, build metadata, and changelog
     About,
@@ -2115,14 +2124,119 @@ async fn async_main() -> Result<()> {
             polkit,
             trust_ca,
             provision_tools,
+            yes,
         } => {
+            let mut updated_from_release = false;
+            if !no_copy {
+                let dest_dir = if let Some(ref custom) = bin_dir {
+                    custom.clone()
+                } else if system {
+                    PathBuf::from("/usr/local/bin")
+                } else {
+                    crate::config::effective_user_home().join(".local/bin")
+                };
+                let primary = dest_dir.join(&cfg.brand.slug);
+                let cur_exe = std::env::current_exe().ok();
+                if primary.is_file() {
+                    if cur_exe.as_deref() != Some(primary.as_path()) {
+                        if let Some(old_ver) = detect_binary_version(&primary) {
+                            let cur_ver = crate::brand::APP_VERSION;
+                            if is_newer_semver(cur_ver, &old_ver) {
+                                println!(
+                                    "Detected installed {} v{old_ver} at {} (this binary: v{cur_ver}).",
+                                    cfg.brand.app_name,
+                                    primary.display()
+                                );
+                                if is_tty
+                                    && !yes
+                                    && !prompt_yes_no(
+                                        &format!(
+                                            "Update {} from v{old_ver} to v{cur_ver}? [Y/n] ",
+                                            cfg.brand.app_name
+                                        ),
+                                        true,
+                                    )
+                                {
+                                    println!("Update cancelled (keeping v{old_ver}).");
+                                    return Ok(());
+                                }
+                            } else if old_ver == cur_ver {
+                                println!(
+                                    "Detected {} v{old_ver} already installed at {}.",
+                                    cfg.brand.app_name,
+                                    primary.display()
+                                );
+                                if is_tty
+                                    && !yes
+                                    && !prompt_yes_no(
+                                        &format!(
+                                            "Reinstall {} v{cur_ver} and refresh integrations? [y/N] ",
+                                            cfg.brand.app_name
+                                        ),
+                                        false,
+                                    )
+                                {
+                                    println!("Keeping existing v{old_ver}.");
+                                    return Ok(());
+                                }
+                            } else {
+                                println!(
+                                    "Detected newer {} v{old_ver} at {} (this binary: v{cur_ver}).",
+                                    cfg.brand.app_name,
+                                    primary.display()
+                                );
+                                if is_tty
+                                    && !yes
+                                    && !prompt_yes_no(
+                                        &format!(
+                                            "Downgrade {} from v{old_ver} to v{cur_ver}? [y/N] ",
+                                            cfg.brand.app_name
+                                        ),
+                                        false,
+                                    )
+                                {
+                                    println!("Downgrade cancelled (keeping v{old_ver}).");
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    } else if !runtime.is_container {
+                        let upd = check_for_update(&cfg).await;
+                        if upd.update_available
+                            && let Some(ref latest) = upd.latest_version
+                        {
+                            println!(
+                                "Detected installed {} v{} at {}; newer release v{latest} is available.",
+                                cfg.brand.app_name,
+                                upd.current_version,
+                                primary.display()
+                            );
+                            if yes
+                                || (is_tty
+                                    && prompt_yes_no(
+                                        &format!(
+                                            "Download and update {} to v{latest} now? [Y/n] ",
+                                            cfg.brand.app_name
+                                        ),
+                                        true,
+                                    ))
+                            {
+                                let outcome = upgrade_from_github_release(&cfg, &paths).await?;
+                                println!("{}", outcome.message);
+                                updated_from_release = true;
+                            }
+                        }
+                    }
+                }
+            }
+
             let actions = install_binary::<Cli>(
                 &cfg,
                 &paths,
                 InstallOptions {
                     system,
                     bin_dir,
-                    no_copy,
+                    no_copy: no_copy || updated_from_release,
                     install_aliases: aliases,
                     install_systemd: systemd,
                     install_systemd_system: systemd_system,
@@ -2861,12 +2975,15 @@ async fn async_main() -> Result<()> {
             }
         }
 
-        Commands::Update { check, from_local } => {
+        Commands::Update {
+            check,
+            from_local,
+            yes,
+        } => {
             if let Some(src) = from_local {
                 let msg = update_from_local_binary(&cfg, &paths, &src)?;
                 println!("{msg}");
-            } else {
-                let _ = check;
+            } else if check {
                 let res = check_for_update(&cfg).await;
                 println!("Current : v{}", res.current_version);
                 if let Some(ref latest) = res.latest_version {
@@ -2876,6 +2993,85 @@ async fn async_main() -> Result<()> {
                 println!("Detail  : {}", res.detail);
                 if let Some(ref url) = res.release_url {
                     println!("Release : {url}");
+                }
+                if res.update_available {
+                    println!("Upgrade : {} update", cfg.brand.cli_alias);
+                }
+            } else {
+                let res = check_for_update(&cfg).await;
+                println!("Current : v{}", res.current_version);
+                if let Some(ref latest) = res.latest_version {
+                    println!("Latest  : v{latest}");
+                }
+                if res.status == "up_to_date" {
+                    println!("{}", res.detail);
+                    return Ok(());
+                }
+                if !res.update_available {
+                    anyhow::bail!("{}", res.detail);
+                }
+                if runtime.is_container {
+                    let latest = res.latest_version.as_deref().unwrap_or("latest");
+                    anyhow::bail!(
+                        "Running inside a container: rebuild or redeploy the container image with {} v{latest} (or pass `--from-local <binary>`).",
+                        cfg.brand.app_name
+                    );
+                }
+                let latest = res.latest_version.as_deref().unwrap_or("latest");
+                let target = resolve_update_target_path(&cfg, &paths);
+                if is_tty
+                    && !yes
+                    && !prompt_yes_no(
+                        &format!(
+                            "Update {} from v{} to v{latest} at {}? [Y/n] ",
+                            cfg.brand.app_name,
+                            res.current_version,
+                            target.display()
+                        ),
+                        true,
+                    )
+                {
+                    println!("Update cancelled (keeping v{}).", res.current_version);
+                    return Ok(());
+                }
+                let outcome = upgrade_from_github_release(&cfg, &paths).await?;
+                println!("{}", outcome.message);
+
+                let svc = probe_service_status(&cfg);
+                let running_inst = crate::host::instance::read_running_instance(&paths, &cfg);
+                if (svc.installed && svc.active) || running_inst.is_some() {
+                    if is_tty
+                        && !yes
+                        && prompt_yes_no(
+                            &format!(
+                                "Restart running {} daemon now to load v{}? [Y/n] ",
+                                cfg.brand.app_name, outcome.version
+                            ),
+                            true,
+                        )
+                    {
+                        if svc.installed && svc.active {
+                            let msg = service_control(
+                                &cfg,
+                                "restart",
+                                svc.scope.as_deref() == Some("system"),
+                            )?;
+                            println!("{msg}");
+                        } else {
+                            let stop_msg = stop_running_instance(&cfg, &paths)?;
+                            println!("{stop_msg}");
+                            let inst = spawn_background_daemon(&cfg, &paths, &[], false)?;
+                            println!(
+                                "Restarted {} in background (PID {}, Web UI: {}).",
+                                cfg.brand.app_name, inst.pid, inst.ui_url
+                            );
+                        }
+                    } else {
+                        println!(
+                            "Notice: An existing {} daemon is running. Restart it to load v{}: {} restart",
+                            cfg.brand.app_name, outcome.version, cfg.brand.cli_alias
+                        );
+                    }
                 }
             }
         }
@@ -2942,6 +3138,24 @@ async fn async_main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn prompt_yes_no(prompt: &str, default_yes: bool) -> bool {
+    use std::io::Write as _;
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return default_yes;
+    }
+    let ans = line.trim().to_ascii_lowercase();
+    if ans.is_empty() {
+        default_yes
+    } else if default_yes {
+        !ans.starts_with('n')
+    } else {
+        ans.starts_with('y')
+    }
 }
 
 /// RAII fail-open guard: ensures transparent firewall rules and instance locks are always

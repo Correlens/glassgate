@@ -131,6 +131,123 @@ fi
 TARGET_BIN="$INSTALL_DIR/glassgate"
 TARGET_ALIAS="$INSTALL_DIR/ggate"
 
+detect_installed_binary_and_version() {
+  local cand="" out="" ver=""
+  if [[ -x "$TARGET_BIN" ]]; then
+    cand="$TARGET_BIN"
+  elif command -v glassgate >/dev/null 2>&1; then
+    cand="$(command -v glassgate)"
+  fi
+  [[ -n "$cand" && -x "$cand" ]] || return 1
+  out="$("$cand" --no-banner --version 2>/dev/null || "$cand" --version 2>/dev/null || true)"
+  ver="$(printf '%s\n' "$out" | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[-+0-9A-Za-z.]*\).*/\1/p' | head -n 1)"
+  [[ -n "$ver" ]] || return 1
+  printf '%s\t%s\n' "$cand" "$ver"
+}
+
+semver_cmp() {
+  local a="${1#v}" b="${2#v}"
+  local a_core="${a%%[-+]*}" b_core="${b%%[-+]*}"
+  local a_pre=0 b_pre=0
+  [[ "$a" == *-* ]] && a_pre=1
+  [[ "$b" == *-* ]] && b_pre=1
+  local a1 a2 a3 b1 b2 b3
+  IFS='.' read -r a1 a2 a3 <<< "$a_core"
+  IFS='.' read -r b1 b2 b3 <<< "$b_core"
+  a1="${a1:-0}"; a2="${a2:-0}"; a3="${a3:-0}"
+  b1="${b1:-0}"; b2="${b2:-0}"; b3="${b3:-0}"
+  if (( 10#$a1 != 10#$b1 )); then
+    (( 10#$a1 > 10#$b1 )) && echo 1 || echo -1
+    return 0
+  fi
+  if (( 10#$a2 != 10#$b2 )); then
+    (( 10#$a2 > 10#$b2 )) && echo 1 || echo -1
+    return 0
+  fi
+  if (( 10#$a3 != 10#$b3 )); then
+    (( 10#$a3 > 10#$b3 )) && echo 1 || echo -1
+    return 0
+  fi
+  if (( a_pre != b_pre )); then
+    (( a_pre < b_pre )) && echo 1 || echo -1
+    return 0
+  fi
+  echo 0
+}
+
+can_prompt_user() {
+  [[ "$NON_INTERACTIVE" -eq 0 ]] || return 1
+  if [[ "${GLASSGATE_ASSUME_TTY:-0}" == "1" ]]; then
+    return 0
+  fi
+  if [[ -n "$SCRIPT_DIR" && -t 0 ]]; then
+    return 0
+  fi
+  if [[ -z "$SCRIPT_DIR" && -t 1 && -t 2 && -r /dev/tty && -w /dev/tty ]]; then
+    return 0
+  fi
+  return 1
+}
+
+prompt_read() {
+  local prompt_msg="$1" __out_var="$2" reply=""
+  if [[ "${GLASSGATE_ASSUME_TTY:-0}" == "1" ]] || [[ -n "$SCRIPT_DIR" && -t 0 ]]; then
+    read -r -p "$prompt_msg" reply || true
+  else
+    read -r -p "$prompt_msg" reply </dev/tty || true
+  fi
+  printf -v "$__out_var" '%s' "$reply"
+}
+
+confirm_install_or_update() {
+  local new_ver="${1#v}" detected="" existing_bin="" installed_ver="" cmp=0 ans=""
+  [[ -n "$new_ver" ]] || return 0
+  detected="$(detect_installed_binary_and_version || true)"
+  [[ -n "$detected" ]] || return 0
+  IFS=$'\t' read -r existing_bin installed_ver <<< "$detected"
+  [[ -n "$installed_ver" ]] || return 0
+
+  cmp="$(semver_cmp "$new_ver" "$installed_ver")"
+  if [[ "$cmp" -eq 1 ]]; then
+    echo "==> Detected installed Glassgate v${installed_ver} at ${existing_bin} (available: v${new_ver})."
+    if can_prompt_user; then
+      prompt_read "==> Update Glassgate from v${installed_ver} to v${new_ver}? [Y/n] " ans
+      case "${ans:-Y}" in
+        [Nn]*)
+          echo "==> Update cancelled (keeping Glassgate v${installed_ver})."
+          exit 0
+          ;;
+      esac
+    else
+      echo "==> Updating Glassgate v${installed_ver} -> v${new_ver}..."
+    fi
+  elif [[ "$cmp" -eq 0 ]]; then
+    echo "==> Detected Glassgate v${installed_ver} already installed at ${existing_bin}."
+    if can_prompt_user && [[ "$FORCE_BUILD" -eq 0 ]]; then
+      prompt_read "==> Reinstall Glassgate v${installed_ver} and refresh host integrations? [y/N] " ans
+      case "${ans:-N}" in
+        [Yy]*) ;;
+        *)
+          echo "==> Keeping existing Glassgate v${installed_ver}."
+          exit 0
+          ;;
+      esac
+    fi
+  else
+    echo "==> Detected newer Glassgate v${installed_ver} at ${existing_bin} (target: v${new_ver})."
+    if can_prompt_user; then
+      prompt_read "==> Downgrade Glassgate from v${installed_ver} to v${new_ver}? [y/N] " ans
+      case "${ans:-N}" in
+        [Yy]*) ;;
+        *)
+          echo "==> Downgrade cancelled (keeping Glassgate v${installed_ver})."
+          exit 0
+          ;;
+      esac
+    fi
+  fi
+}
+
 # Remote / piped invocation (not inside a local Glassgate checkout)
 if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
   if [[ "$DO_UNINSTALL" -eq 1 ]]; then
@@ -166,6 +283,18 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
         macos_release_error "Could not resolve a valid latest release tag."
       fi
       if [[ -n "$TAG_NAME" ]]; then
+        confirm_install_or_update "$TAG_NAME"
+        HAD_CAP_NET_ADMIN=0
+        GETCAP_BIN="$(find_sbin_tool getcap || true)"
+        if [[ "$REL_OS" == "linux" && -x "$TARGET_BIN" && -n "$GETCAP_BIN" ]]; then
+          if "$GETCAP_BIN" "$TARGET_BIN" 2>/dev/null | grep -q "cap_net_admin"; then
+            HAD_CAP_NET_ADMIN=1
+          fi
+        fi
+        WAS_RUNNING=0
+        if pgrep -x glassgate >/dev/null 2>&1; then
+          WAS_RUNNING=1
+        fi
         TMP_REL="$(mktemp -d)"
         trap 'rm -rf -- "$TMP_REL"' EXIT
         TAR_NAME="glassgate-${TAG_NAME}-${REL_OS}-${REL_ARCH}.tar.gz"
@@ -193,7 +322,11 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
             if curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
               (cd "$TMP_REL" && sha256sum -c "${TAR_NAME}.sha256")
             fi
-            tar -xzf "${TMP_REL}/${TAR_NAME}" -C "$TMP_REL" glassgate
+            if ! tar -xOzf "${TMP_REL}/${TAR_NAME}" glassgate > "${TMP_REL}/glassgate" ||
+               [[ ! -s "${TMP_REL}/glassgate" ]]; then
+              echo "Error: Missing glassgate binary in ${TAR_NAME}; nothing installed." >&2
+              exit 1
+            fi
           fi
           chmod +x "${TMP_REL}/glassgate"
           mkdir -p "$INSTALL_DIR"
@@ -213,18 +346,27 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
           [[ "$TRUST_CA" -eq 1 ]] && REL_INST_ARGS+=(--trust-ca)
           [[ "$PROVISION_TOOLS" -eq 1 ]] && REL_INST_ARGS+=(--provision-tools)
           "$TARGET_BIN" "${REL_INST_ARGS[@]}"
-          if [[ "$REL_OS" == "linux" && "$APPLY_CAPS" == "yes" ]]; then
+          if [[ "$REL_OS" == "linux" ]] && { [[ "$APPLY_CAPS" == "yes" ]] || { [[ "$APPLY_CAPS" == "auto" ]] && [[ "$HAD_CAP_NET_ADMIN" -eq 1 ]]; }; }; then
             SETCAP_BIN="$(find_sbin_tool setcap || true)"
             if [[ -n "$SETCAP_BIN" ]]; then
               if [[ "$(id -u)" -eq 0 ]]; then
                 "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN"
-              elif command -v sudo >/dev/null 2>&1; then
+              elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
                 sudo "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN" || true
+              elif can_prompt_user && command -v sudo >/dev/null 2>&1; then
+                sudo "$SETCAP_BIN" cap_net_admin+eip "$TARGET_BIN" || true
+              else
+                echo "==> Note: Restore CAP_NET_ADMIN for Transparent Host mode: sudo $SETCAP_BIN cap_net_admin+eip $TARGET_BIN"
               fi
             fi
           fi
           echo "==> Installed Glassgate ${TAG_NAME} (${REL_ARCH}) to $TARGET_BIN"
-          echo "    Next: ggate start -d && ggate doctor"
+          if [[ "$WAS_RUNNING" -eq 1 && "$ENABLE_SVC" -eq 0 ]] && [[ -z "${GLASSGATE_CACHE_DIR:-}" && -z "${XDG_CACHE_HOME:-}" ]] && pgrep -x glassgate >/dev/null 2>&1; then
+            echo "==> Notice: An existing glassgate daemon is running. Restart it to load ${TAG_NAME}:"
+            echo "    ggate restart"
+          else
+            echo "    Next: ggate start -d && ggate doctor"
+          fi
           if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
             RC_HINT="$HOME/.bashrc"
             if [[ "$UNAME_S" == "Darwin" || "${SHELL:-}" == */zsh ]]; then
@@ -301,6 +443,11 @@ if [[ "$DO_UNINSTALL" -eq 1 ]]; then
   exit 0
 fi
 
+if [[ -f "$SCRIPT_DIR/VERSION" ]]; then
+  LOCAL_NEW_VER="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")"
+  confirm_install_or_update "$LOCAL_NEW_VER"
+fi
+
 NEEDS_BUILD="$FORCE_BUILD"
 if [[ ! -x "$RELEASE_BIN" ]]; then
   NEEDS_BUILD=1
@@ -344,20 +491,20 @@ if [[ ! -L "$TARGET_ALIAS" || "$(readlink "$TARGET_ALIAS")" != "$TARGET_BIN" ]];
   ln -sfn "$TARGET_BIN" "$TARGET_ALIAS"
 fi
 
-if [[ -t 0 ]] && [[ "$NON_INTERACTIVE" -eq 0 ]]; then
+if can_prompt_user; then
   if [[ "$UNAME_S" == "Linux" ]] && [[ "$APPLY_CAPS" == "auto" ]] && [[ "$HAD_CAP_NET_ADMIN" -eq 0 ]]; then
-    read -r -p "==> Grant CAP_NET_ADMIN (setcap cap_net_admin+eip) for Transparent Host mode? [Y/n] " _ans || true
+    prompt_read "==> Grant CAP_NET_ADMIN (setcap cap_net_admin+eip) for Transparent Host mode? [Y/n] " _ans
     case "${_ans:-Y}" in
       [Yy]*) APPLY_CAPS="yes" ;;
       *) APPLY_CAPS="no" ;;
     esac
   fi
   if [[ "$SERVICE_FLAG_SET" -eq 0 ]]; then
-    read -r -p "==> Configure background daemon & OS autostart on login/boot? [y/N] " _svc || true
+    prompt_read "==> Configure background daemon & OS autostart on login/boot? [y/N] " _svc
     case "${_svc:-N}" in
       [Yy]*)
         AUTOSTART=1
-        read -r -p "==> Enable and start the autostart service now? [Y/n] " _en || true
+        prompt_read "==> Enable and start the autostart service now? [Y/n] " _en
         case "${_en:-Y}" in
           [Yy]*) ENABLE_SVC=1 ;;
         esac

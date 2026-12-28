@@ -1386,18 +1386,22 @@
                     <div class="card-head">
                       <div class="title-with-tip">
                         <h2 class="card-title">Updates &amp; Upgrade</h2>
-                        <button type="button" class="tip-btn" data-tip-title="Version Check &amp; Upgrade" data-tip="Optional read-only check against GitHub Releases. Glassgate never auto-downloads or executes remote code; upgrades are explicit via CLI.">?</button>
+                        <button type="button" class="tip-btn" data-tip-title="Version Check &amp; Upgrade" data-tip="Checks GitHub Releases for newer versions. Upgrades are always explicit (SHA-256 verified) via the button or CLI.">?</button>
                       </div>
                       <button type="button" id="btn-check-update" class="btn btn-sm">Check Now</button>
                     </div>
                     <div id="about-update-status" class="status-banner">Click &ldquo;Check Now&rdquo; to check for a newer release.</div>
                     <div class="step-list mt-12">
                       <div class="step-item">
-                        <div class="step-label"><span class="step-num">1</span><span>Check via CLI</span></div>
+                        <div class="step-label"><span class="step-num">1</span><span>Upgrade from GitHub Releases (SHA-256 verified)</span></div>
+                        <div class="cmd-box"><code id="about-cmd-upgrade">ggate update</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-upgrade">Copy</button></div>
+                      </div>
+                      <div class="step-item">
+                        <div class="step-label"><span class="step-num">2</span><span>Check only via CLI</span></div>
                         <div class="cmd-box"><code id="about-cmd-check">ggate update --check</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-check">Copy</button></div>
                       </div>
                       <div class="step-item">
-                        <div class="step-label"><span class="step-num">2</span><span>Upgrade in-place from a local build</span></div>
+                        <div class="step-label"><span class="step-num">3</span><span>Upgrade in-place from a local build</span></div>
                         <div class="cmd-box"><code id="about-cmd-local">ggate update --from-local ./target/release/glassgate</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-local">Copy</button></div>
                       </div>
                     </div>

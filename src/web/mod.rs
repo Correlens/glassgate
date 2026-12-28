@@ -304,6 +304,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/pcap/frames", get(api_pcap_frames))
         .route("/api/pcap/frame/{num}", get(api_pcap_frame))
         .route("/api/update/check", get(api_update_check))
+        .route("/api/update/apply", post(api_update_apply))
         // WebSocket live feed
         .route("/ws/flows", get(ws_flows))
         // Embedded offline SPA assets
@@ -879,7 +880,11 @@ async fn api_control_routing(
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let paths = state.paths.clone();
     match body.mode.to_ascii_lowercase().as_str() {
         "direct" => {
@@ -1225,7 +1230,11 @@ async fn api_control_ca(
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let paths = state.paths.clone();
     let op = match body.action.to_ascii_lowercase().as_str() {
         "install" => PrivilegedOp::CaInstall {
@@ -1278,7 +1287,11 @@ async fn api_control_rollback(
         return forbidden_origin();
     }
     let include_ca = body.map(|b| b.include_ca).unwrap_or(false);
-    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let paths = state.paths.clone();
     match run_priv_blocking(PrivilegedOp::Rollback { include_ca }, cfg, paths).await {
         Ok(out) => {
@@ -1331,7 +1344,11 @@ async fn api_doctor_fix(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     if !check_same_origin(&headers) {
         return forbidden_origin();
     }
-    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let paths = state.paths.clone();
     match tokio::task::spawn_blocking(move || {
         let pruned = crate::host::doctor::prune_drifted_manifest_entries(&cfg, &paths)?;
@@ -3785,6 +3802,51 @@ async fn api_update_check(State(state): State<Arc<AppState>>, headers: HeaderMap
     let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let res = crate::host::updater::check_for_update(&cfg).await;
     Json(res).into_response()
+}
+
+async fn api_update_apply(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    if !check_same_origin(&headers) {
+        return forbidden_origin();
+    }
+    if crate::host::privilege::detect_container() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "Container deployments should be upgraded by redeploying or pinning the container binary rather than mutating the running container."
+            })),
+        )
+            .into_response();
+    }
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let paths = state.paths.clone();
+    match crate::host::updater::upgrade_from_github_release(&cfg, &paths).await {
+        Ok(outcome) => Json(json!({
+            "ok": true,
+            "previous_version": outcome.previous_version,
+            "version": outcome.version,
+            "asset_name": outcome.asset_name,
+            "sha256": outcome.sha256,
+            "target": outcome.target,
+            "message": outcome.message,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "error": e.to_string(),
+            })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
