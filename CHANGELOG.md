@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.7] - 2026-12-29
+
+### Added
+
+- **Direct SHA-256-verified GitHub Release upgrades (`ggate update` & Web UI)**: `ggate update` now downloads the matching Linux/macOS release archive and `.sha256` checksum from `Correlens/glassgate`, verifies SHA-256 before in-memory tar extraction and atomic swap (preserving Linux `CAP_NET_ADMIN` guidance/capabilities and offering to restart a running daemon), strips `Authorization` across cross-origin CDN redirects, and exposes an explicit **Upgrade** action in the Web UI's **About & Updates** card (disabled for container deployments).
+- **Installed-version detection & update prompts in `install.sh` and `ggate install`**: Running `install.sh` (remote one-liner or local checkout) or `ggate install` now detects any currently installed Glassgate version before downloading or compiling and prompts interactively to update, reinstall, or cancel (honoring `-y`/`--yes` and non-interactive pipes cleanly).
+
+### Fixed
+
+- **Updater self-interception in Transparent Mode**: Wired `cfg.socket_mark` (`SO_MARK = 0x1337`) and resolved-address SSRF/loop guards into `src/host/updater.rs` so `"Check Now"` and `ggate update` bypass transparent `nftables` self-redirection instead of failing with `Could not reach api.github.com (tls handshake)` in Transparent Container and Transparent Host modes.
+
 ## [0.5.6] - 2026-12-28
 
 ### Security
