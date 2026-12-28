@@ -66,7 +66,14 @@ pub(super) async fn handle_socks5_conn(
     }
 
     let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let ev = evaluate_policy(&pol, &host, Some(&proc_info.name), None, None);
+    let ev = crate::policy::evaluate_policy_with_port(
+        &pol,
+        &host,
+        Some(&proc_info.name),
+        None,
+        None,
+        (peer.port() > 0).then_some(peer.port()),
+    );
     if !ev.allowed {
         stream
             .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -191,6 +198,15 @@ pub(super) async fn handle_transparent_conn(
     if Some(orig) == local_addr || (orig.ip().is_loopback() && orig.port() == listen_port) {
         anyhow::bail!("refusing direct un-redirected or self-loop connection to {orig}");
     }
+    handle_transparent_conn_with_orig(stream, peer, orig, ctx).await
+}
+
+pub(crate) async fn handle_transparent_conn_with_orig(
+    stream: TcpStream,
+    peer: SocketAddr,
+    orig: SocketAddr,
+    ctx: Arc<ProxyContext>,
+) -> Result<()> {
     let proc_info = if ctx.skip_proc_lookup {
         ProcessInfo::default()
     } else {
@@ -293,29 +309,6 @@ pub(super) async fn handle_transparent_conn(
             .await;
         }
         if ctx.is_session_passthrough_scoped(&sni, parse_tls_client_profile(peeked)) {
-            let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let ev = evaluate_policy(&pol, &sni, Some(&proc_info.name), Some(&sni), None);
-            if !ev.allowed {
-                record_simple_flow(
-                    &ctx,
-                    &proc_info,
-                    peer,
-                    "TLS",
-                    "CONNECT",
-                    "https",
-                    &sni,
-                    &sni,
-                    "/",
-                    &orig_ip,
-                    orig_port,
-                    403,
-                    &ev.verdict,
-                    &ev.rule_name,
-                    &ev.reason,
-                    false,
-                );
-                return Ok(());
-            }
             return splice_passthrough_labeled(
                 stream,
                 &orig_ip,

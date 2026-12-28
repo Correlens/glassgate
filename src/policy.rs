@@ -858,12 +858,15 @@ pub fn evaluate_policy_with_port(
     path: Option<&str>,
     src_port: Option<u16>,
 ) -> EvalResult {
-    let host_clean = host
-        .trim()
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let raw_host = host.trim();
+    let host_no_port = if let Some(rest) = raw_host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else if raw_host.parse::<IpAddr>().is_ok() {
+        raw_host
+    } else {
+        raw_host.split(':').next().unwrap_or("")
+    };
+    let host_clean = host_no_port.to_ascii_lowercase();
     let proc_clean = process_name.unwrap_or("").trim();
     let enforce = policy.mode == "enforce";
 

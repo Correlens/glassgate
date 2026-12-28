@@ -281,7 +281,7 @@
   function verdictBadge(v) {
     const cls = v === 'BLOCKED' ? 'badge badge-danger'
       : v === 'SINKHOLED' ? 'badge badge-purple'
-      : v === 'DLP_ALERT' ? 'badge badge-warn'
+      : (v === 'DLP_ALERT' || v === 'AUDIT_VIOLATION') ? 'badge badge-warn'
       : v === 'PASSTHROUGH' ? 'badge badge-primary'
       : v === 'ERROR' ? 'badge badge-danger'
       : 'badge badge-ok';

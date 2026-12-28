@@ -57,6 +57,71 @@ pub struct DoctorReport {
     pub what_was_done: Vec<String>,
 }
 
+pub(crate) fn evaluate_os_ca_doctor_check(
+    ca_cert: &Path,
+    ca_exists: bool,
+    sys_ca_installed: Option<&str>,
+    is_container: bool,
+    has_os_trust_store: bool,
+    cli_alias: &str,
+) -> DoctorCheck {
+    if ca_exists && let Some(installed_path) = sys_ca_installed {
+        return DoctorCheck {
+            category: "tls".into(),
+            name: "Root CA Certificate (OS Store)".into(),
+            status: CheckStatus::Pass,
+            detail: format!(
+                "Present at {} (OS system trust store: {installed_path})",
+                ca_cert.display()
+            ),
+            remediation: None,
+        };
+    }
+    if is_container {
+        let detail = if ca_exists {
+            if has_os_trust_store {
+                format!(
+                    "Present at {} (OS system trust store: not installed; container routers do not need to trust their own CA - install ca.crt in client containers)",
+                    ca_cert.display()
+                )
+            } else {
+                format!(
+                    "Present at {} (container without an OS trust store: router does not need to trust its own CA - install ca.crt in client containers)",
+                    ca_cert.display()
+                )
+            }
+        } else {
+            format!(
+                "Not generated yet (expected at {}; container routers do not need OS self-trust)",
+                ca_cert.display()
+            )
+        };
+        return DoctorCheck {
+            category: "tls".into(),
+            name: "Root CA Certificate (OS Store)".into(),
+            status: CheckStatus::Info,
+            detail,
+            remediation: None,
+        };
+    }
+    DoctorCheck {
+        category: "tls".into(),
+        name: "Root CA Certificate (OS Store)".into(),
+        status: CheckStatus::Warn,
+        detail: if ca_exists {
+            format!(
+                "Present at {} (OS system trust store: not installed)",
+                ca_cert.display()
+            )
+        } else {
+            format!("Not generated yet (expected at {})", ca_cert.display())
+        },
+        remediation: Some(format!(
+            "Trust CA in OS + browsers via `{cli_alias} ca install` (or click 'Trust System & Browsers CA' in Control Center)."
+        )),
+    }
+}
+
 pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
     let runtime = RuntimeContext::probe(&cfg.brand.slug);
     let mut checks = Vec::new();
@@ -204,36 +269,15 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
 
     let ca_exists = paths.ca_cert.exists() && paths.ca_key.exists();
     let ca_trust = crate::proxy::ca::probe_ca_trust_status(paths, &cfg.brand.slug);
-    let sys_ca_installed = ca_trust.system_ca_path.clone();
-    checks.push(DoctorCheck {
-        category: "tls".into(),
-        name: "Root CA Certificate (OS Store)".into(),
-        status: if ca_exists && sys_ca_installed.is_some() {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Warn
-        },
-        detail: if ca_exists {
-            format!(
-                "Present at {} (OS system trust store: {})",
-                paths.ca_cert.display(),
-                sys_ca_installed.as_deref().unwrap_or("not installed")
-            )
-        } else {
-            format!(
-                "Not generated yet (expected at {})",
-                paths.ca_cert.display()
-            )
-        },
-        remediation: if sys_ca_installed.is_none() {
-            Some(format!(
-                "Trust CA in OS + browsers via `{} ca install` (or click 'Trust System & Browsers CA' in Control Center).",
-                cfg.brand.cli_alias
-            ))
-        } else {
-            None
-        },
-    });
+    let has_os_store = crate::proxy::ca::has_supported_os_trust_store();
+    checks.push(evaluate_os_ca_doctor_check(
+        &paths.ca_cert,
+        ca_exists,
+        ca_trust.system_ca_path.as_deref(),
+        runtime.is_container,
+        has_os_store,
+        &cfg.brand.cli_alias,
+    ));
 
     if !runtime.is_container {
         let browsers_desc = if ca_trust.detected_browsers.is_empty() {

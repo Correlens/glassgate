@@ -127,7 +127,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
                     "host": { "type": "string" },
                     "path": { "type": "string" },
                     "process": { "type": "string" },
-                    "verdict": { "type": "string", "enum": ["ALLOWED", "BLOCKED", "SINKHOLED", "DLP_ALERT", "PASSTHROUGH", "ERROR", "REWRITTEN"] },
+                    "verdict": { "type": "string", "enum": ["ALLOWED", "BLOCKED", "AUDIT_VIOLATION", "SINKHOLED", "DLP_ALERT", "PASSTHROUGH", "ERROR", "REWRITTEN"] },
                     "method": { "type": "string" },
                     "dissector": { "type": "string" },
                     "status_code": { "type": "integer" },

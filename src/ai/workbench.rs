@@ -859,7 +859,14 @@ pub fn parse_and_validate_query_translation(
         let vu = v.trim().to_ascii_uppercase();
         lf.verdict = if matches!(
             vu.as_str(),
-            "ALLOWED" | "BLOCKED" | "DLP_ALERT" | "PASSTHROUGH" | "ERROR" | "REWRITTEN"
+            "ALLOWED"
+                | "BLOCKED"
+                | "AUDIT_VIOLATION"
+                | "SINKHOLED"
+                | "DLP_ALERT"
+                | "PASSTHROUGH"
+                | "ERROR"
+                | "REWRITTEN"
         ) {
             Some(vu)
         } else {

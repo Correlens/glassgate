@@ -179,7 +179,7 @@ fn read_cap_eff() -> Option<u64> {
     None
 }
 
-fn detect_container() -> bool {
+pub fn detect_container() -> bool {
     if std::env::var(format!("{}_CONTAINER", env!("BRAND_ENV_PREFIX")))
         .ok()
         .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))

@@ -117,7 +117,6 @@ fn test_xdg_cache_and_manifest_rollback() {
     assert!(paths.config_file.exists());
     let _ = std::fs::remove_dir_all(base);
 }
-
 #[test]
 fn test_privilege_sanitization_polkit_and_doctor() {
     use crate::brand::render_banner;
@@ -10211,3 +10210,759 @@ async fn test_ai_chat_partial_tool_trace_mask_secrets_and_stream() {
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[test]
+fn test_passthrough_policy_helper_allow_deny_audit_direct_ip_and_source_ports() {
+    use crate::policy::{ServiceMatch, ServiceRule};
+    use crate::proxy::evaluate_passthrough_policy;
+
+    // 1. Allowlisted SNI hostname must pass even when connect_host is an IP and block_direct_ip is true
+    let mut pol = EgressPolicy {
+        enabled: true,
+        mode: "enforce".into(),
+        default_action: "block".into(),
+        allowed_domains: vec!["example.com".into()],
+        ..EgressPolicy::default()
+    };
+    pol.mitigations.block_direct_ip = true;
+
+    let ev_sni_ok =
+        evaluate_passthrough_policy(&pol, "93.184.216.34", "example.com", Some("curl"), 51234);
+    assert!(ev_sni_ok.allowed);
+    assert_eq!(ev_sni_ok.verdict, "ALLOWED");
+
+    // 2. Un-allowlisted SNI hostname must stay BLOCKED even when block_direct_ip=false and IP is allowlisted
+    let mut pol_no_ip_block = pol.clone();
+    pol_no_ip_block.mitigations.block_direct_ip = false;
+    pol_no_ip_block.allowed_domains.push("93.184.216.34".into());
+    let ev_sni_deny = evaluate_passthrough_policy(
+        &pol_no_ip_block,
+        "93.184.216.34",
+        "unlisted.example.com",
+        Some("curl"),
+        51234,
+    );
+    assert!(!ev_sni_deny.allowed);
+    assert_eq!(ev_sni_deny.verdict, "BLOCKED");
+
+    // 3. Direct IPv4 and IPv6 connections with block_direct_ip on/off
+    let ev_ip_block =
+        evaluate_passthrough_policy(&pol, "194.108.117.16", "194.108.117.16", Some("ssh"), 51234);
+    assert!(!ev_ip_block.allowed);
+    assert_eq!(ev_ip_block.verdict, "BLOCKED");
+    assert_eq!(ev_ip_block.rule_name, "mitigation:block_direct_ip");
+
+    let ev_ipv6_block =
+        evaluate_passthrough_policy(&pol, "2001:db8::1", "2001:db8::1", Some("ssh"), 51234);
+    assert!(!ev_ipv6_block.allowed);
+    assert_eq!(ev_ipv6_block.verdict, "BLOCKED");
+    assert_eq!(ev_ipv6_block.rule_name, "mitigation:block_direct_ip");
+
+    let ev_ip_default_block = evaluate_passthrough_policy(
+        &pol_no_ip_block,
+        "194.108.117.16",
+        "194.108.117.16",
+        Some("ssh"),
+        51234,
+    );
+    assert!(!ev_ip_default_block.allowed);
+    assert_eq!(ev_ip_default_block.verdict, "BLOCKED");
+    assert_eq!(ev_ip_default_block.rule_name, "default_block");
+
+    pol_no_ip_block
+        .allowed_domains
+        .push("194.108.117.16".into());
+    let ev_ip_allow = evaluate_passthrough_policy(
+        &pol_no_ip_block,
+        "194.108.117.16",
+        "194.108.117.16",
+        Some("ssh"),
+        51234,
+    );
+    assert!(ev_ip_allow.allowed);
+    assert_eq!(ev_ip_allow.verdict, "ALLOWED");
+
+    // 4. Audit mode returns allowed=true with verdict=AUDIT_VIOLATION
+    let mut pol_audit = pol.clone();
+    pol_audit.mode = "audit".into();
+    let ev_audit = evaluate_passthrough_policy(
+        &pol_audit,
+        "194.108.117.16",
+        "194.108.117.16",
+        Some("ssh"),
+        51234,
+    );
+    assert!(ev_audit.allowed);
+    assert_eq!(ev_audit.verdict, "AUDIT_VIOLATION");
+    assert_eq!(ev_audit.rule_name, "mitigation:block_direct_ip");
+
+    // 5. Client source_ports and process-scoped service matching
+    let mut pol_svc = EgressPolicy {
+        enabled: true,
+        mode: "enforce".into(),
+        default_action: "allow".into(),
+        services: vec![
+            ServiceRule {
+                name: "ssh_guard".into(),
+                enabled: true,
+                matcher: ServiceMatch {
+                    processes: Vec::new(),
+                    source_ports: vec![22],
+                },
+                allowed_domains: vec!["only-svc.example".into()],
+                ..ServiceRule::default()
+            },
+            ServiceRule {
+                name: "strix_agent".into(),
+                enabled: true,
+                matcher: ServiceMatch {
+                    processes: vec!["strix".into()],
+                    source_ports: Vec::new(),
+                },
+                allowed_domains: vec!["allowed.example".into()],
+                ..ServiceRule::default()
+            },
+        ],
+        ..EgressPolicy::default()
+    };
+    pol_svc.mitigations.block_direct_ip = false;
+
+    // Client source port 51234 must NOT trigger source_ports: [22]
+    let ev_src_other = evaluate_passthrough_policy(
+        &pol_svc,
+        "194.108.117.16",
+        "194.108.117.16",
+        Some("other"),
+        51234,
+    );
+    assert!(ev_src_other.allowed);
+    assert_eq!(ev_src_other.rule_name, "default_allow");
+
+    // Client source port 22 MUST trigger source_ports: [22]
+    let ev_src_match = evaluate_passthrough_policy(
+        &pol_svc,
+        "194.108.117.16",
+        "194.108.117.16",
+        Some("other"),
+        22,
+    );
+    assert!(!ev_src_match.allowed);
+    assert_eq!(ev_src_match.verdict, "BLOCKED");
+    assert_eq!(ev_src_match.rule_name, "ssh_guard");
+
+    // Process-scoped service allows only its allowlisted domain
+    let ev_proc_ok = evaluate_passthrough_policy(
+        &pol_svc,
+        "93.184.216.34",
+        "allowed.example",
+        Some("strix"),
+        51234,
+    );
+    assert!(ev_proc_ok.allowed);
+    assert_eq!(ev_proc_ok.rule_name, "strix_agent");
+
+    let ev_proc_deny = evaluate_passthrough_policy(
+        &pol_svc,
+        "93.184.216.34",
+        "other.example",
+        Some("strix"),
+        51234,
+    );
+    assert!(!ev_proc_deny.allowed);
+    assert_eq!(ev_proc_deny.verdict, "BLOCKED");
+    assert_eq!(ev_proc_deny.rule_name, "strix_agent");
+}
+
+#[tokio::test]
+async fn test_transparent_raw_tcp_banners_delayed_http_and_non_http_policy() {
+    use crate::proxy::{TransparentCaptureMode, handle_transparent_conn_with_orig};
+
+    let paths = temp_paths();
+
+    // Upstream A: server-speaks-first (SSH-like banner)
+    let ssh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ssh_addr = ssh_listener.local_addr().unwrap();
+    let ssh_task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = ssh_listener.accept().await {
+            tokio::spawn(async move {
+                let _ = s.write_all(b"SSH-2.0-TestBanner\r\n").await;
+                let _ = s.flush().await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    // Upstream B: HTTP/raw server responding 302 on GET or 400 on leading NUL byte
+    let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = http_listener.local_addr().unwrap();
+    let http_task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = http_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                if let Ok(n) = s.read(&mut buf).await
+                    && n > 0
+                {
+                    if buf[..n].starts_with(b"GET ") {
+                        let _ = s
+                            .write_all(
+                                b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    } else {
+                        let _ = s
+                            .write_all(
+                                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    }
+                    let _ = s.flush().await;
+                }
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.http_proxy_port = 0;
+    cfg.socks5_port = 0;
+    cfg.transparent_port = 0;
+    cfg.ui_port = 0;
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let collector = FlowCollector::new(paths.clone(), 200, 100, LoggingMode::Flagged);
+    let mut pol = EgressPolicy {
+        enabled: true,
+        mode: "enforce".into(),
+        default_action: "block".into(),
+        ..EgressPolicy::default()
+    };
+    pol.mitigations.block_direct_ip = true;
+    let policy_lock = Arc::new(RwLock::new(pol));
+
+    let ctx = Arc::new(ProxyContext {
+        config: Arc::new(RwLock::new(cfg)),
+        policy: policy_lock.clone(),
+        rewrites: Arc::new(RwLock::new(Vec::new())),
+        custom_rules: Arc::new(RwLock::new(Vec::new())),
+        collector: collector.clone(),
+        ca,
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 3,
+        capture_mode: TransparentCaptureMode::Auto,
+        skip_proc_lookup: true,
+        strict_ports: true,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+
+    async fn run_one(
+        ctx: Arc<ProxyContext>,
+        orig: std::net::SocketAddr,
+    ) -> (TcpStream, tokio::task::JoinHandle<()>) {
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (stream, peer) = proxy_listener.accept().await.unwrap();
+            let _ = handle_transparent_conn_with_orig(stream, peer, orig, ctx).await;
+        });
+        let client = TcpStream::connect(proxy_addr).await.unwrap();
+        (client, handle)
+    }
+
+    // 1. Server-speaks-first to un-allowlisted IP -> BLOCKED, no banner returned
+    let (mut cli1, h1) = run_one(ctx.clone(), ssh_addr).await;
+    let mut out1 = Vec::new();
+    let _ = cli1.read_to_end(&mut out1).await;
+    drop(cli1);
+    let _ = h1.await;
+    assert!(
+        out1.is_empty(),
+        "blocked server-speaks-first must return no banner, got: {:?}",
+        String::from_utf8_lossy(&out1)
+    );
+    collector.flush_persistence();
+    let flows1 = collector.list_flows_full(10, false);
+    assert_eq!(flows1[0].verdict, "BLOCKED");
+    assert_eq!(flows1[0].rule_name, "mitigation:block_direct_ip");
+    assert!(!flows1[0].passthrough);
+    let viol_log = std::fs::read_to_string(&paths.violations_log).unwrap_or_default();
+    assert!(
+        viol_log.contains("[BLOCKED]"),
+        "expected [BLOCKED] in egress-violations.log, got: {viol_log}"
+    );
+
+    // 2. Delayed HTTP (> 300ms PROTOCOL_PEEK_TIMEOUT) to un-allowlisted IP -> BLOCKED, no 302
+    let (mut cli2, h2) = run_one(ctx.clone(), http_addr).await;
+    tokio::time::sleep(std::time::Duration::from_millis(380)).await;
+    let _ = cli2
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await;
+    let mut out2 = Vec::new();
+    let _ = cli2.read_to_end(&mut out2).await;
+    drop(cli2);
+    let _ = h2.await;
+    assert!(
+        out2.is_empty(),
+        "delayed HTTP to blocked IP must not reach upstream, got: {:?}",
+        String::from_utf8_lossy(&out2)
+    );
+    assert_eq!(collector.list_flows_full(1, false)[0].verdict, "BLOCKED");
+
+    // 3. Non-HTTP first byte (\x00) to un-allowlisted IP -> BLOCKED, no 400 from upstream
+    let (mut cli3, h3) = run_one(ctx.clone(), http_addr).await;
+    let _ = cli3
+        .write_all(b"\x00GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await;
+    let mut out3 = Vec::new();
+    let _ = cli3.read_to_end(&mut out3).await;
+    drop(cli3);
+    let _ = h3.await;
+    assert!(
+        out3.is_empty(),
+        "non-HTTP first byte to blocked IP must not reach upstream, got: {:?}",
+        String::from_utf8_lossy(&out3)
+    );
+    assert_eq!(collector.list_flows_full(1, false)[0].verdict, "BLOCKED");
+
+    // 4. Audit mode: banner relayed, verdict is AUDIT_VIOLATION, written to violations log
+    policy_lock.write().unwrap().mode = "audit".into();
+    let (mut cli4, h4) = run_one(ctx.clone(), ssh_addr).await;
+    let mut out4 = Vec::new();
+    let _ = cli4.read_to_end(&mut out4).await;
+    drop(cli4);
+    let _ = h4.await;
+    assert_eq!(out4, b"SSH-2.0-TestBanner\r\n");
+    collector.flush_persistence();
+    let flow4 = &collector.list_flows_full(1, false)[0];
+    assert_eq!(flow4.verdict, "AUDIT_VIOLATION");
+    assert_eq!(flow4.rule_name, "mitigation:block_direct_ip");
+    let viol_log_audit = std::fs::read_to_string(&paths.violations_log).unwrap_or_default();
+    assert!(
+        viol_log_audit.contains("[AUDIT_VIOLATION]"),
+        "expected [AUDIT_VIOLATION] in egress-violations.log, got: {viol_log_audit}"
+    );
+
+    // 5. Allowlisted IP with block_direct_ip=false: banner relayed, verdict is PASSTHROUGH
+    {
+        let mut p = policy_lock.write().unwrap();
+        p.mode = "enforce".into();
+        p.mitigations.block_direct_ip = false;
+        p.allowed_domains = vec!["127.0.0.1".into()];
+    }
+    let (mut cli5, h5) = run_one(ctx.clone(), ssh_addr).await;
+    let mut out5 = Vec::new();
+    let _ = cli5.read_to_end(&mut out5).await;
+    drop(cli5);
+    let _ = h5.await;
+    assert_eq!(out5, b"SSH-2.0-TestBanner\r\n");
+    let flow5 = &collector.list_flows_full(1, false)[0];
+    assert_eq!(flow5.verdict, "PASSTHROUGH");
+    assert!(flow5.passthrough);
+    assert_eq!(flow5.rule_name, "global");
+
+    ssh_task.abort();
+    http_task.abort();
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[tokio::test]
+async fn test_transparent_tls_passthrough_ignore_hosts_session_and_modes() {
+    use crate::proxy::{TransparentCaptureMode, handle_transparent_conn_with_orig};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let paths = temp_paths();
+
+    // Upstream HTTPS server with its own self-signed cert (NOT signed by Glassgate's MITM CA)
+    let up_cert = rcgen::generate_simple_self_signed(vec![
+        "allowed.example.test".to_string(),
+        "blocked.example.test".to_string(),
+    ])
+    .unwrap();
+    let up_cert_der = CertificateDer::from(up_cert.cert.der().to_vec());
+    let up_key_der =
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(up_cert.key_pair.serialize_der()));
+    let up_srv_cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![up_cert_der.clone()], up_key_der)
+        .unwrap();
+    let up_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(up_srv_cfg));
+    let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_listener.local_addr().unwrap();
+    let up_task = tokio::spawn(async move {
+        while let Ok((tcp, _)) = up_listener.accept().await {
+            let acc = up_acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acc.accept(tcp).await else {
+                    return;
+                };
+                let mut req_buf = [0u8; 1024];
+                if let Ok(n) = tls.read(&mut req_buf).await
+                    && n > 0
+                {
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\npassthrough-200",
+                        )
+                        .await;
+                    let _ = tls.flush().await;
+                }
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+
+    // Client trusts ONLY the upstream server's cert (proves genuine TLS passthrough, not MITM)
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(up_cert_der).unwrap();
+    let cli_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tls_connector = tokio_rustls::TlsConnector::from(Arc::new(cli_cfg));
+
+    let make_ctx = |mode: TransparentCaptureMode,
+                    ignore_hosts: Vec<String>,
+                    pol: EgressPolicy|
+     -> Arc<ProxyContext> {
+        let mut cfg = AppConfig::default();
+        cfg.http_proxy_port = 0;
+        cfg.socks5_port = 0;
+        cfg.transparent_port = 0;
+        cfg.ui_port = 0;
+        cfg.ignore_hosts = ignore_hosts;
+        let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+        let collector = FlowCollector::new(paths.clone(), 100, 50, LoggingMode::Memory);
+        Arc::new(ProxyContext {
+            config: Arc::new(RwLock::new(cfg)),
+            policy: Arc::new(RwLock::new(pol)),
+            rewrites: Arc::new(RwLock::new(Vec::new())),
+            custom_rules: Arc::new(RwLock::new(Vec::new())),
+            collector,
+            ca,
+            proc_map: Arc::new(ProcessMapper::new(5)),
+            tls_client_h1: ProxyContext::build_tls_connector_h1(),
+            tls_client_h2: ProxyContext::build_tls_connector_h2(),
+            tls_client_raw: ProxyContext::build_tls_connector_raw(),
+            session_passthrough: Arc::new(dashmap::DashSet::new()),
+            tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+            tls_fail_threshold: 3,
+            capture_mode: mode,
+            skip_proc_lookup: true,
+            strict_ports: true,
+            pools: Arc::new(crate::proxy::ProxyPools::default()),
+        })
+    };
+
+    async fn probe_tls(
+        ctx: Arc<ProxyContext>,
+        orig: std::net::SocketAddr,
+        connector: &tokio_rustls::TlsConnector,
+        sni: &str,
+    ) -> Result<String, String> {
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (stream, peer) = proxy_listener.accept().await.unwrap();
+            let _ = handle_transparent_conn_with_orig(stream, peer, orig, ctx).await;
+        });
+        let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+        let server_name = ServerName::try_from(sni.to_string()).unwrap();
+        let res = match connector.connect(server_name, tcp).await {
+            Ok(mut tls) => {
+                let req = format!("GET / HTTP/1.1\r\nHost: {sni}\r\nConnection: close\r\n\r\n");
+                let _ = tls.write_all(req.as_bytes()).await;
+                let _ = tls.flush().await;
+                let mut body = Vec::new();
+                let _ = tls.read_to_end(&mut body).await;
+                Ok(String::from_utf8_lossy(&body).into_owned())
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = handle.await;
+        res
+    }
+
+    let mut strict_pol = EgressPolicy {
+        enabled: true,
+        mode: "enforce".into(),
+        default_action: "block".into(),
+        allowed_domains: vec!["allowed.example.test".into()],
+        ..EgressPolicy::default()
+    };
+    strict_pol.mitigations.block_direct_ip = true;
+
+    // 1. ignore_hosts + allowlisted SNI + block_direct_ip: true MUST pass through with 200 OK
+    let ctx_ignore = make_ctx(
+        TransparentCaptureMode::Auto,
+        vec!["allowed.example.test".into(), "blocked.example.test".into()],
+        strict_pol.clone(),
+    );
+    let ok_resp = probe_tls(
+        ctx_ignore.clone(),
+        up_addr,
+        &tls_connector,
+        "allowed.example.test",
+    )
+    .await
+    .expect("allowlisted ignore_hosts TLS must pass through even with block_direct_ip=true");
+    assert!(ok_resp.contains("passthrough-200"), "got: {ok_resp}");
+    let f_ok = &ctx_ignore.collector.list_flows_full(1, false)[0];
+    assert_eq!(f_ok.verdict, "PASSTHROUGH");
+    assert_eq!(f_ok.host, "allowed.example.test");
+    assert!(f_ok.passthrough);
+
+    // 2. ignore_hosts + un-allowlisted SNI MUST stay BLOCKED even if block_direct_ip=false & IP allowlisted
+    {
+        let mut p = ctx_ignore.policy.write().unwrap();
+        p.mitigations.block_direct_ip = false;
+        p.allowed_domains.push("127.0.0.1".into());
+    }
+    assert!(
+        probe_tls(
+            ctx_ignore.clone(),
+            up_addr,
+            &tls_connector,
+            "blocked.example.test"
+        )
+        .await
+        .is_err(),
+        "un-allowlisted SNI in ignore_hosts must be blocked"
+    );
+    let f_blk = &ctx_ignore.collector.list_flows_full(1, false)[0];
+    assert_eq!(f_blk.verdict, "BLOCKED");
+    assert_eq!(f_blk.host, "blocked.example.test");
+    assert!(!f_blk.passthrough);
+
+    // 3. session_passthrough (auto_passthrough): SNI evaluated properly with block_direct_ip on & off
+    let ctx_sess = make_ctx(TransparentCaptureMode::Auto, Vec::new(), strict_pol.clone());
+    ctx_sess
+        .session_passthrough
+        .insert("allowed.example.test".to_string());
+    ctx_sess
+        .session_passthrough
+        .insert("blocked.example.test".to_string());
+    let sess_ok = probe_tls(
+        ctx_sess.clone(),
+        up_addr,
+        &tls_connector,
+        "allowed.example.test",
+    )
+    .await
+    .expect("allowlisted session_passthrough TLS must pass through");
+    assert!(sess_ok.contains("passthrough-200"));
+    assert_eq!(
+        ctx_sess.collector.list_flows_full(1, false)[0].verdict,
+        "PASSTHROUGH"
+    );
+
+    {
+        let mut p = ctx_sess.policy.write().unwrap();
+        p.mitigations.block_direct_ip = false;
+        p.allowed_domains.push("127.0.0.1".into());
+    }
+    assert!(
+        probe_tls(
+            ctx_sess.clone(),
+            up_addr,
+            &tls_connector,
+            "blocked.example.test"
+        )
+        .await
+        .is_err(),
+        "un-allowlisted session_passthrough SNI must be blocked even when IP is allowlisted"
+    );
+    assert_eq!(
+        ctx_sess.collector.list_flows_full(1, false)[0].verdict,
+        "BLOCKED"
+    );
+
+    // 4. HttpOnly and RawTcp capture modes evaluate SNI policy
+    for mode in [
+        TransparentCaptureMode::HttpOnly,
+        TransparentCaptureMode::RawTcp,
+    ] {
+        let ctx_mode = make_ctx(mode, Vec::new(), strict_pol.clone());
+        let mode_ok = probe_tls(
+            ctx_mode.clone(),
+            up_addr,
+            &tls_connector,
+            "allowed.example.test",
+        )
+        .await
+        .expect("allowlisted SNI must pass through in HttpOnly/RawTcp mode");
+        assert!(mode_ok.contains("passthrough-200"));
+        assert_eq!(
+            ctx_mode.collector.list_flows_full(1, false)[0].verdict,
+            "PASSTHROUGH"
+        );
+
+        assert!(
+            probe_tls(
+                ctx_mode.clone(),
+                up_addr,
+                &tls_connector,
+                "blocked.example.test"
+            )
+            .await
+            .is_err(),
+            "un-allowlisted SNI must be blocked in HttpOnly/RawTcp mode"
+        );
+        assert_eq!(
+            ctx_mode.collector.list_flows_full(1, false)[0].verdict,
+            "BLOCKED"
+        );
+    }
+
+    up_task.abort();
+    let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+}
+
+#[test]
+fn test_container_ca_install_and_doctor_with_and_without_os_trust_store() {
+    use crate::host::doctor::{CheckStatus, evaluate_os_ca_doctor_check};
+    use crate::host::manifest::SystemManifest;
+    use crate::proxy::ca::{
+        OsCaInstallOutcome, has_supported_os_trust_store_in, install_linux_os_ca_with_stores,
+        report_for_skipped_container_ca,
+    };
+
+    let paths = temp_paths();
+    let cfg = AppConfig::default();
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let base = paths.config_dir.parent().unwrap();
+
+    // 1. Container WITH a supported OS trust store (e.g. devcontainer with ca-certificates) MUST install
+    let store_dir = base.join("mock-ca-certificates");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store_str = store_dir.to_string_lossy().to_string();
+    let present_stores: [(&str, &str, &[&str], &str); 1] =
+        [(store_str.as_str(), "true", &[], "Debian/Ubuntu")];
+    assert!(has_supported_os_trust_store_in(&present_stores));
+
+    let installed = install_linux_os_ca_with_stores(
+        &ca.cert_path,
+        &cfg.brand.slug,
+        Some(&paths.manifest_file),
+        &present_stores,
+        true,
+    )
+    .expect("container with trust store must install CA");
+    match installed {
+        OsCaInstallOutcome::Installed(msg) => {
+            assert!(msg.contains("OS trust store: installed"), "got: {msg}");
+        }
+        other => panic!("expected Installed outcome, got: {other:?}"),
+    }
+    let expected_crt = store_dir.join(format!("{}-ca.crt", cfg.brand.slug));
+    assert!(expected_crt.is_file(), "CA cert must be copied into store");
+    let manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .any(|e| e.id == format!("system_ca:{}", expected_crt.display())),
+        "manifest must record system_ca entry"
+    );
+
+    // 2. Container WITHOUT any supported OS trust store (e.g. minimal router container) skips cleanly
+    let missing_a = base.join("missing-deb").to_string_lossy().to_string();
+    let missing_b = base.join("missing-rhel").to_string_lossy().to_string();
+    let missing_stores: [(&str, &str, &[&str], &str); 2] = [
+        (
+            missing_a.as_str(),
+            "update-ca-certificates",
+            &[],
+            "Debian/Ubuntu",
+        ),
+        (
+            missing_b.as_str(),
+            "update-ca-trust",
+            &["extract"],
+            "RHEL/Fedora",
+        ),
+    ];
+    assert!(!has_supported_os_trust_store_in(&missing_stores));
+
+    let skipped = install_linux_os_ca_with_stores(
+        &ca.cert_path,
+        &cfg.brand.slug,
+        Some(&paths.manifest_file),
+        &missing_stores,
+        true,
+    )
+    .expect("container without OS trust store must not error");
+    let skip_msg = match skipped {
+        OsCaInstallOutcome::SkippedContainerNoStore(msg) => msg,
+        other => panic!("expected SkippedContainerNoStore, got: {other:?}"),
+    };
+    let rep = report_for_skipped_container_ca(skip_msg);
+    assert!(rep.warnings.is_empty());
+    assert!(
+        rep.summary.contains("does not need to trust its own CA"),
+        "got: {}",
+        rep.summary
+    );
+    assert!(
+        !rep.summary.contains("OS store updated"),
+        "skipped container install must never claim OS store updated: {}",
+        rep.summary
+    );
+
+    // 3. Non-container host WITHOUT any supported trust store returns actionable error without SSL_CERT_FILE
+    let err = install_linux_os_ca_with_stores(
+        &ca.cert_path,
+        &cfg.brand.slug,
+        None,
+        &missing_stores,
+        false,
+    )
+    .expect_err("non-container without OS trust store must fail");
+    let err_msg = err.to_string();
+    assert!(err_msg.contains("Debian/Ubuntu"), "got: {err_msg}");
+    assert!(err_msg.contains("RHEL/Fedora"), "got: {err_msg}");
+    assert!(err_msg.contains("ca-certificates"), "got: {err_msg}");
+    assert!(
+        err_msg.contains(&ca.cert_path.display().to_string()),
+        "got: {err_msg}"
+    );
+    assert!(
+        !err_msg.contains("SSL_CERT_FILE="),
+        "error must never advise pointing SSL_CERT_FILE at ca.crt alone: {err_msg}"
+    );
+
+    // 4. Doctor OS CA check statuses and remediations
+    let doc_container_no_store =
+        evaluate_os_ca_doctor_check(&ca.cert_path, true, None, true, false, &cfg.brand.cli_alias);
+    assert_eq!(doc_container_no_store.status, CheckStatus::Info);
+    assert!(
+        doc_container_no_store.remediation.is_none(),
+        "container doctor INFO must not suggest ca install: {:?}",
+        doc_container_no_store.remediation
+    );
+
+    let doc_container_installed = evaluate_os_ca_doctor_check(
+        &ca.cert_path,
+        true,
+        Some("/usr/local/share/ca-certificates/glassgate-ca.crt"),
+        true,
+        true,
+        &cfg.brand.cli_alias,
+    );
+    assert_eq!(doc_container_installed.status, CheckStatus::Pass);
+    assert!(doc_container_installed.remediation.is_none());
+
+    let doc_host_missing =
+        evaluate_os_ca_doctor_check(&ca.cert_path, true, None, false, true, &cfg.brand.cli_alias);
+    assert_eq!(doc_host_missing.status, CheckStatus::Warn);
+    assert!(
+        doc_host_missing
+            .remediation
+            .as_deref()
+            .unwrap_or("")
+            .contains("ca install")
+    );
+
+    let _ = std::fs::remove_dir_all(base);
+}

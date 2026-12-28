@@ -1174,11 +1174,116 @@ pub fn uninstall_browser_nss_ca_in_home(
     (actions, warnings)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OsCaInstallOutcome {
+    Installed(String),
+    SkippedContainerNoStore(String),
+}
+
+pub(crate) const LINUX_CA_TRUST_STORES: &[(&str, &str, &[&str], &str)] = &[
+    (
+        "/usr/local/share/ca-certificates",
+        "update-ca-certificates",
+        &[],
+        "Debian/Ubuntu",
+    ),
+    (
+        "/etc/pki/ca-trust/source/anchors",
+        "update-ca-trust",
+        &["extract"],
+        "RHEL/Fedora",
+    ),
+    (
+        "/etc/ca-certificates/trust-source/anchors",
+        "trust",
+        &["extract-compat"],
+        "Arch",
+    ),
+];
+
+pub(crate) fn has_supported_os_trust_store_in(stores: &[(&str, &str, &[&str], &str)]) -> bool {
+    if cfg!(target_os = "macos") {
+        return Path::new("/Library/Keychains/System.keychain").exists();
+    }
+    stores.iter().any(|(dir, _, _, _)| Path::new(dir).is_dir())
+}
+
+pub(crate) fn has_supported_os_trust_store() -> bool {
+    has_supported_os_trust_store_in(LINUX_CA_TRUST_STORES)
+}
+
+pub(crate) fn install_linux_os_ca_with_stores(
+    cert_path: &Path,
+    slug: &str,
+    manifest_path: Option<&Path>,
+    stores: &[(&str, &str, &[&str], &str)],
+    is_container: bool,
+) -> Result<OsCaInstallOutcome> {
+    for (dir, cmd, args, distro) in stores {
+        if Path::new(dir).is_dir() {
+            let dst = format!("{dir}/{slug}-ca.crt");
+            fs::copy(cert_path, &dst)
+                .with_context(|| format!("copy CA to {dst} (run with sudo)"))?;
+            let status = Command::new(cmd)
+                .args(*args)
+                .status()
+                .with_context(|| format!("run {cmd}"))?;
+            if !status.success() {
+                anyhow::bail!("{cmd} exited with {status}");
+            }
+            if let Some(mp) = manifest_path {
+                record_alteration(
+                    mp,
+                    slug,
+                    format!("system_ca:{dst}"),
+                    AlterationKind::SystemCa,
+                    dst.clone(),
+                    true,
+                    HashMap::from([
+                        ("refresh_cmd".into(), (*cmd).into()),
+                        ("store".into(), (*distro).into()),
+                    ]),
+                );
+                chown_to_effective_user(mp);
+            }
+            return Ok(OsCaInstallOutcome::Installed(format!(
+                "OS trust store: installed {dst} ({distro})"
+            )));
+        }
+    }
+    if is_container {
+        return Ok(OsCaInstallOutcome::SkippedContainerNoStore(format!(
+            "Running as a container router (no OS trust store present): the proxy does not need to trust its own CA. Install ca.crt in the client containers whose traffic is decrypted (path: {}).",
+            cert_path.display()
+        )));
+    }
+    let supported = stores
+        .iter()
+        .map(|(dir, _, _, distro)| format!("{distro} ({dir})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    anyhow::bail!(
+        "Unsupported OS trust store layout (checked {supported}). Install your distro's ca-certificates package or add {} to the existing system bundle.",
+        cert_path.display()
+    )
+}
+
+pub(crate) fn report_for_skipped_container_ca(msg: String) -> CaTrustReport {
+    CaTrustReport {
+        os_store_action: Some(msg.clone()),
+        browser_actions: Vec::new(),
+        warnings: Vec::new(),
+        certutil_path: detect_certutil().map(|p| p.display().to_string()),
+        certutil_install_cmd: certutil_install_hint(),
+        summary: msg,
+    }
+}
+
 fn install_os_ca_only(
     cert_path: &Path,
     slug: &str,
     manifest_path: Option<&Path>,
-) -> Result<String> {
+) -> Result<OsCaInstallOutcome> {
     if cfg!(target_os = "macos") {
         let keychain = "/Library/Keychains/System.keychain";
         let mut child = Command::new("security")
@@ -1241,65 +1346,17 @@ fn install_os_ca_only(
             );
             chown_to_effective_user(mp);
         }
-        return Ok(format!(
+        return Ok(OsCaInstallOutcome::Installed(format!(
             "OS trust store: installed {} into {keychain} (macOS)",
             cert_path.display()
-        ));
+        )));
     }
-    let stores = [
-        (
-            "/usr/local/share/ca-certificates",
-            "update-ca-certificates",
-            vec![],
-            "Debian/Ubuntu",
-        ),
-        (
-            "/etc/pki/ca-trust/source/anchors",
-            "update-ca-trust",
-            vec!["extract"],
-            "RHEL/Fedora",
-        ),
-        (
-            "/etc/ca-certificates/trust-source/anchors",
-            "trust",
-            vec!["extract-compat"],
-            "Arch",
-        ),
-    ];
-    for (dir, cmd, args, distro) in stores {
-        if Path::new(dir).is_dir() {
-            let dst = format!("{dir}/{slug}-ca.crt");
-            fs::copy(cert_path, &dst)
-                .with_context(|| format!("copy CA to {dst} (run with sudo)"))?;
-            let status = Command::new(cmd)
-                .args(&args)
-                .status()
-                .with_context(|| format!("run {cmd}"))?;
-            if !status.success() {
-                anyhow::bail!("{cmd} exited with {status}");
-            }
-            if let Some(mp) = manifest_path {
-                record_alteration(
-                    mp,
-                    slug,
-                    format!("system_ca:{dst}"),
-                    AlterationKind::SystemCa,
-                    dst.clone(),
-                    true,
-                    HashMap::from([
-                        ("refresh_cmd".into(), cmd.into()),
-                        ("store".into(), distro.into()),
-                    ]),
-                );
-                chown_to_effective_user(mp);
-            }
-            return Ok(format!("OS trust store: installed {dst} ({distro})"));
-        }
-    }
-    anyhow::bail!(
-        "Unsupported OS trust store layout. Import {} manually or set SSL_CERT_FILE={}.",
-        cert_path.display(),
-        cert_path.display()
+    install_linux_os_ca_with_stores(
+        cert_path,
+        slug,
+        manifest_path,
+        LINUX_CA_TRUST_STORES,
+        crate::host::privilege::detect_container(),
     )
 }
 
@@ -1643,7 +1700,12 @@ pub fn install_ca_everywhere(
     if !cert_path.exists() {
         anyhow::bail!("CA certificate does not exist at {}", cert_path.display());
     }
-    let os_msg = install_os_ca_only(cert_path, slug, manifest_path)?;
+    let os_msg = match install_os_ca_only(cert_path, slug, manifest_path)? {
+        OsCaInstallOutcome::Installed(msg) => msg,
+        OsCaInstallOutcome::SkippedContainerNoStore(msg) => {
+            return Ok(report_for_skipped_container_ca(msg));
+        }
+    };
     let env_msg = install_env_profile_ca(cert_path, slug, manifest_path)?;
     let mut browser_actions = Vec::new();
     if let Some(ref em) = env_msg {

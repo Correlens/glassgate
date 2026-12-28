@@ -1678,9 +1678,10 @@ async fn handle_explicit_request(
         }
 
         // Direct IP check at CONNECT time so raw IP sockets fail fast if policy demands it
-        if host.parse::<std::net::IpAddr>().is_ok() {
+        if is_ip_literal(&host) {
             let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let ev = evaluate_policy(&pol, &host, Some(&proc_info.name), None, None);
+            let ev =
+                evaluate_passthrough_policy(&pol, &host, &host, Some(&proc_info.name), peer.port());
             if !ev.allowed {
                 record_simple_flow(
                     &ctx,
@@ -1707,9 +1708,10 @@ async fn handle_explicit_request(
         let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
         let ignored = is_ignored_host(&cfg_snap, &host);
         let session_bypass = ctx.is_session_passthrough(&host);
-        if session_bypass {
+        if ignored || session_bypass {
             let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let ev = evaluate_policy(&pol, &host, Some(&proc_info.name), Some(&host), None);
+            let ev =
+                evaluate_passthrough_policy(&pol, &host, &host, Some(&proc_info.name), peer.port());
             if !ev.allowed {
                 record_simple_flow(
                     &ctx,
@@ -2086,6 +2088,48 @@ where
     }
 }
 
+pub(crate) fn is_ip_literal(host: &str) -> bool {
+    let trimmed = host.trim();
+    let candidate = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        trimmed
+    };
+    !candidate.is_empty() && candidate.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// Prefers `display_host` (parsed TLS SNI or explicit proxy hostname) when non-empty
+/// and not an IP literal; otherwise falls back to `connect_host` (destination IP).
+pub(crate) fn passthrough_policy_target<'a>(
+    connect_host: &'a str,
+    display_host: &'a str,
+) -> (&'a str, Option<&'a str>) {
+    let disp = display_host.trim();
+    if !disp.is_empty() && !is_ip_literal(disp) {
+        (disp, Some(disp))
+    } else {
+        (connect_host.trim(), None)
+    }
+}
+
+pub(crate) fn evaluate_passthrough_policy(
+    policy: &EgressPolicy,
+    connect_host: &str,
+    display_host: &str,
+    process_name: Option<&str>,
+    src_port: u16,
+) -> crate::policy::EvalResult {
+    let (policy_host, policy_sni) = passthrough_policy_target(connect_host, display_host);
+    crate::policy::evaluate_policy_with_port(
+        policy,
+        policy_host,
+        process_name,
+        policy_sni,
+        None,
+        (src_port > 0).then_some(src_port),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn splice_passthrough_labeled<S>(
     mut client: S,
@@ -2103,23 +2147,106 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let start = Instant::now();
+    let is_tls_pass = proto.starts_with("TLS");
+    let scheme = if is_tls_pass { "https" } else { "tcp" };
+
+    // Evaluate egress policy before forwarding upstream
+    let eval = {
+        let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner());
+        evaluate_passthrough_policy(
+            &pol,
+            connect_host,
+            display_host,
+            Some(&proc_info.name),
+            peer.port(),
+        )
+    };
+    if !eval.allowed {
+        record_simple_flow(
+            ctx,
+            proc_info,
+            peer,
+            proto,
+            "TUNNEL",
+            scheme,
+            display_host,
+            display_host,
+            "/",
+            connect_host,
+            port,
+            403,
+            &eval.verdict,
+            &eval.rule_name,
+            &eval.reason,
+            false,
+        );
+        return Ok(());
+    }
+    if eval.sinkhole {
+        record_simple_flow(
+            ctx,
+            proc_info,
+            peer,
+            proto,
+            "TUNNEL",
+            scheme,
+            display_host,
+            display_host,
+            "/",
+            connect_host,
+            port,
+            200,
+            "SINKHOLED",
+            &eval.rule_name,
+            &eval.reason,
+            false,
+        );
+        return Ok(());
+    }
+
     let cfg_snap = ctx
         .config
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let mark = cfg_snap.socket_mark;
-    let mut upstream = tokio::time::timeout(
+    let upstream_res = tokio::time::timeout(
         Duration::from_secs(15),
         connect_upstream_marked(&cfg_snap, connect_host, port, mark),
     )
     .await
-    .context("passthrough connect timeout")??;
+    .context("passthrough connect timeout")
+    .and_then(|r| r);
+    let mut upstream = match upstream_res {
+        Ok(s) => s,
+        Err(e) => {
+            if eval.verdict == "AUDIT_VIOLATION" {
+                record_simple_flow(
+                    ctx,
+                    proc_info,
+                    peer,
+                    proto,
+                    "TUNNEL",
+                    scheme,
+                    display_host,
+                    display_host,
+                    "/",
+                    connect_host,
+                    port,
+                    502,
+                    "AUDIT_VIOLATION",
+                    &eval.rule_name,
+                    &format!("{} (upstream connect failed: {e})", eval.reason),
+                    true,
+                );
+            }
+            return Err(e);
+        }
+    };
     let dst_ip = upstream
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_default();
-    let is_tls_pass = proto.starts_with("TLS");
     let (up, down, req_preview, resp_preview, req_b64, resp_b64, dissection) = if is_tls_pass {
         let (u, d) = copy_bidirectional_counted(&mut client, &mut upstream).await;
         (u, d, String::new(), String::new(), None, None, None)
@@ -2149,6 +2276,29 @@ where
             (u, d, String::new(), String::new(), None, None, None)
         }
     };
+    let is_audit_violation = eval.verdict == "AUDIT_VIOLATION";
+    let final_verdict = if is_audit_violation {
+        "AUDIT_VIOLATION".to_string()
+    } else {
+        "PASSTHROUGH".to_string()
+    };
+    let final_rule_name = if is_audit_violation
+        || (!eval.rule_name.is_empty() && !crate::policy::is_synthetic_rule_name(&eval.rule_name))
+    {
+        eval.rule_name.clone()
+    } else {
+        rule_name.to_string()
+    };
+    let final_reason = if is_audit_violation {
+        format!("{} ({rule_name}: {reason})", eval.reason)
+    } else if eval.reason.is_empty() {
+        reason.to_string()
+    } else {
+        format!(
+            "{reason} [policy {}: {} - {}]",
+            eval.verdict, eval.rule_name, eval.reason
+        )
+    };
     let (timestamp, ts_epoch) = now_rfc3339_and_epoch();
     ctx.collector.record(FlowRecord {
         id: format!("fl-{}", &Uuid::new_v4().simple().to_string()[..12]),
@@ -2156,7 +2306,7 @@ where
         ts_epoch,
         proto: proto.to_string(),
         method: "TUNNEL".to_string(),
-        scheme: if is_tls_pass { "https" } else { "tcp" }.to_string(),
+        scheme: scheme.to_string(),
         host: display_host.to_string(),
         sni: display_host.to_string(),
         path: "/".to_string(),
@@ -2171,9 +2321,9 @@ where
         duration_ms: start.elapsed().as_millis() as u64,
         req_bytes: up as usize,
         resp_bytes: down as usize,
-        verdict: "PASSTHROUGH".to_string(),
-        rule_name: rule_name.to_string(),
-        reason: reason.to_string(),
+        verdict: final_verdict,
+        rule_name: final_rule_name,
+        reason: final_reason,
         req_headers: Vec::new(),
         resp_headers: Vec::new(),
         req_body_preview: req_preview,
@@ -2347,7 +2497,14 @@ where
     if is_custom_non_http_alpn || n == 0 || !looks_like_http_or_h2(&inner_buf[..n]) {
         // Non-HTTP TLS protocol -> check domain policy, then splice decrypted TLS to upstream TLS!
         let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let ev = evaluate_policy(&pol, sni_host, Some(&proc_info.name), Some(sni_host), None);
+        let ev = crate::policy::evaluate_policy_with_port(
+            &pol,
+            sni_host,
+            Some(&proc_info.name),
+            Some(sni_host),
+            None,
+            (peer.port() > 0).then_some(peer.port()),
+        );
         if !ev.allowed {
             record_simple_flow(
                 &ctx,
@@ -2731,7 +2888,7 @@ async fn process_http_exchange_inner(
     // Evaluate egress policy BEFORE forwarding upstream (zero-clone read guard)
     let eval = {
         let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner());
-        evaluate_policy(
+        crate::policy::evaluate_policy_with_port(
             &pol,
             &host,
             Some(&proc_info.name),
@@ -2741,6 +2898,7 @@ async fn process_http_exchange_inner(
                 Some(sni.as_str())
             },
             Some(&path),
+            (peer.port() > 0).then_some(peer.port()),
         )
     };
 
@@ -3757,7 +3915,7 @@ async fn handle_websocket_upgrade(
 ) -> Response<ProxyBody> {
     // 1. Evaluate egress policy before forwarding upgrade
     let pol = ctx.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let eval = evaluate_policy(
+    let eval = crate::policy::evaluate_policy_with_port(
         &pol,
         &host,
         Some(&proc_info.name),
@@ -3767,6 +3925,7 @@ async fn handle_websocket_upgrade(
             Some(sni.as_str())
         },
         Some(&path),
+        (peer.port() > 0).then_some(peer.port()),
     );
     if !eval.allowed {
         record_simple_flow(
@@ -4288,6 +4447,8 @@ type H1PoolKey = (u32, String, u16, bool, String);
 type H2PoolEntry = (hyper::client::conn::http2::SendRequest<ProxyBody>, String);
 type H1PoolEntryList = Vec<(hyper::client::conn::http1::SendRequest<ProxyBody>, String)>;
 
+#[allow(unused_imports)]
+pub(crate) use listeners::handle_transparent_conn_with_orig;
 #[allow(unused_imports)]
 pub use listeners::{parse_tls_alpn, parse_tls_client_profile, parse_tls_sni};
 use listeners::{handle_socks5_conn, handle_transparent_conn};
