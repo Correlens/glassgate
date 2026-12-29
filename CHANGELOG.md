@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Fail-Closed Cross-Platform File Vault (`glassgate vault` / `ggate vault`)**: Integrated a dual-plane Read + Write + Delete + Rename VFS vault directly into the single `glassgate` binary with zero external C or kext dependencies:
+  - **Linux**: Pure-Rust `fuse3` directly over `/dev/fuse` (`mount(2)`, virtual owner UID/GID, kernel `/proc/<pid>` ancestor chain + cached binary SHA-256).
+  - **macOS**: Pure-Rust loopback NFSv3 (`nfs3_server`) enforcing `resvport` (`peer_port < 1024`) on a single loopback TCP listener with `libproc` best-effort attribution and `osascript` / `/dev/tty` `sudo` elevation.
+  - **Windows 10/11 (native `glassgate.exe`)**: Built-in `cldapi.dll` / `cldflt.sys` Cloud Filter minifilter with 0-byte dehydrated placeholders, kernel `CF_PROCESS_INFO` attribution, `SYSTEM`/`Administrators` Named Pipe & NTFS DACL, and UAC elevation.
+  - **Folders, Single Files & USB/Volume Guards**: Protects both recursive folders and individual files, rejects OS/system roots and whole-volume mountpoint roots, breaks pre-existing external hardlinks (`st_nlink > 1`) into fresh inodes, and automatically encrypts backing files on-volume with 64 KiB chunked `ChaCha20-Poly1305` AEAD (key stored only in root/SYSTEM-only `keys/<id>.key`) for `FAT32`/`exFAT` USB drives and separate volumes.
+  - **Dual-Plane Approval Console (`:8091`), `:8090` File Vault Tab & Headless `watch`**: Isolated `:8091` WebSocket Approval Console using 60s single-use `#vault_token` -> closure-memory session tokens + 10s WS tickets, DLP sensitivity badges (detector IDs only), 5-minute process-scoped leases, SHA-256 + interpreter-guarded persistent rules, optional PBKDF2 `--confirm-pin`; main `:8090` **File Vault** tab with read-only audit/rules over `observe.sock`, `VAULT TAINTED` outbound flow correlation in `FlowCollector`, and RAM-only opaque `node_<uuid>` picker -> OS elevation seam (with `NOPASSWD` devcontainer guard); interactive headless `ggate vault watch` terminal approval TUI; fail-closed crash/stop unmount, `doctor --fix` stale-mount detach, and `uninstall --unprotect-vaults` data-loss protection.
+
 ## [0.5.8] - 2026-12-29
 
 ### Security

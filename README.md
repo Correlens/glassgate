@@ -276,3 +276,28 @@ Agents connected over `/mcp` operate strictly inside the L7 inspection and rule 
 
 - **Durable config & credentials (`~/.config/glassgate/`, override `GLASSGATE_CONFIG_DIR`)**: `config.yaml`, `egress.yaml`, `rewrites.yaml`, `dlp_catalog.yaml`, `dissector_rules.json`, `fingerprints.json`, `semantic_rules.yaml`, `templates/egress/*.yaml`, `dissectors/<id>/manifest.json`, `manifest.json`, and `creds/` (`0700`, holding `ui.token` and `ca/ca.{crt,key}`).
 - **Ephemeral cache (`~/.cache/glassgate/`, override `GLASSGATE_CACHE_DIR`)**: `captures/`, `logs/`, `archived-flows/`, `backups/`, `scratch/`, `dns/`, `daemon.pid`.
+
+## Fail-Closed File Vault (`glassgate vault` / `ggate vault`)
+
+Glassgate includes a zero-C, zero-kext **Read + Write + Delete + Rename File Vault** using a **dual-plane privilege architecture** so local coding agents running as `$USER` cannot self-approve file access using Glassgate's `:8090` MCP/UI token:
+
+- **Plane 1 (`http://127.0.0.1:8090`, `$USER`):** Keeps `ui.token` for L7 network inspection and MCP tools, and adds a **File Vault** tab showing protected files/folders, protection modes, active leases/rules, live audit trail, `VAULT TAINTED` outbound flow correlation, and a RAM-only **opaque-UID (`node_<uuid>`) picker** that invokes OS root/admin elevation (`pkexec` / macOS `osascript` / Windows UAC) without passing raw paths over HTTP.
+- **Plane 2 (`http://127.0.0.1:8091`, elevated `_vault-daemon`):** Owns `0700` / `SYSTEM`-ACL backing stores, root-only `admin.sock` (`SO_PEERCRED` `uid == 0`) / Windows `SYSTEM` Named Pipe, read-only `observe.sock`, and closure-memory-only approval sessions minted exclusively via `ggate vault panel` (`#vault_token=<60s-one-time>`).
+- **Zero-dependency VFS backends:**
+  - **Linux:** Pure-Rust `fuse3` directly over `/dev/fuse` (`mount(2)` — zero `libfuse3`, zero `fusermount3`, zero `/etc/fuse.conf` edits).
+  - **macOS:** Pure-Rust loopback NFSv3 (`nfs3_server`) enforcing `resvport` (`peer_port < 1024`) on a single loopback listener (zero macFUSE kext).
+  - **Windows 10/11 (native `glassgate.exe`):** Built-in `cldapi.dll` / `cldflt.sys` Cloud Filter minifilter with 0-byte dehydrated placeholders and kernel `CF_PROCESS_INFO` attribution (zero WinFsp/Dokan drivers).
+- **Folders, single files & external USB drives:** Protects both recursive folders (`ggate vault protect ./secrets`) and single files (`ggate vault protect ./project/.env`), refuses OS roots and whole-disk mountpoint roots, and automatically uses **64 KiB chunked `ChaCha20-Poly1305` on-volume encryption** (with root/SYSTEM-only 256-bit key) for `FAT32`/`exFAT` USB drives or separate volumes.
+- **Headless & container modes:** Run `ggate vault watch` for interactive live terminal approvals with zero browser/desktop required. In containers with `NOPASSWD` sudo (such as devcontainers), prefer **Host/Sidecar Vault mode** (or `--confirm-pin`), and never open `:8091` inside an agent-controlled CDP/Playwright browser profile.
+
+```bash
+# Protect a folder or single file, start daemon, and open approval UI (or headless watch)
+ggate vault protect ./secrets --mode rw
+ggate vault protect ./project/.env --mode ro
+ggate vault start -d
+ggate vault panel --open     # desktop browser (:8091, closure-memory token)
+ggate vault watch            # headless SSH / terminal approval loop
+
+# Restore plaintext files cleanly (uninstall refuses if vaults are active unless --unprotect-vaults)
+ggate vault unprotect ./secrets
+```
