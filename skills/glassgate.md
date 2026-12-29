@@ -242,11 +242,47 @@ Example `.mcp.json` / Claude Code / Cursor / Codex / OpenCode MCP registration:
 ### Strict MCP vs. CLI Boundary Isolation
 
 - **Allowed over `/mcp` (L7 Inspection & Rule Plane)**: `query_flows`, `get_flow_detail`, `analyze_flow_patterns`, `get_rewrite_hits`, `list_all_rules`, `create_find_and_block_rule`, `create_staged_rewrite_rule`, `create_policy_rule`, `upsert_policy_service`, `list_telemetry_fixtures`, `apply_telemetry_fixture`, `manage_egress_templates`, `list_dissectors`, `toggle_dissector`, `manage_dlp_catalog`, `create_fingerprint_rule`, `create_dissector_rule`, `create_semantic_decision_rule`, `update_tls_bypass`, `replay_flow`, `pcap_list_files`, `pcap_query_frames`, `pcap_get_frame`.
-- **Restricted to Local CLI Only (Host / Kernel / Credential Plane)**: `nftables`/`iptables` transparent firewall toggling (`ggate mode transparent`), Root CA trust store installation (`ggate ca install`), systemd service installation (`ggate install`), DNS sidecar routing (`ggate dns`), and bearer token rotation (`ggate token rotate`).
+- **Restricted to Local CLI Only (Host / Kernel / Credential / File Vault Plane)**: `nftables`/`iptables` transparent firewall toggling (`ggate mode transparent`), Root CA trust store installation (`ggate ca install`), systemd service installation (`ggate install`), DNS sidecar routing (`ggate dns`), bearer token rotation (`ggate token rotate`), and **all File Vault mutation/approval operations** (`vault_protect`, `vault_unprotect`, `vault_panel`, `vault_decide`, `vault_rules`, `vault_unrule`, `vault_start`, `vault_stop`, `vault_service_install`, `vault_service_uninstall`).
 
 ## 8. Strict Safety Guardrails for Agents
 
 - **Never print secrets**: never echo `ui.token`, `ca.key`, `dns-pihole.pass`, or unredacted Authorization headers into logs or chat output.
 - **Never restart Docker/Podman or mutate host firewall managers**: never touch `ufw` or `firewalld`; only use `ggate mode ...`, `ggate dns ...`, or `ggate rollback`.
+- **Never bypass the File Vault boundary**: never present `ui.token` to `:8091`, never attempt to connect to `admin.sock` or `\\.\pipe\glassgate-vault-admin`, never pass raw filesystem paths to `POST /api/vault/protect`, and never open `:8091` inside an agent-controlled CDP/Playwright browser profile.
+
+## 9. Fail-Closed File Vault (`ggate vault` — Dual-Plane Reference)
+
+Glassgate protects local **folders and single regular files** with zero C or kext dependencies:
+- **Linux**: pure-Rust `fuse3` directly over `/dev/fuse` (`mount(2)` + `MS_NOSUID|MS_NODEV`).
+- **macOS**: pure-Rust loopback NFSv3 (`nfs3_server`) enforcing `resvport` (`peer_port < 1024`).
+- **Windows 10/11**: built-in `cldapi.dll` / `cldflt.sys` Cloud Filter dehydrated placeholders (`CF_PROCESS_INFO`).
+- **External USB / `FAT32` / `exFAT` / low-disk volumes**: automatic 64 KiB chunked `ChaCha20-Poly1305` AEAD on-volume encryption (`GGV1`) with root/SYSTEM-only 256-bit key; whole-volume mountpoint roots (`/`, `/Volumes/<disk>`, `C:\`) and system roots are refused.
+
+### Read-Only `:8090` API (Allowed with `ui.token`)
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOK" "$API/api/vault/status"
+curl -fsS -H "Authorization: Bearer $TOK" "$API/api/vault/audit?limit=50"
+curl -fsS -H "Authorization: Bearer $TOK" "$API/api/vault/rules"
+curl -fsS -H "Authorization: Bearer $TOK" "$API/api/vault/picker/roots"
+curl -fsS -H "Authorization: Bearer $TOK" "$API/api/vault/picker/list?parent_uid=node_<id>"
+```
+
+- `GET /api/flows` includes `vault_tainted: true` and `vault_taint` metadata whenever an outbound flow originates from a PID (or ancestor chain) granted a recent File Vault read within the 15-minute taint TTL.
+- `POST /api/vault/protect` accepts **only** an ephemeral RAM-cached opaque `target_uid` (`node_<id>`) issued by `/api/vault/picker/*` (raw paths return HTTP `400`), and triggers an OS root/admin prompt (blocked on `NOPASSWD` sudo devcontainers without `--confirm-pin`).
+
+### Elevated CLI Subcommands (Human / Admin Only)
+
+| Command | Purpose |
+|---|---|
+| `ggate vault protect <path> [--mode rw\|ro] [--hide-names] [--encrypted]` | Protect a folder or single regular file (breaks external hardlinks) |
+| `ggate vault unprotect <id\|path>` | Verify & restore plaintext files cleanly (also required before `uninstall` unless `--unprotect-vaults`) |
+| `ggate vault start [-d]` / `stop` / `status` | Manage `_vault-daemon` (`:8091`, fail-closed unmount on stop/crash) |
+| `ggate vault panel [--open]` | Elevate and mint a 60s single-use `#vault_token` URL for `:8091` (closure-memory token) |
+| `ggate vault watch` | Headless interactive terminal approval TUI (zero browser/desktop required) |
+| `ggate vault list` / `decide <id> allow\|deny [--lease 5m] [--remember]` | Scriptable pending-request inspection and approval |
+| `ggate vault rules` / `unrule <id>` / `audit` | Manage SHA-256 + interpreter-guarded rules and inspect `audit.jsonl` |
+| `ggate vault service install\|uninstall` | Manage `systemd` / `launchd` vault daemon units |
+| `ggate doctor --fix` | Detect and detach stale `ENOTCONN` FUSE mounts (keeping `0700` backing locked) |
 - **Manifest-first cleanup**: prefer `ggate rollback`, `ggate cache clean`, and `ggate uninstall [--purge]` over manual `rm -rf`.
 - **Zero shell injection**: privileged operations are strictly typed enums (`PrivilegedOp`); never pass untrusted shell strings.

@@ -301,3 +301,14 @@ ggate vault watch            # headless SSH / terminal approval loop
 # Restore plaintext files cleanly (uninstall refuses if vaults are active unless --unprotect-vaults)
 ggate vault unprotect ./secrets
 ```
+
+| Command | Purpose |
+|---|---|
+| `ggate vault protect <path> [--mode rw\|ro] [--hide-names] [--encrypted]` | Protect a folder or single file (breaks external hardlinks) |
+| `ggate vault unprotect <id\|path>` | Verify integrity and restore plaintext files |
+| `ggate vault start [-d]` / `stop` / `status` | Manage elevated `_vault-daemon` (`:8091`, fail-closed on stop/crash) |
+| `ggate vault panel [--open]` | Mint a 60s single-use `#vault_token` URL for the `:8091` Approval Console |
+| `ggate vault watch` | Headless interactive terminal approval loop (no browser/desktop needed) |
+| `ggate vault list` / `decide <id> allow\|deny [--lease 5m] [--remember]` | Inspect and decide pending file access requests from CLI |
+| `ggate vault rules` / `unrule <id>` / `audit` | Manage SHA-256 + interpreter-guarded rules and inspect `audit.jsonl` |
+| `ggate vault service install\|uninstall` | Manage `systemd` (Linux) or `launchd` (macOS) vault daemon services |

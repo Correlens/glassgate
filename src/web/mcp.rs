@@ -54,7 +54,7 @@ pub(super) async fn api_mcp_discovery(
             "version": crate::brand::APP_VERSION,
         },
         "boundary_isolation": {
-            "allowed_plane": "L7 flow inspection, match-and-block/replace/sinkhole rules, telemetry fixtures, DLP catalog, PCAP analysis, and flow replay",
+            "allowed_plane": "L7 flow inspection (including read-only vault_tainted correlation), match-and-block/replace/sinkhole rules, telemetry fixtures, DLP catalog, PCAP analysis, and flow replay",
             "cli_only_plane": MCP_BOUNDARY_FORBIDDEN_TOOLS,
         },
         "tools": tools,

@@ -4297,14 +4297,18 @@ async fn serve_llms_txt(State(state): State<Arc<AppState>>) -> Response {
     let body = format!(
         "# {app_name} (v{ver})\n\n\
 > {tagline}\n\n\
-{app_name} (`{alias}` / `{slug}`) is a standalone, single-binary Rust L7 egress inspector, fail-closed policy guard, in-flight Match & Replace / Find & Block / Telemetry Sinkhole proxy, and Model Context Protocol (MCP) server.\n\n\
+{app_name} (`{alias}` / `{slug}`) is a standalone, single-binary Rust L7 egress inspector, fail-closed policy guard, in-flight Match & Replace / Find & Block / Telemetry Sinkhole proxy, Model Context Protocol (MCP) server, and dual-plane fail-closed File Vault (`{alias} vault` on Linux `/dev/fuse`, macOS loopback NFSv3 `resvport`, and Windows Cloud Filters `cldapi.dll`).\n\n\
 ## Agent Documentation & Operational Runbooks\n\
-- [Agent Skill & Diagnostic Runbook](/skill.md): Full CLI, REST API, Find & Block, Telemetry Sinkhole, and MCP operational runbook (`skills/{slug}.md`).\n\
+- [Agent Skill & Diagnostic Runbook](/skill.md): Full CLI, REST API, Find & Block, Telemetry Sinkhole, File Vault, and MCP operational runbook (`skills/{slug}.md`).\n\
 - [Full LLM Documentation Bundle](/llms-full.txt): Combined README, Agent Skill Runbook, and MCP tool catalog in a single plain-text document.\n\
 - [Model Context Protocol (MCP) Server](/mcp): Streamable HTTP JSON-RPC 2.0 MCP endpoint (`POST /mcp` with `Authorization: Bearer <token>` from `{alias} token mcp`).\n\n\
+## Read-Only File Vault Observation (`:8090`, `ui.token`)\n\
+- `GET /api/vault/status`, `GET /api/vault/audit`, `GET /api/vault/rules` (sanitized read-only telemetry over `observe.sock`).\n\
+- `GET /api/vault/picker/roots`, `GET /api/vault/picker/list?parent_uid=node_<id>` (ephemeral RAM-only opaque UIDs; raw paths rejected).\n\
+- `GET /api/flows` tags correlated outbound traffic with `vault_tainted: true` and `vault_taint` metadata.\n\n\
 ## Boundary Isolation (MCP vs. CLI)\n\
 - **Allowed via `/mcp` (L7 Inspection & Rule Plane)**: `query_flows`, `get_flow_detail`, `analyze_flow_patterns`, `get_rewrite_hits`, `list_all_rules`, `create_find_and_block_rule`, `create_staged_rewrite_rule`, `create_policy_rule`, `upsert_policy_service`, `list_telemetry_fixtures`, `apply_telemetry_fixture`, `manage_dlp_catalog`, `create_fingerprint_rule`, `create_dissector_rule`, `create_semantic_decision_rule`, `update_tls_bypass`, `replay_flow`, `pcap_list_files`, `pcap_query_frames`, `pcap_get_frame`.\n\
-- **Restricted to CLI Only (Host / Kernel / Credential Plane)**: `nftables`/`iptables` transparent firewall toggling (`{alias} mode transparent`), Root CA trust store installation (`{alias} ca install`), systemd service installation, DNS sidecar routing, and bearer token rotation (`{alias} token rotate`).\n",
+- **Restricted to CLI Only (Host / Kernel / Credential / File Vault Plane)**: `nftables`/`iptables` transparent firewall toggling (`{alias} mode transparent`), Root CA trust store installation (`{alias} ca install`), systemd service installation, DNS sidecar routing, bearer token rotation (`{alias} token rotate`), and all File Vault mutation/approval operations (`vault_protect`, `vault_unprotect`, `vault_panel`, `vault_decide`, `vault_rules`, `vault_unrule`, `vault_start`, `vault_stop`, `vault_service_install`, `vault_service_uninstall`).\n",
         app_name = cfg.brand.app_name,
         ver = crate::brand::APP_VERSION,
         tagline = cfg.brand.tagline,
