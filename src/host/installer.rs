@@ -689,20 +689,38 @@ pub fn uninstall_from_manifest_with_options(
         .filter(|e| e.kind == AlterationKind::VaultBacking)
         .cloned()
         .collect();
-    if !vault_backings.is_empty() && !unprotect_vaults {
-        let targets: Vec<String> = vault_backings
-            .iter()
-            .map(|e| {
-                e.meta
-                    .get("mount_path")
-                    .cloned()
-                    .unwrap_or_else(|| e.target.clone())
-            })
-            .collect();
+    // Fail closed even when vaults were protected under a different user's HOME/manifest.json:
+    // inspect the authoritative system vault state dir as well.
+    let system_vaults = crate::vault::load_all_vaults(&crate::vault::VaultPaths::system_default())
+        .unwrap_or_default();
+    let mut target_labels: Vec<String> = vault_backings
+        .iter()
+        .map(|e| {
+            e.meta
+                .get("mount_path")
+                .cloned()
+                .unwrap_or_else(|| e.target.clone())
+        })
+        .collect();
+    let mut system_only_ids: Vec<String> = Vec::new();
+    for v in &system_vaults {
+        let already = vault_backings.iter().any(|e| {
+            e.meta.get("vault_id").map(String::as_str) == Some(v.id.as_str())
+                || e.target == v.id
+        });
+        if !already {
+            let label = v.logical_target_path().to_string_lossy().to_string();
+            if !target_labels.contains(&label) {
+                target_labels.push(label);
+            }
+            system_only_ids.push(v.id.clone());
+        }
+    }
+    if (!vault_backings.is_empty() || !system_only_ids.is_empty()) && !unprotect_vaults {
         anyhow::bail!(
             "Refusing uninstall: {} protected File Vault backing(s) present ({}). Run `{} vault unprotect <dir>` first, or re-run with `--unprotect-vaults`.",
-            vault_backings.len(),
-            targets.join(", "),
+            vault_backings.len() + system_only_ids.len(),
+            target_labels.join(", "),
             cfg.brand.cli_alias
         );
     }
@@ -711,14 +729,24 @@ pub fn uninstall_from_manifest_with_options(
     let mut pending_privileged = Vec::new();
     let mut remaining = Vec::new();
 
-    if !vault_backings.is_empty() && unprotect_vaults {
+    if (!vault_backings.is_empty() || !system_only_ids.is_empty()) && unprotect_vaults {
         let vpaths = crate::vault::VaultPaths::system_default();
-        for entry in &vault_backings {
-            let key = entry
-                .meta
-                .get("vault_id")
-                .map(String::as_str)
-                .unwrap_or(entry.target.as_str());
+        let mut targets: Vec<(String, Option<ManifestEntry>)> = vault_backings
+            .iter()
+            .map(|e| {
+                let key = e
+                    .meta
+                    .get("vault_id")
+                    .map(String::as_str)
+                    .unwrap_or(e.target.as_str())
+                    .to_string();
+                (key, Some(e.clone()))
+            })
+            .collect();
+        for id in system_only_ids {
+            targets.push((id, None));
+        }
+        for (key, maybe_entry) in &targets {
             match crate::vault::unprotect_directory(
                 key,
                 &vpaths,
@@ -731,8 +759,14 @@ pub fn uninstall_from_manifest_with_options(
                     meta.mount_path.display()
                 )),
                 Err(e) => {
-                    pending_privileged.push(format!("vault_backing ({}): {e}", entry.target));
-                    remaining.push(entry.clone());
+                    let label = maybe_entry
+                        .as_ref()
+                        .map(|en| en.target.as_str())
+                        .unwrap_or(key.as_str());
+                    pending_privileged.push(format!("vault_backing ({label}): {e}"));
+                    if let Some(en) = maybe_entry {
+                        remaining.push(en.clone());
+                    }
                 }
             }
         }

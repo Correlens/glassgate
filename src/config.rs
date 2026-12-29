@@ -652,6 +652,7 @@ impl AppConfig {
         let mut ports = Vec::new();
         for p in [
             self.ui_port,
+            self.vault_ui_port,
             self.http_proxy_port,
             self.socks5_port,
             self.transparent_port,

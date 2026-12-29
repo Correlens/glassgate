@@ -1832,15 +1832,15 @@ fn test_custom_intercept_ports_and_burp_all_ports_firewall() {
 
     let nft_custom = render_nft_ruleset(&cfg, 1000, true);
     assert!(nft_custom.contains("tcp dport { 80, 443, 9443, 50051 } redirect to :8443"));
-    assert!(nft_custom.contains("fib daddr type local tcp dport { 1080, 8080, 8090, 8443 } return"));
-    assert!(!nft_custom.contains("        tcp dport { 1080, 8080, 8090, 8443 } return"));
+    assert!(nft_custom.contains("fib daddr type local tcp dport { 1080, 8080, 8090, 8091, 8443 } return"));
+    assert!(!nft_custom.contains("        tcp dport { 1080, 8080, 8090, 8091, 8443 } return"));
 
     // Burp-style catch-all TCP mode
     cfg.transparent_all_ports = true;
     let nft_all = render_nft_ruleset(&cfg, 1000, false);
     assert!(nft_all.contains("tcp dport 1-65535 redirect to :8443"));
-    assert!(nft_all.contains("fib daddr type local tcp dport { 1080, 8080, 8090, 8443 } return"));
-    assert!(!nft_all.contains("        tcp dport { 1080, 8080, 8090, 8443 } return"));
+    assert!(nft_all.contains("fib daddr type local tcp dport { 1080, 8080, 8090, 8091, 8443 } return"));
+    assert!(!nft_all.contains("        tcp dport { 1080, 8080, 8090, 8091, 8443 } return"));
 
     // iptables own-port loop exemption must also be scoped to LOCAL destinations
     for port in cfg.own_listen_ports() {
@@ -12362,6 +12362,7 @@ fn test_vault_windows_cfapi_enum_abi_guard() {
     )
     .expect("read src/vault/windows_cfapi.rs");
     for expected in [
+        "const STATUS_CLOUD_FILE_ACCESS_DENIED: NtStatus = 0xC000_CF18u32 as i32;",
         "const CF_CALLBACK_TYPE_FETCH_DATA: u32 = 0;",
         "const CF_CALLBACK_TYPE_NOTIFY_DELETE: u32 = 9;",
         "const CF_CALLBACK_TYPE_NOTIFY_RENAME: u32 = 11;",
@@ -12369,10 +12370,30 @@ fn test_vault_windows_cfapi_enum_abi_guard() {
         "const CF_OPERATION_TYPE_ACK_DELETE: u32 = 6;",
         "const CF_OPERATION_TYPE_ACK_RENAME: u32 = 7;",
         "#[repr(C, align(8))]\nstruct CfOpAckInner",
+        "#[repr(C, align(8))]\nstruct CfDeleteParams",
     ] {
         assert!(
             src.contains(expected),
             "missing exact Windows cfapi.h ABI invariant: {expected}"
         );
     }
+
+    // Also verify vault_ui_port (8091) is exempted in own_listen_ports() and nftables rules,
+    // and launchd plist output XML-escapes interpolated values.
+    let mut cfg = crate::config::AppConfig::default();
+    assert!(cfg.own_listen_ports().contains(&cfg.vault_ui_port));
+    cfg.transparent_all_ports = true;
+    let nft = crate::host::firewall::render_nft_ruleset(&cfg, 1000, false);
+    assert!(nft.contains("8091"), "nftables ruleset must exempt vault_ui_port 8091");
+
+    let mut esc_cfg = crate::config::AppConfig::default();
+    esc_cfg.brand.slug = "a&b<c>".to_string();
+    let plist = crate::vault::service::render_vault_launchd_plist(
+        &esc_cfg,
+        Path::new("/usr/local/bin/a&b"),
+        Some(1000),
+    );
+    assert!(plist.contains("io.a&amp;b&lt;c&gt;.vault"));
+    assert!(plist.contains("/usr/local/bin/a&amp;b"));
+    assert!(!plist.contains("io.a&b<c>.vault"));
 }

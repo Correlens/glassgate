@@ -16,7 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ### Fixed
 
-- **Windows Cloud Filter (`cldapi.dll`) `ACK_DELETE` and `ACK_RENAME` operation constants**: Corrected `CF_OPERATION_TYPE_ACK_DELETE` from `5` (`ACK_DEHYDRATE`) to `6` and `CF_OPERATION_TYPE_ACK_RENAME` from `6` (`ACK_DELETE`) to `7` to match `cfapi.h`, guarded by `test_vault_windows_cfapi_enum_abi_guard`.
+- **Windows Cloud Filter (`cldapi.dll`) `ACK_DELETE` / `ACK_RENAME` constants, `STATUS_CLOUD_FILE_ACCESS_DENIED`, and delete retry cooldown**: Corrected `CF_OPERATION_TYPE_ACK_DELETE` (`6`) and `CF_OPERATION_TYPE_ACK_RENAME` (`7`) to match `cfapi.h`, switched denial status to exact `STATUS_CLOUD_FILE_ACCESS_DENIED` (`0xC000CF18`), handled `CF_CALLBACK_DELETE_FLAG_IS_UNDELETE` and `CF_CALLBACK_DELETE_FLAG_IS_DIRECTORY`, and added a 2s deny-only `(rel, pid)` cooldown on `DELETE` so immediate PowerShell/Explorer retries fail fast without hanging, guarded by `test_vault_windows_cfapi_enum_abi_guard`.
+- **Transparent `nftables`/`iptables` exemption for `:8091`**: Included `vault_ui_port` (`8091`) in `AppConfig::own_listen_ports()` so catch-all transparent mode (`transparent_all_ports: true`) never redirects local `:8091` traffic.
+- **`systemd` / `launchd` vault service install error handling and plist XML escaping**: `install_vault_service()` now verifies `systemctl` and `launchctl` exit codes (removing broken unit/plist files on failure), uses `launchctl bootout` + `bootstrap` with legacy fallback for idempotent macOS reinstalls, and XML-escapes interpolated values in `render_vault_launchd_plist()`.
+- **Cross-user `uninstall --purge` fail-closed vault guard**: `uninstall_from_manifest_with_options()` now inspects the system-wide `VaultPaths::system_default()` state directory in addition to the invoking user's `manifest.json`, refusing uninstall while any protected vault exists regardless of which user protected it.
 
 ## [0.5.8] - 2026-12-29
 

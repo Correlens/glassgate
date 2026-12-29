@@ -10,11 +10,13 @@ use crate::vault::fs_core::VaultFsCore;
 use crate::vault::proc_tree::{AttributionConfidence, CallerIdentity};
 use crate::vault::VaultMeta;
 use anyhow::{Context, Result};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
@@ -31,7 +33,10 @@ type CfTransferKey = i64;
 
 const S_OK: HResult = 0;
 const STATUS_SUCCESS: NtStatus = 0;
-const STATUS_CLOUD_FILE_ACCESS_DENIED: NtStatus = -1073741790; // STATUS_ACCESS_DENIED (0xC0000022)
+const STATUS_CLOUD_FILE_ACCESS_DENIED: NtStatus = 0xC000_CF18u32 as i32; // STATUS_CLOUD_FILE_ACCESS_DENIED
+
+const CF_CALLBACK_DELETE_FLAG_IS_DIRECTORY: u32 = 0x0000_0001;
+const CF_CALLBACK_DELETE_FLAG_IS_UNDELETE: u32 = 0x0000_0002;
 
 const CF_HYDRATION_POLICY_FULL: u16 = 2;
 const CF_HYDRATION_POLICY_MODIFIER_NONE: u16 = 0;
@@ -130,6 +135,17 @@ struct CfFetchDataParams {
 struct CfCallbackParametersFetch {
     param_size: u32,
     fetch: CfFetchDataParams,
+}
+
+#[repr(C, align(8))]
+struct CfDeleteParams {
+    flags: u32,
+}
+
+#[repr(C)]
+struct CfCallbackParametersDelete {
+    param_size: u32,
+    delete: CfDeleteParams,
 }
 
 #[repr(C)]
@@ -289,10 +305,15 @@ unsafe fn wide_ptr_to_string(ptr: *const u16) -> Option<String> {
     Some(std::ffi::OsString::from_wide(slice).to_string_lossy().into_owned())
 }
 
+const DELETE_DENY_COOLDOWN: Duration = Duration::from_secs(2);
+
 struct CfCallbackContext {
     vault: VaultMeta,
     core: Arc<VaultFsCore>,
     rt: tokio::runtime::Handle,
+    /// Short deny-only cache so immediate Explorer/PowerShell retries after a
+    /// denied DELETE fail fast instead of stalling on a duplicate approval prompt.
+    recent_delete_denies: Mutex<HashMap<(String, u32), Instant>>,
 }
 
 fn extract_win_caller(info: &CfCallbackInfo, core: &VaultFsCore) -> CallerIdentity {
@@ -322,6 +343,26 @@ fn extract_win_caller(info: &CfCallbackInfo, core: &VaultFsCore) -> CallerIdenti
         cmdline,
         ancestors: Vec::new(),
         attribution: AttributionConfidence::KernelVerified,
+    }
+}
+
+fn is_recently_denied(
+    cache: &Mutex<HashMap<(String, u32), Instant>>,
+    key: &(String, u32),
+) -> bool {
+    let Ok(mut map) = cache.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    map.retain(|_, exp| *exp > now);
+    map.get(key).is_some_and(|exp| *exp > now)
+}
+
+fn record_delete_deny(cache: &Mutex<HashMap<(String, u32), Instant>>, key: (String, u32)) {
+    if let Ok(mut map) = cache.lock() {
+        let now = Instant::now();
+        map.retain(|_, exp| *exp > now);
+        map.insert(key, now + DELETE_DENY_COOLDOWN);
     }
 }
 
@@ -439,7 +480,7 @@ unsafe extern "system" fn cb_fetch_data(
 
 unsafe extern "system" fn cb_notify_delete(
     info_ptr: *const CfCallbackInfo,
-    _params_ptr: *const c_void,
+    params_ptr: *const c_void,
 ) {
     let Ok(api) = load_cldapi() else { return };
     if info_ptr.is_null() {
@@ -449,13 +490,38 @@ unsafe extern "system" fn cb_notify_delete(
     if info.callback_context.is_null() {
         return;
     }
+    let flags = if !params_ptr.is_null() {
+        let params = unsafe { &*(params_ptr as *const CfCallbackParametersDelete) };
+        params.delete.flags
+    } else {
+        0
+    };
+    let is_undelete = (flags & CF_CALLBACK_DELETE_FLAG_IS_UNDELETE) != 0;
+    let is_dir = (flags & CF_CALLBACK_DELETE_FLAG_IS_DIRECTORY) != 0;
+
     let ctx = unsafe { &*(info.callback_context as *const CfCallbackContext) };
     let rel = extract_rel_path(info);
     let caller = extract_win_caller(info, &ctx.core);
-    let allowed = ctx
-        .rt
-        .block_on(ctx.core.unlink_file(&ctx.vault.id, &rel, caller))
-        .is_ok();
+    let deny_key = (rel.clone(), caller.pid);
+    let allowed = if is_undelete {
+        true
+    } else if is_recently_denied(&ctx.recent_delete_denies, &deny_key) {
+        false
+    } else {
+        let ok = if is_dir {
+            ctx.rt
+                .block_on(ctx.core.rmdir_path(&ctx.vault.id, &rel, caller))
+                .is_ok()
+        } else {
+            ctx.rt
+                .block_on(ctx.core.unlink_file(&ctx.vault.id, &rel, caller))
+                .is_ok()
+        };
+        if !ok {
+            record_delete_deny(&ctx.recent_delete_denies, deny_key);
+        }
+        ok
+    };
 
     let op_info = CfOperationInfo {
         struct_size: std::mem::size_of::<CfOperationInfo>() as u32,
@@ -694,6 +760,7 @@ pub fn mount_windows_vault(vault: &VaultMeta, core: Arc<VaultFsCore>) -> Result<
         vault: vault.clone(),
         core: Arc::clone(&core),
         rt: tokio::runtime::Handle::current(),
+        recent_delete_denies: Mutex::new(HashMap::new()),
     });
     let ctx_ptr = &*ctx_box as *const CfCallbackContext as *const c_void;
 
