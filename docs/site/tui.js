@@ -251,6 +251,10 @@
       appendRow("note", "Dissectors (10 core active + optional plugins in plugins/dissectors/): clearcut [ON], otlp_telemetry [ON], connect_rpc [ON], llm_api [ON], google_checkin [ON], google_rpc [ON], ws_frames [ON], oauth_jwt [ON], form_git [ON], generic [ON]");
     } else if (norm === "ggate templates list") {
       appendRow("note", "Templates (templates/egress/): ai-coding-clis | ide-crash-analytics | all-learned-telemetry (+ loadable plugins in plugins/templates/egress/)");
+    } else if (norm.indexOf("ggate vault protect") === 0) {
+      appendRow("good", "Simulated File Vault: protected ./secrets (mode=rw, backend=host_0700 or on-volume ChaCha20-Poly1305 AEAD). Run 'ggate vault panel' (:8091) or 'ggate vault watch' (headless).");
+    } else if (norm.indexOf("ggate vault") === 0) {
+      appendRow("note", "File Vault (CLI/elevated only, blocked over /mcp): protect <path> | unprotect <id> | start -d | panel | watch | list | decide | rules | audit");
     } else if (norm === "ggate token mcp") {
       appendRow("note", '{"mcpServers":{"glassgate":{"type":"http","url":"http://127.0.0.1:8090/mcp","headers":{"Authorization":"Bearer <from-ggate-token-show---raw>"}}}}');
     } else if (norm === "ggate doctor") {
@@ -259,7 +263,7 @@
       appendRow("good", "[PASS] mcp_isolation: host firewall, CA, systemd, and token rotation CLI-only");
       appendRow("good", "[PASS] dlp_catalog: 12 built-in + custom detectors compiled (0 rejected)");
     } else if (norm === "help") {
-      appendRow("note", "Commands: ggate panel | ggate mode transparent|proxy|off | ggate templates list|apply all-learned-telemetry | ggate dissectors list | ggate rewrites add --block | ggate token mcp | ggate doctor | clear");
+      appendRow("note", "Commands: ggate panel | ggate mode transparent|proxy|off | ggate vault protect ./secrets | ggate templates list|apply all-learned-telemetry | ggate dissectors list | ggate rewrites add --block | ggate token mcp | ggate doctor | clear");
     } else {
       appendRow("warn", "Simulated shell supports sample commands. Type 'help' or click a chip below.");
     }

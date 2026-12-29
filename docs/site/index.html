@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; frame-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Glassgate | Inspect outbound traffic locally</title>
-  <meta name="description" content="See what your apps and AI agents send. Inspect outbound requests and block or redact sensitive data with Glassgate, an open-source Rust proxy.">
+  <title>Glassgate | Inspect outbound traffic and gate sensitive files locally</title>
+  <meta name="description" content="Inspect outbound requests, block or redact secrets, and protect sensitive folders and files with Glassgate, an open-source Rust proxy and fail-closed File Vault for Linux, macOS, and Windows.">
   <link rel="canonical" href="https://correlens.github.io/glassgate/">
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Glassgate | Inspect outbound traffic locally">
-  <meta property="og:description" content="See what your apps and AI agents send. Try a simulated traffic flow without installing anything.">
+  <meta property="og:title" content="Glassgate | Inspect outbound traffic and gate sensitive files locally">
+  <meta property="og:description" content="Inspect outbound traffic and protect sensitive files locally with dual-plane human approvals. Try a simulated flow without installing anything.">
   <meta property="og:url" content="https://correlens.github.io/glassgate/">
   <meta property="og:image" content="https://correlens.github.io/glassgate/assets/social-preview.png">
   <meta property="og:image:alt" content="Glassgate Web Inspector mockup showing a blocked sample request">
@@ -61,7 +61,7 @@
         <div>
           <p class="eyebrow">Open source · Rust · Apache-2.0</p>
           <h1 class="hero-title">See what your apps and <span class="hero-accent">AI agents send.</span></h1>
-          <p class="hero-lead">Glassgate is an open-source Rust proxy for inspecting outbound requests and blocking or redacting sensitive data locally. On Linux, trace supported connections back to the process that opened them.</p>
+          <p class="hero-lead">Glassgate is an open-source Rust proxy and fail-closed File Vault. Inspect outbound requests, block or redact secrets in flight, and gate local folders and files behind human approvals on Linux, macOS, and Windows.</p>
           <div class="hero-actions">
             <button type="button" class="btn btn-solid" data-open-panel>Try the browser demo</button>
             <a class="btn btn-line" href="#install">Install Glassgate</a>
@@ -136,6 +136,7 @@
             <button type="button" class="scenario-chip" data-cmd="ggate templates apply all-learned-telemetry">ggate templates apply</button>
             <button type="button" class="scenario-chip" data-cmd="ggate dissectors list">ggate dissectors list</button>
             <button type="button" class="scenario-chip" data-cmd="ggate rewrites add --block">ggate rewrites add --block</button>
+            <button type="button" class="scenario-chip" data-cmd="ggate vault protect ./secrets">ggate vault protect</button>
             <button type="button" class="scenario-chip" data-cmd="ggate token mcp">ggate token mcp</button>
           </div>
         </div>
@@ -170,6 +171,13 @@
             <h3>Redact, block, or respond locally in flight</h3>
             <p>Write plain, regex, hex, or base64 rules in <code>rewrites.yaml</code> to replace secrets, block requests (<code>403</code>), or answer locally with a custom status, headers, and body. Live SSE and gRPC streams stay responsive with chunk-level block checks across URLs, headers, and decoded bodies.</p>
             <p class="cap-detail">ggate rewrites add --block --part uri,body</p>
+          </article>
+
+          <article class="cap-card is-wide">
+            <span class="cap-label">Fail-Closed File Vault (Linux, macOS &amp; Windows)</span>
+            <h3>Dual-plane file approvals with zero C or kext dependencies</h3>
+            <p>Protect recursive folders and single files behind an elevated <code>_vault-daemon</code> (<code>:8091</code>) using pure-Rust Linux <code>/dev/fuse</code>, macOS loopback NFSv3 (<code>resvport</code>), or built-in Windows <code>cldapi.dll</code> Cloud Filter placeholders. External USB, <code>FAT32</code>, and <code>exFAT</code> drives automatically use 64 KiB chunked <code>ChaCha20-Poly1305</code> on-volume encryption with root or SYSTEM-only keys. Outbound flows from approved readers are flagged <code>VAULT TAINTED</code> on <code>:8090</code>, and the opaque-UID picker protects folders without sending raw paths over HTTP.</p>
+            <p class="cap-detail">ggate vault protect ./secrets · ggate vault panel · ggate vault watch (headless)</p>
           </article>
 
           <article class="cap-card is-wide">
@@ -276,7 +284,7 @@
               <div class="cmd-bar"><span>PowerShell · WSL2</span><button type="button" class="copy" data-copy="cmd-win" aria-label="Copy Windows install command">Copy</button></div>
               <pre><code id="cmd-win">irm https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glassgate/<wbr>main/<wbr>install.ps1 | iex</code></pre>
             </div>
-            <p class="install-fine">Requires Git for Windows and a Linux distribution in WSL2 with the source build tools. Already in a WSL terminal? Use the Linux tab.</p>
+            <p class="install-fine">Supports WSL2 source builds via PowerShell, or native Windows 10/11 <code>glassgate.exe</code> (with built-in <code>cldapi.dll</code> Cloud Filter File Vault) from releases.</p>
           </div>
 
           <div class="pane" role="tabpanel" id="pane-src" aria-labelledby="tab-src" hidden>
@@ -335,11 +343,15 @@
           </details>
           <details>
             <summary>What can external coding agents access on /mcp?</summary>
-            <p>The Bearer-authenticated <code>/mcp</code> endpoint exposes traffic inspection, Match &amp; Act rules, egress templates, decoder toggles, secret detectors, PCAP queries, and replay. Host firewall changes, Root CA installation, systemd service control, and token rotation are blocked over MCP and restricted to the local CLI.</p>
+            <p>The Bearer-authenticated <code>/mcp</code> endpoint exposes traffic inspection (including read-only <code>vault_tainted</code> flags), Match &amp; Act rules, egress templates, decoder toggles, secret detectors, PCAP queries, and replay. Host firewall changes, Root CA installation, systemd service control, token rotation, and all File Vault approval and mutation operations (<code>vault_*</code>) are blocked over MCP and restricted to the elevated CLI or <code>:8091</code> console.</p>
+          </details>
+          <details>
+            <summary>How does the File Vault stay fail-closed and protect against agents holding the :8090 token?</summary>
+            <p>Plane 1 (<code>:8090</code>) keeps <code>ui.token</code> for L7 inspection and read-only vault audit telemetry. Plane 2 (<code>:8091</code>, elevated <code>_vault-daemon</code>) owns <code>0700</code> / SYSTEM-ACL backing stores and root-only IPC, mints 60-second single-use <code>#vault_token</code> links kept strictly in JS closure memory, and denies access on timeout, denial, or daemon crash. Use <code>ggate vault watch</code> for headless terminal approvals.</p>
           </details>
           <details>
             <summary>How is everything removed cleanly if I stop using it?</summary>
-            <p>Glassgate tracks installed files, shell blocks, CA entries, and runtime firewall rules in <code>manifest.json</code>. Run <code>sudo ggate rollback</code> to revert active firewall/DNS changes, or <code>ggate uninstall --purge</code> for a complete manifest-driven removal.</p>
+            <p>Glassgate tracks installed files, shell blocks, CA entries, runtime firewall rules, and vault backing stores in <code>manifest.json</code>. Run <code>sudo ggate rollback</code> to revert active firewall/DNS changes, or <code>ggate uninstall --purge</code> (refuses while vaults remain protected unless you pass <code>--unprotect-vaults</code>).</p>
           </details>
         </div>
       </div>

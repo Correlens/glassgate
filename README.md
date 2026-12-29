@@ -43,6 +43,14 @@ Glassgate is a single native Rust binary (`glassgate`, short alias `ggate`) for 
 | ![Policy & Templates](docs/screenshots/02-policy-templates.png) | ![Modular Dissectors](docs/screenshots/03-dissectors.png) |
 | **PCAP Session Recorder & Wireshark (`sharkd`)** | **Non-Blocking AI Decisions Workbench** |
 | ![PCAP Recorder](docs/screenshots/04-pcap-recorder.png) | ![AI Decisions](docs/screenshots/05-ai-decisions.png) |
+| **File Vault Inspector (`:8090`, Read-Only + Opaque-UID Picker)** | **Elevated Approval Console (`:8091`, Dual-Plane)** |
+| ![File Vault Inspector](docs/screenshots/06-file-vault.png) | ![File Vault Approval Console](docs/screenshots/07-vault-approval.png) |
+
+<p align="center">
+  <img src="docs/screenshots/08-vault-tainted.png" alt="Live Traffic showing VAULT TAINTED correlation badge" width="100%" />
+  <br />
+  <em>Live outbound request from an approved File Vault reader flagged <code>VAULT TAINTED</code> on <code>:8090</code>.</em>
+</p>
 
 ---
 
