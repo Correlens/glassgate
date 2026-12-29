@@ -41,6 +41,7 @@ case "$TARGET" in
       -v "$ROOT:/src:ro" -v "$OUT:/out" -w /src \
       "${GLASSGATE_BUILDER_IMAGE:-rust:1.100-bookworm}" bash -c '
         set -euo pipefail
+        export PATH="/usr/local/cargo/bin:$PATH"
         apt-get update -qq
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross >/dev/null
         rustup target add aarch64-unknown-linux-gnu
@@ -66,5 +67,33 @@ case "$TARGET" in
       package "$ROOT/target/$target/release/glassgate" macos "$arch"
     done
     ;;
-  *) echo 'Usage: scripts/package-local.sh [native|linux|macos]' >&2; exit 2;;
+  windows)
+    command -v docker >/dev/null || { echo 'Docker is required for local Windows cross-builds (or use .github/workflows/build-windows-release-assets.yml).' >&2; exit 2; }
+    COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+    EXE="glassgate-v${VERSION}-windows-x86_64.exe"
+    docker run --rm --name "glassgate-win-build-$$" \
+      -e GLASSGATE_BUILD_COMMIT="$COMMIT" \
+      -e CARGO_TARGET_DIR=/tmp/target-win \
+      -e CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+      -e CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
+      -v "$ROOT:/src:ro" -v "$OUT:/out" -w /src \
+      "${GLASSGATE_BUILDER_IMAGE:-rust:1.100-bookworm}" bash -c '
+        set -euo pipefail
+        export PATH="/usr/local/cargo/bin:$PATH"
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nasm >/dev/null
+        rustup target add x86_64-pc-windows-gnu
+        cargo build --release --locked --target x86_64-pc-windows-gnu
+        cp /tmp/target-win/x86_64-pc-windows-gnu/release/glassgate.exe "/out/'"$EXE"'"
+        chown "$(stat -c "%u:%g" /out)" "/out/'"$EXE"'" || true
+        rm -rf /tmp/target-win
+      '
+    if command -v sha256sum >/dev/null; then
+      (cd "$OUT" && sha256sum "$EXE" > "$EXE.sha256")
+    else
+      (cd "$OUT" && shasum -a 256 "$EXE" > "$EXE.sha256")
+    fi
+    echo "Packaged: $OUT/$EXE"
+    ;;
+  *) echo 'Usage: scripts/package-local.sh [native|linux|macos|windows]' >&2; exit 2;;
 esac

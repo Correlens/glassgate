@@ -1,0 +1,40 @@
+name: Build Windows release assets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build, package, and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked
+          $version = (Get-Content VERSION -Raw).Trim()
+          $outDir = "dist/v$version"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $exe = "glassgate-v$version-windows-x86_64.exe"
+          $dest = Join-Path $outDir $exe
+          Copy-Item "target/release/glassgate.exe" $dest -Force
+          $reported = (& $dest --no-banner --version | Out-String).Trim()
+          if ($reported -ne "glassgate $version") {
+            throw "Unexpected version output: $reported (expected: glassgate $version)"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower()
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "$dest.sha256"), "$hash  $exe`n")
+          Write-Host "Packaged $dest (sha256: $hash)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: glassgate-windows-x86_64
+          path: |
+            dist/v*/glassgate-*-windows-x86_64.exe
+            dist/v*/glassgate-*-windows-x86_64.exe.sha256
+          if-no-files-found: error
