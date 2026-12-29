@@ -2906,3 +2906,30 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
   .kv-row { flex-direction: column; gap: 0.15rem; }
   .kv-v { text-align: left; }
 }
+
+/* ---- File Vault Opaque-UID Picker & Taint Chips ---- */
+.vault-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px;
+  background: var(--surface-2);
+}
+.vault-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  font-size: 0.8rem;
+}
+.vault-picker-row:hover { background: var(--surface); }
+.vault-picker-row.selected { border-color: var(--accent); background: var(--surface); }
+.vault-taint-badge { font-weight: 700; letter-spacing: 0.03em; }

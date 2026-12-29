@@ -86,15 +86,18 @@ def main() -> int:
                 if re.search(tag_re, html_text, re.I):
                     errors.append(f"{rel_html} contains {label} (must be 100% offline)")
 
-            if base_rel == "docs/site":
-                for m in re.finditer(r'(?:src|href)=["\']([^"\'#?]+)["\']', html_text):
-                    ref = m.group(1)
-                    if ref.startswith(("http://", "https://", "mailto:", "data:", "#")):
-                        continue
+            for m in re.finditer(r'(?:src|href)=["\']([^"\'#?]+)["\']', html_text):
+                ref = m.group(1)
+                if ref.startswith(("http://", "https://", "mailto:", "data:", "#")):
+                    continue
+                if base_rel == "assets/static":
+                    target = (base_dir / ref.lstrip("/")).resolve()
+                else:
                     target = (html_file.parent / ref).resolve()
-                    if not target.is_file():
-                        errors.append(f"{rel_html} references missing local asset: {ref}")
+                if not target.is_file():
+                    errors.append(f"{rel_html} references missing local asset: {ref}")
 
+            if base_rel == "docs/site":
                 if re.search(r"\{\{[A-Z0-9_]+\}\}", html_text):
                     errors.append(f"{rel_html} contains unresolved template placeholder")
 

@@ -39,7 +39,7 @@ jobs:
           for f in build.sh install.sh uninstall.sh scripts/release.sh scripts/deploy-containers.sh; do
             bash -n "$f"
           done
-          node --check assets/static/app.js docs/site/site.js docs/site/tui.js docs/site/preview-demo/demo.js
+          node --check assets/static/app.js assets/static/vault.js docs/site/site.js docs/site/tui.js docs/site/preview-demo/demo.js
           python3 scripts/test-binary-installer.py
 
       - name: Rust Clippy lints

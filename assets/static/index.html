@@ -93,6 +93,13 @@
           </span>
           <span id="tab-pcap-rec-dot" class="rec-dot hidden" title="Recording in progress"></span>
         </button>
+        <button type="button" class="nav-item tab-btn" data-tab="vault" role="tab" aria-selected="false" data-sb-tip-title="File Vault (Shortcut: 0)" data-sb-tip-body="Protected local files &amp; folders, opaque-UID protection picker, read-only audit trail, and vault-tainted flow correlation.">
+          <span class="nav-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>File Vault</span>
+          </span>
+          <span id="sb-vault-pending-badge" class="nav-badge warn hidden">0</span>
+        </button>
 
         <div class="sb-section-label">Configure</div>
         <button type="button" class="nav-item tab-btn" data-tab="policy" role="tab" aria-selected="false" data-sb-tip-title="Policy &amp; Guard (Shortcut: 5)" data-sb-tip-body="Fail-closed egress.yaml allow/block/sinkhole rules, TLS SNI bypass, fingerprints, and DLP catalog.">
@@ -284,6 +291,10 @@
                 <label class="check-inline check-pill">
                   <input id="flow-filter-rewritten" type="checkbox" />
                   <span>Rewritten</span>
+                </label>
+                <label class="check-inline check-pill" title="Show only outbound flows correlated with a recent File Vault read grant">
+                  <input id="flow-filter-vault-tainted" type="checkbox" />
+                  <span>Vault Tainted</span>
                 </label>
                 <button type="button" id="btn-flow-highlighted-only" class="btn btn-sm hidden" title="Toggle showing only AI-highlighted flows">Highlighted <span id="flow-hl-count" class="badge badge-warn">0</span></button>
                 <button type="button" id="btn-flow-clear-highlights" class="btn btn-sm btn-ghost hidden" title="Clear all AI row highlights">Clear highlights</button>
@@ -1363,6 +1374,130 @@
                   <div id="cc-manifest-list" class="table-wrap-auto subtle mt-12">No tracked host alterations recorded yet.</div>
                 </section>
               </div>
+            </div>
+          </section>
+
+          <!-- TAB VAULT: FILE VAULT MONITOR & OPAQUE-UID PICKER -->
+          <section id="tab-vault" class="tab-panel tab-doc">
+            <div class="doc-container">
+              <div id="vault-pending-banner" class="status-banner hidden mb-12"></div>
+              <div id="vault-nopasswd-banner" class="status-banner hidden mb-12"></div>
+              <div id="vault-offline-banner" class="status-banner hidden mb-12"></div>
+
+              <div class="kpi-grid kpi-grid-compact mb-12">
+                <div class="kpi-card">
+                  <div class="kpi-label"><span>Protected Vaults</span><span class="mono">FAIL-CLOSED</span></div>
+                  <div class="kpi-val" id="vault-kpi-count">0</div>
+                </div>
+                <div class="kpi-card kpi-warn">
+                  <div class="kpi-label"><span>Pending Approvals</span><span class="mono">:8091 / CLI</span></div>
+                  <div class="kpi-val" id="vault-kpi-pending">0</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label"><span>Active Leases</span><span class="mono">5M TTL</span></div>
+                  <div class="kpi-val" id="vault-kpi-leases">0</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label"><span>Persistent Rules</span><span class="mono">SHA-256</span></div>
+                  <div class="kpi-val" id="vault-kpi-rules">0</div>
+                </div>
+              </div>
+
+              <section class="card panel-card mb-12">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Protect File or Folder (Opaque-UID Picker)</h2>
+                    <p class="subtle">Browse safe user folders or drives by ephemeral in-memory UID handles (never raw paths). Clicking Apply invokes your OS root/admin privilege prompt (Polkit / macOS Admin / Windows UAC). Live file approvals stay isolated on <code>:8091</code> or <code>ggate vault watch</code>.</p>
+                  </div>
+                  <div class="toolbar-actions">
+                    <button type="button" id="btn-vault-picker-roots" class="btn btn-sm">Roots</button>
+                    <button type="button" id="btn-vault-refresh" class="btn btn-sm">Refresh Vault</button>
+                  </div>
+                </div>
+                <div id="vault-picker-crumbs" class="subtle mono mb-8">Roots</div>
+                <div id="vault-picker-list" class="vault-picker-list"></div>
+                <div class="toolbar mt-12">
+                  <span id="vault-picker-selected" class="subtle mono input-grow">Select a file or folder above...</span>
+                  <select id="vault-protect-mode" class="select-sm">
+                    <option value="rw">Read + Write (rw)</option>
+                    <option value="ro">Read-Only (ro)</option>
+                  </select>
+                  <label class="check-inline check-pill">
+                    <input id="vault-protect-hide-names" type="checkbox" />
+                    <span>Hide Names</span>
+                  </label>
+                  <label class="check-inline check-pill" title="Encrypt backing on the target volume with ChaCha20-Poly1305 (auto-enabled for USB / FAT32 / exFAT)">
+                    <input id="vault-protect-encrypted" type="checkbox" />
+                    <span>AEAD On-Volume</span>
+                  </label>
+                  <button type="button" id="btn-vault-protect-apply" class="btn btn-sm btn-primary" disabled>Protect &amp; Authorize</button>
+                </div>
+                <div id="vault-protect-result" class="status-banner hidden mt-12"></div>
+              </section>
+
+              <section class="card panel-card mb-12">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Protected Files &amp; Folders</h2>
+                    <p class="subtle">Live status reported over read-only <code>observe.sock</code>. Use <code>ggate vault unprotect &lt;id&gt;</code> (elevated CLI) to unlock and restore plaintext.</p>
+                  </div>
+                  <span id="vault-backend-badge" class="badge badge-accent mono">stopped</span>
+                </div>
+                <div class="table-wrap-auto">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>Vault ID</th><th>Name</th><th>Kind</th><th>Protection</th><th>Storage</th><th>FS</th><th>Status</th><th>Target</th></tr>
+                    </thead>
+                    <tbody id="vault-list-tbody"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="card panel-card mb-12">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">File Vault Audit Trail</h2>
+                    <p class="subtle">Every file read, write, delete, rename, denial, timeout, lease, and rule evaluation with caller process chain and zero-leak DLP tags.</p>
+                  </div>
+                  <div class="toolbar-actions">
+                    <input id="vault-audit-search" class="input-sm" type="search" placeholder="Filter caller, target, DLP..." />
+                    <select id="vault-audit-outcome" class="select-sm">
+                      <option value="">All outcomes</option>
+                      <option value="granted">Granted</option>
+                      <option value="denied">Denied</option>
+                      <option value="timeout">Timeout</option>
+                      <option value="lease">Lease</option>
+                      <option value="rule_allow">Rule Allow</option>
+                      <option value="rule_deny">Rule Deny</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="table-wrap-auto">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>When</th><th>Outcome</th><th>Op</th><th>Vault / Target</th><th>Caller Process &amp; SHA-256</th><th>DLP Tags</th><th>Actor</th></tr>
+                    </thead>
+                    <tbody id="vault-audit-tbody"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="card panel-card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Active Leases &amp; Persistent SHA-256 Rules (Read-Only)</h2>
+                    <p class="subtle">To approve pending requests or revoke leases/rules, run <code>ggate vault panel</code> (isolated <code>:8091</code> console) or <code>ggate vault watch</code> (headless terminal).</p>
+                  </div>
+                </div>
+                <div class="table-wrap-auto">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>Kind</th><th>ID</th><th>Decision / Op</th><th>Target</th><th>Executable / Caller</th><th>Detail</th></tr>
+                    </thead>
+                    <tbody id="vault-rules-tbody"></tbody>
+                  </table>
+                </div>
+              </section>
             </div>
           </section>
 

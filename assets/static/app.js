@@ -27,6 +27,11 @@
       sub: 'Wireshark-compatible session recorder & sharkd protocol tree inspector',
       key: '4',
     },
+    vault: {
+      title: 'File Vault',
+      sub: 'Protected local files & folders, opaque-UID protection picker & read-only audit trail',
+      key: '0',
+    },
     policy: {
       title: 'Policy & Guard',
       sub: 'Fail-closed egress.yaml rules, TLS SNI bypass, fingerprints & DLP catalog',
@@ -1885,9 +1890,12 @@
       if (k === 'dissector') return f.dissector || f.proto || '';
       return f[k] ?? '';
     };
-    const sourceRows = state.highlightedOnly
-      ? state.flows.filter((fl) => Boolean(state.aiHighlights[fl.id]))
-      : state.flows;
+    const vaultTaintedOnly = Boolean($('flow-filter-vault-tainted') && $('flow-filter-vault-tainted').checked);
+    const sourceRows = state.flows.filter((fl) => {
+      if (state.highlightedOnly && !state.aiHighlights[fl.id]) return false;
+      if (vaultTaintedOnly && !fl.vault_tainted) return false;
+      return true;
+    });
     const rows = [...sourceRows].sort((a, b) => {
       const av = getVal(a, key);
       const bv = getVal(b, key);
@@ -1938,6 +1946,14 @@
         const pb = el('span', 'badge badge-primary', 'PIN');
         pb.style.marginLeft = '4px';
         tdVerd.appendChild(pb);
+      }
+      if (f.vault_tainted) {
+        const vb = el('span', 'badge badge-crit vault-taint-badge', 'VAULT TAINTED');
+        vb.style.marginLeft = '4px';
+        if (f.vault_taint) {
+          vb.title = `Correlated with vault read (${f.vault_taint.vault_name}/${f.vault_taint.path_hint}) via ${f.vault_taint.process_chain}`;
+        }
+        tdVerd.appendChild(vb);
       }
       if (Array.isArray(f.matched_fingerprints) && f.matched_fingerprints.length) {
         f.matched_fingerprints.slice(0, 2).forEach((fp) => {
@@ -6092,6 +6108,7 @@
     if (name === 'rewrites') { refreshRewrites(); refreshRewriteTemplates(); }
     if (name === 'dissectors') refreshDissectors();
     if (name === 'pcap') refreshPcapFiles();
+    if (name === 'vault') refreshVaultView();
     if (name === 'control') {
       switchControlSubtab(state.controlSubtab || 'engine');
       refreshControlStatus();
@@ -6114,6 +6131,7 @@
       else tasks.push(refreshFingerprints());
     } else if (t === 'rewrites') tasks.push(refreshRewrites(), refreshRewriteTemplates());
     else if (t === 'dissectors') tasks.push(refreshDissectors());
+    else if (t === 'vault') tasks.push(refreshVaultView());
     else if (t === 'control') tasks.push(refreshAiConfig());
     await Promise.allSettled(tasks);
   }
@@ -6463,6 +6481,24 @@
     $('flow-filter-process').onchange = refreshFlows;
     $('flow-filter-verdict').onchange = () => { syncKpiFilterActive(); refreshFlows(); };
     $('flow-filter-rewritten').onchange = () => { syncKpiFilterActive(); refreshFlows(); };
+    if ($('flow-filter-vault-tainted')) {
+      $('flow-filter-vault-tainted').onchange = () => renderFlowsTable();
+    }
+    if ($('btn-vault-refresh')) {
+      $('btn-vault-refresh').onclick = () => refreshVaultView();
+    }
+    if ($('btn-vault-picker-roots')) {
+      $('btn-vault-picker-roots').onclick = () => loadVaultPickerRoots();
+    }
+    if ($('btn-vault-protect-apply')) {
+      $('btn-vault-protect-apply').onclick = () => submitVaultProtectByUid();
+    }
+    if ($('vault-audit-search')) {
+      $('vault-audit-search').oninput = () => renderVaultAuditTable();
+    }
+    if ($('vault-audit-outcome')) {
+      $('vault-audit-outcome').onchange = () => renderVaultAuditTable();
+    }
     $('btn-flow-refresh').onclick = refreshFlows;
     $('btn-flow-pause').onclick = () => {
       state.paused = !state.paused;
@@ -7917,6 +7953,324 @@
       node.addEventListener('input', refreshAiDirtyBadges);
       node.addEventListener('change', refreshAiDirtyBadges);
     });
+  }
+
+  // ---- File Vault (:8090 Read-Only Monitor + Opaque-UID Picker -> OS Elevation Seam) ----
+  const vaultUiState = {
+    auditEntries: [],
+    pickerCrumbs: [],
+    selectedItem: null,
+  };
+
+  async function refreshVaultView() {
+    try {
+      const [statusRes, auditRes, rulesRes] = await Promise.all([
+        api('/api/vault/status'),
+        api('/api/vault/audit?limit=200'),
+        api('/api/vault/rules'),
+      ]);
+      renderVaultStatus(statusRes);
+      vaultUiState.auditEntries = (auditRes && auditRes.entries) || [];
+      renderVaultAuditTable();
+      renderVaultRulesTable(rulesRes || { rules: [], leases: [] });
+      if (!vaultUiState.pickerCrumbs.length) {
+        await loadVaultPickerRoots();
+      }
+    } catch (e) {
+      const off = $('vault-offline-banner');
+      if (off) {
+        off.className = 'status-banner warn mb-12';
+        off.textContent = 'Could not load File Vault telemetry: ' + e.message;
+      }
+    }
+  }
+
+  function renderVaultStatus(payload) {
+    const st = (payload && payload.status) || {};
+    const available = Boolean(payload && payload.available);
+    const vaults = Array.isArray(st.vaults) ? st.vaults : [];
+    const pending = Number(st.pending_count || 0);
+
+    if ($('vault-kpi-count')) $('vault-kpi-count').textContent = String(vaults.length);
+    if ($('vault-kpi-pending')) $('vault-kpi-pending').textContent = String(pending);
+    if ($('vault-kpi-leases')) $('vault-kpi-leases').textContent = String(st.active_leases || 0);
+    if ($('vault-kpi-rules')) $('vault-kpi-rules').textContent = String(st.rule_count || 0);
+    if ($('vault-backend-badge')) {
+      $('vault-backend-badge').textContent = available ? `${st.backend || 'active'} · :${st.ui_port || 8091}` : 'daemon stopped';
+    }
+
+    const sbBadge = $('sb-vault-pending-badge');
+    if (sbBadge) {
+      sbBadge.textContent = String(pending);
+      sbBadge.classList.toggle('hidden', pending === 0);
+    }
+
+    const pendingBanner = $('vault-pending-banner');
+    if (pendingBanner) {
+      if (pending > 0) {
+        pendingBanner.className = 'status-banner warn mb-12';
+        pendingBanner.textContent = `${pending} pending file access request(s) waiting for human approval. Run \`ggate vault panel\` (isolated :${st.ui_port || 8091} console) or \`ggate vault watch\` (headless terminal) to approve or deny.`;
+      } else {
+        pendingBanner.className = 'status-banner hidden mb-12';
+      }
+    }
+
+    const npBanner = $('vault-nopasswd-banner');
+    if (npBanner) {
+      if (payload && payload.nopasswd_sudo) {
+        npBanner.className = 'status-banner warn mb-12';
+        npBanner.textContent = 'Passwordless sudo detected in this environment: silent web-triggered elevation is disabled unless `--confirm-pin` is enabled. For containers like Glasscage, prefer Host/Sidecar Vault mode.';
+      } else {
+        npBanner.className = 'status-banner hidden mb-12';
+      }
+    }
+
+    const offBanner = $('vault-offline-banner');
+    if (offBanner) {
+      if (!available) {
+        offBanner.className = 'status-banner warn mb-12';
+        offBanner.textContent = `File Vault daemon is not running. Start it with \`${(payload && payload.cli_hint) || 'ggate vault start -d'}\` (root/admin). Protected 0700 / AEAD backing stores stay fail-closed while stopped.`;
+      } else {
+        offBanner.className = 'status-banner hidden mb-12';
+      }
+    }
+
+    const tbody = $('vault-list-tbody');
+    if (!tbody) return;
+    tbody.textContent = '';
+    if (!vaults.length) {
+      const tr = document.createElement('tr');
+      const td = el('td', 'subtle', 'No protected files or folders registered yet. Pick a file or folder above or run `ggate vault protect <path>`.');
+      td.colSpan = 8;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const v of vaults) {
+      const tr = document.createElement('tr');
+      tr.appendChild(el('td', 'mono', v.id));
+      tr.appendChild(el('td', '', v.name));
+      tr.appendChild(el('td', '', v.target_kind === 'file' ? 'File' : 'Folder'));
+      tr.appendChild(el('td', '', v.mode + (v.hide_names ? ' · hide-names' : '')));
+      tr.appendChild(el('td', '', v.storage_backend === 'on_volume_aead' ? 'ChaCha20-Poly1305 AEAD' : 'Host 0700'));
+      tr.appendChild(el('td', 'mono', v.fs_type || '-'));
+      const stTd = el('td');
+      stTd.appendChild(el('span', v.mounted ? 'badge badge-good' : 'badge badge-warn', v.mounted ? 'Mounted' : 'Locked'));
+      tr.appendChild(stTd);
+      tr.appendChild(el('td', 'mono', v.logical_path || v.mount_path));
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderVaultAuditTable() {
+    const tbody = $('vault-audit-tbody');
+    if (!tbody) return;
+    const q = ($('vault-audit-search') ? $('vault-audit-search').value.trim().toLowerCase() : '');
+    const outFilter = ($('vault-audit-outcome') ? $('vault-audit-outcome').value : '');
+    const rows = vaultUiState.auditEntries.filter((e) => {
+      if (outFilter && String(e.outcome || '').toLowerCase() !== outFilter) return false;
+      if (!q) return true;
+      const hay = `${e.vault_name} ${e.rel_path} ${e.caller_chain} ${e.exe_path || ''} ${(e.dlp_tags || []).join(' ')} ${e.actor} ${e.op}`.toLowerCase();
+      return hay.includes(q);
+    });
+    tbody.textContent = '';
+    if (!rows.length) {
+      const tr = document.createElement('tr');
+      const td = el('td', 'subtle', 'No matching File Vault audit events.');
+      td.colSpan = 7;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const a of rows.slice(0, 200)) {
+      const tr = document.createElement('tr');
+      tr.appendChild(el('td', 'mono', (a.timestamp || '').replace('T', ' ').slice(0, 19)));
+      const outTd = el('td');
+      const outLow = String(a.outcome || '').toLowerCase();
+      const cls = (outLow === 'granted' || outLow === 'lease' || outLow === 'rule_allow') ? 'badge badge-good'
+        : (outLow === 'denied' || outLow === 'rule_deny' || outLow === 'timeout') ? 'badge badge-crit' : 'badge';
+      outTd.appendChild(el('span', cls, a.outcome));
+      tr.appendChild(outTd);
+      tr.appendChild(el('td', 'mono', a.op));
+      tr.appendChild(el('td', 'mono', `${a.vault_name} / ${a.rel_path}`));
+      const callerTd = el('td', 'mono');
+      callerTd.appendChild(el('div', '', `${a.caller_chain} (pid=${a.caller_pid})`));
+      if (a.exe_sha256) {
+        callerTd.appendChild(el('span', 'cell-sub', `sha256:${a.exe_sha256.slice(0, 16)}... (${a.attribution || ''})`));
+      }
+      tr.appendChild(callerTd);
+      const dlpTd = el('td');
+      if (Array.isArray(a.dlp_tags) && a.dlp_tags.length) {
+        a.dlp_tags.forEach((tag) => dlpTd.appendChild(el('span', 'badge badge-crit', tag)));
+      } else {
+        dlpTd.textContent = '-';
+      }
+      tr.appendChild(dlpTd);
+      tr.appendChild(el('td', '', a.actor || '-'));
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderVaultRulesTable(payload) {
+    const tbody = $('vault-rules-tbody');
+    if (!tbody) return;
+    const leases = Array.isArray(payload.leases) ? payload.leases : [];
+    const rules = Array.isArray(payload.rules) ? payload.rules : [];
+    tbody.textContent = '';
+    if (!leases.length && !rules.length) {
+      const tr = document.createElement('tr');
+      const td = el('td', 'subtle', 'No active leases or persistent SHA-256 rules.');
+      td.colSpan = 6;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const l of leases) {
+      const tr = document.createElement('tr');
+      tr.appendChild(el('td', '', 'Lease (5m)'));
+      tr.appendChild(el('td', 'mono', l.id));
+      tr.appendChild(el('td', '', `ALLOW · ${l.op}`));
+      tr.appendChild(el('td', 'mono', `${l.vault_name} / ${l.rel_path}`));
+      tr.appendChild(el('td', 'mono', l.caller_chain));
+      tr.appendChild(el('td', 'mono', `expires @ ${l.expires_at_epoch}`));
+      tbody.appendChild(tr);
+    }
+    for (const r of rules) {
+      const tr = document.createElement('tr');
+      tr.appendChild(el('td', '', 'Persistent Rule'));
+      tr.appendChild(el('td', 'mono', r.id));
+      tr.appendChild(el('td', '', `${String(r.decision || '').toUpperCase()} · ${r.op}`));
+      tr.appendChild(el('td', 'mono', r.rel_path));
+      tr.appendChild(el('td', 'mono', r.exe_path));
+      tr.appendChild(el('td', 'mono', `sha256:${(r.exe_sha256 || '').slice(0, 16)}...`));
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadVaultPickerRoots() {
+    vaultUiState.pickerCrumbs = [];
+    vaultUiState.selectedItem = null;
+    updateVaultPickerSelection();
+    try {
+      const res = await api('/api/vault/picker/roots');
+      renderVaultPickerItems((res && res.items) || []);
+    } catch (e) {
+      const list = $('vault-picker-list');
+      if (list) list.textContent = 'Picker unavailable: ' + e.message;
+    }
+  }
+
+  async function openVaultPickerFolder(item) {
+    try {
+      const res = await api('/api/vault/picker/list?parent_uid=' + encodeURIComponent(item.uid));
+      vaultUiState.pickerCrumbs.push({ uid: item.uid, label: item.label });
+      renderVaultPickerItems((res && res.items) || []);
+    } catch (e) {
+      const box = $('vault-protect-result');
+      if (box) {
+        box.className = 'status-banner err mt-12';
+        box.textContent = e.message;
+      }
+    }
+  }
+
+  function updateVaultPickerSelection() {
+    const sel = vaultUiState.selectedItem;
+    const lbl = $('vault-picker-selected');
+    const btn = $('btn-vault-protect-apply');
+    if (lbl) {
+      if (!sel) {
+        lbl.textContent = 'Select a file or folder above...';
+      } else {
+        const encHint = sel.will_encrypt_on_volume ? ' · auto AEAD encrypted' : '';
+        lbl.textContent = `Selected [${sel.kind}] ${sel.label} (${sel.uid}, fs=${sel.fs_type}${encHint})`;
+      }
+    }
+    if (btn) btn.disabled = !sel || !sel.can_protect || Boolean(sel.protected_vault_id);
+  }
+
+  function renderVaultPickerItems(items) {
+    const crumbs = $('vault-picker-crumbs');
+    if (crumbs) {
+      crumbs.textContent = ['Roots', ...vaultUiState.pickerCrumbs.map((c) => c.label)].join(' / ');
+    }
+    const list = $('vault-picker-list');
+    if (!list) return;
+    list.textContent = '';
+    if (!items.length) {
+      list.appendChild(el('div', 'subtle', 'Empty directory or no protectable items here.'));
+      return;
+    }
+    for (const item of items) {
+      const row = el('div', 'vault-picker-row');
+      const left = el('div');
+      const prefix = item.kind === 'folder' ? '[DIR] ' : '[FILE] ';
+      left.appendChild(el('span', 'mono', prefix + item.label));
+      if (item.protected_vault_id) {
+        const b = el('span', 'badge badge-good', `Protected (${item.protected_vault_id})`);
+        b.style.marginLeft = '8px';
+        left.appendChild(b);
+      } else if (!item.can_protect) {
+        const b = el('span', 'badge badge-warn', 'Volume root (open folder inside)');
+        b.style.marginLeft = '8px';
+        left.appendChild(b);
+      } else if (item.will_encrypt_on_volume) {
+        const b = el('span', 'badge badge-accent', `AEAD (${item.fs_type})`);
+        b.style.marginLeft = '8px';
+        left.appendChild(b);
+      }
+      row.appendChild(left);
+
+      const right = el('div', 'toolbar-actions');
+      right.appendChild(el('span', 'subtle mono', item.uid));
+      if (item.kind === 'folder') {
+        const openBtn = el('button', 'btn btn-xs', 'Open');
+        openBtn.type = 'button';
+        openBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          openVaultPickerFolder(item);
+        };
+        right.appendChild(openBtn);
+      }
+      row.appendChild(right);
+
+      row.onclick = () => {
+        vaultUiState.selectedItem = item;
+        list.querySelectorAll('.vault-picker-row').forEach((r) => r.classList.remove('selected'));
+        row.classList.add('selected');
+        updateVaultPickerSelection();
+      };
+      list.appendChild(row);
+    }
+  }
+
+  async function submitVaultProtectByUid() {
+    const sel = vaultUiState.selectedItem;
+    const box = $('vault-protect-result');
+    if (!sel || !box) return;
+    const mode = $('vault-protect-mode') ? $('vault-protect-mode').value : 'rw';
+    const hideNames = Boolean($('vault-protect-hide-names') && $('vault-protect-hide-names').checked);
+    const forceEncrypted = Boolean($('vault-protect-encrypted') && $('vault-protect-encrypted').checked);
+
+    box.className = 'status-banner mt-12';
+    box.textContent = 'Requesting OS root/admin authorization...';
+    try {
+      const res = await api('/api/vault/protect', {
+        method: 'POST',
+        body: {
+          target_uid: sel.uid,
+          mode,
+          hide_names: hideNames,
+          force_encrypted: forceEncrypted,
+        },
+      });
+      box.className = 'status-banner ok mt-12';
+      box.textContent = `${res.message || 'Protected successfully'} (via ${res.elevated_via || 'elevated'})`;
+      await refreshVaultView();
+    } catch (e) {
+      box.className = 'status-banner warn mt-12';
+      box.textContent = e.message;
+    }
   }
 
   wireEvents();
