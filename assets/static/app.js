@@ -2608,9 +2608,14 @@
     ].includes(s) || s.startsWith('mitigation:');
   }
 
+  function isEphemeralContainerLabel(name) {
+    const s = (name || '').trim().toLowerCase();
+    return s.startsWith('net:') || s.startsWith('bridge:');
+  }
+
   function resolvePolicyTargetService(ruleName, processName) {
     if (!isSyntheticPolicyRuleName(ruleName)) return ruleName;
-    if (!isSyntheticPolicyRuleName(processName)) return processName;
+    if (!isSyntheticPolicyRuleName(processName) && !isEphemeralContainerLabel(processName)) return processName;
     return 'global';
   }
 
@@ -2783,7 +2788,13 @@
         });
       };
 
-      await renderPreviewInModal(initialSvc, cleanProc, domain || 'example.com', action || 'block', pathPattern || '');
+      await renderPreviewInModal(
+        initialSvc,
+        initialSvc === 'global' ? '' : cleanProc,
+        domain || 'example.com',
+        action || 'block',
+        pathPattern || ''
+      );
     } catch (e) {
       toast(`Preview failed: ${e.message}`);
     }

@@ -11204,3 +11204,189 @@ async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
     cdn_task.abort();
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_direct_ip_allowlist_precedence_net_scope_and_blocklist_only_fail_closed() {
+    let yaml = r#"
+version: "1.0"
+enabled: true
+mode: enforce
+default_action: block
+mitigations:
+  block_direct_ip: true
+  enforce_sni_host_match: true
+allowed_domains:
+  - "example.com"
+  - "198.51.100.42"
+  - "2001:db8::1"
+blocked_domains:
+  - "8.8.8.8"
+  - "blocked.example.com"
+services:
+  - name: "net:10.0.11.7"
+    enabled: true
+    match:
+      processes: ["net:10.0.11.7"]
+    allowed_domains: []
+    blocked_domains:
+      - "api.smith.langchain.com"
+  - name: "curl_svc"
+    enabled: true
+    match:
+      processes: ["curl"]
+    allowed_domains:
+      - "8.8.8.8"
+      - "9.9.9.9"
+"#;
+    let pol: EgressPolicy = serde_saphyr::from_str(yaml).unwrap();
+
+    // 1. Exact allowlisted IPv4 & IPv6 work with block_direct_ip: true
+    let ev_ip4 = evaluate_policy(&pol, "198.51.100.42", Some("net:10.0.0.7"), None, None);
+    assert!(ev_ip4.allowed, "got: {ev_ip4:?}");
+    assert_eq!(ev_ip4.verdict, "ALLOWED");
+
+    let ev_ip6 = evaluate_policy(&pol, "2001:0db8::1", Some("net:10.0.0.7"), None, None);
+    assert!(ev_ip6.allowed, "canonical IPv6 match failed: {ev_ip6:?}");
+    assert_eq!(ev_ip6.verdict, "ALLOWED");
+
+    // 2. Unlisted direct IP stays blocked by mitigation:block_direct_ip
+    let ev_unlisted = evaluate_policy(&pol, "1.1.1.1", Some("net:10.0.0.7"), None, None);
+    assert!(!ev_unlisted.allowed);
+    assert_eq!(ev_unlisted.rule_name, "mitigation:block_direct_ip");
+
+    // 3. Block always wins: 8.8.8.8 is in global blocked_domains AND curl_svc allowed_domains -> BLOCKED
+    let ev_blk_wins = evaluate_policy(&pol, "8.8.8.8", Some("curl"), None, None);
+    assert!(
+        !ev_blk_wins.allowed,
+        "block must always beat allow: {ev_blk_wins:?}"
+    );
+    assert_eq!(ev_blk_wins.verdict, "BLOCKED");
+    assert_eq!(ev_blk_wins.rule_name, "global");
+
+    // 4. Service-allowlisted exact IP (9.9.9.9) works for curl under block_direct_ip: true
+    let ev_svc_ip = evaluate_policy(&pol, "9.9.9.9", Some("curl"), None, None);
+    assert!(ev_svc_ip.allowed, "got: {ev_svc_ip:?}");
+    assert_eq!(ev_svc_ip.rule_name, "curl_svc");
+
+    // 5. Wildcard "*" in allowed_domains must NEVER bypass block_direct_ip: true
+    let mut pol_wild = pol.clone();
+    pol_wild.allowed_domains = vec!["*".into()];
+    let ev_wild = evaluate_policy(&pol_wild, "1.1.1.1", Some("net:10.0.0.7"), None, None);
+    assert!(!ev_wild.allowed);
+    assert_eq!(ev_wild.rule_name, "mitigation:block_direct_ip");
+
+    // 6. Blocklist-only service (allowed_domains: []) under default_action: block stays fail-closed
+    let ev_bl_blk = evaluate_policy(
+        &pol,
+        "api.smith.langchain.com",
+        Some("net:10.0.11.7"),
+        Some("api.smith.langchain.com"),
+        Some("/"),
+    );
+    assert!(!ev_bl_blk.allowed);
+    assert_eq!(ev_bl_blk.verdict, "BLOCKED");
+
+    let ev_bl_glob_ok = evaluate_policy(
+        &pol,
+        "example.com",
+        Some("net:10.0.11.7"),
+        Some("example.com"),
+        Some("/"),
+    );
+    assert!(ev_bl_glob_ok.allowed, "got: {ev_bl_glob_ok:?}");
+    assert_eq!(ev_bl_glob_ok.rule_name, "global");
+
+    let ev_bl_unlisted = evaluate_policy(
+        &pol,
+        "unlisted.example.org",
+        Some("net:10.0.11.7"),
+        Some("unlisted.example.org"),
+        Some("/"),
+    );
+    assert!(
+        !ev_bl_unlisted.allowed,
+        "blocklist-only service under default_action: block must not allow unlisted hosts: {ev_bl_unlisted:?}"
+    );
+    assert_eq!(ev_bl_unlisted.verdict, "BLOCKED");
+    assert_eq!(ev_bl_unlisted.rule_name, "default_block");
+
+    // 7. build_rule_preview: synthetic rule + ephemeral net:* label defaults to global (no per-IP shadow service)
+    let prev_net = build_rule_preview(
+        yaml,
+        "mitigation:block_direct_ip",
+        "203.0.113.5",
+        "allow",
+        Some("net:10.0.0.7"),
+        Some("203.0.113.5"),
+        0,
+        None,
+        "ggate",
+    )
+    .unwrap();
+    assert_eq!(prev_net.service, "global");
+    let parsed_net: EgressPolicy = serde_saphyr::from_str(&prev_net.new_yaml).unwrap();
+    assert!(
+        parsed_net
+            .allowed_domains
+            .iter()
+            .any(|d| d == "203.0.113.5")
+    );
+    assert!(
+        !parsed_net
+            .services
+            .iter()
+            .any(|s| s.name == "net:10.0.0.7"),
+        "ephemeral net:* label must default to global scope instead of creating a shadow service"
+    );
+
+    // 8. build_rule_preview: allowing a globally blocked domain on a service auto-removes the global block
+    let prev_unblk = build_rule_preview(
+        yaml,
+        "curl_svc",
+        "blocked.example.com",
+        "allow",
+        Some("curl"),
+        None,
+        1000,
+        None,
+        "ggate",
+    )
+    .unwrap();
+    let parsed_unblk: EgressPolicy = serde_saphyr::from_str(&prev_unblk.new_yaml).unwrap();
+    assert!(
+        !parsed_unblk
+            .blocked_domains
+            .iter()
+            .any(|d| d == "blocked.example.com"),
+        "allowing a domain must auto-remove conflicting exact global block"
+    );
+    let ev_after = evaluate_policy(
+        &parsed_unblk,
+        "blocked.example.com",
+        Some("curl"),
+        Some("blocked.example.com"),
+        Some("/"),
+    );
+    assert!(ev_after.allowed, "got: {ev_after:?}");
+
+    // 9. IPv6 literals are valid in build_rule_preview
+    let prev_v6 = build_rule_preview(
+        yaml,
+        "global",
+        "2001:db8::42",
+        "allow",
+        None,
+        None,
+        0,
+        None,
+        "ggate",
+    )
+    .unwrap();
+    let parsed_v6: EgressPolicy = serde_saphyr::from_str(&prev_v6.new_yaml).unwrap();
+    assert!(
+        parsed_v6
+            .allowed_domains
+            .iter()
+            .any(|d| d == "2001:db8::42")
+    );
+}

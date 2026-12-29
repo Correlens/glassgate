@@ -697,11 +697,33 @@ pub fn matches_domain(host: &str, pattern: &str) -> bool {
     if p == "*" {
         return true;
     }
+    let h_ip = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(h);
+    let p_ip = p
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(p);
+    if let (Ok(hip), Ok(pip)) = (h_ip.parse::<IpAddr>(), p_ip.parse::<IpAddr>()) {
+        return hip == pip;
+    }
     if let Some(suffix) = p.strip_prefix("*.") {
         h == suffix || h.ends_with(&format!(".{suffix}"))
     } else {
         h == p
     }
+}
+
+fn is_exact_ip_entry(entry: &str, target_ip: IpAddr) -> bool {
+    let clean = entry.trim();
+    let unbracketed = clean
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(clean);
+    unbracketed
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip == target_ip)
 }
 
 pub fn matches_path(path: &str, pattern: &str) -> bool {
@@ -743,6 +765,13 @@ pub fn is_valid_domain_pattern(pattern: &str) -> bool {
         return false;
     }
     if p == "*" {
+        return true;
+    }
+    let unbracketed = p
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(p);
+    if unbracketed.parse::<IpAddr>().is_ok() {
         return true;
     }
     let body = p.strip_prefix("*.").unwrap_or(p);
@@ -955,11 +984,42 @@ pub fn evaluate_policy_with_port(
         }
     }
 
-    // Direct IP mitigation (blocks unlisted direct-IP connections)
-    if policy.mitigations.block_direct_ip && !host_clean.is_empty()
-        && host_clean.parse::<IpAddr>().is_ok() {
-            let managed = !matched_services.is_empty() || policy.default_action == "block";
-            if managed {
+    // Direct IP mitigation (blocks unlisted direct-IP connections; explicitly allowlisted
+    // exact IP literals still pass through to blocked_domains -> allowed_domains so
+    // block_domains always wins while allowlisted IPs work without disabling block_direct_ip).
+    if policy.mitigations.block_direct_ip
+        && !host_clean.is_empty()
+        && let Ok(target_ip) = host_clean.parse::<IpAddr>()
+    {
+        let managed = !matched_services.is_empty() || policy.default_action == "block";
+        if managed {
+            let allowlisted_svcs: Vec<&ServiceRule> = matched_services
+                .iter()
+                .copied()
+                .filter(|s| !s.allowed_domains.is_empty())
+                .collect();
+            let explicitly_allowlisted = if !allowlisted_svcs.is_empty() {
+                allowlisted_svcs.iter().any(|svc| {
+                    svc.allowed_domains
+                        .iter()
+                        .any(|a| is_exact_ip_entry(a, target_ip))
+                })
+            } else {
+                policy
+                    .allowed_domains
+                    .iter()
+                    .any(|a| is_exact_ip_entry(a, target_ip))
+                    || policy
+                        .services
+                        .iter()
+                        .filter(|s| s.enabled && is_wildcard_service(s))
+                        .any(|s| {
+                            s.allowed_domains
+                                .iter()
+                                .any(|a| is_exact_ip_entry(a, target_ip))
+                        })
+            };
+            if !explicitly_allowlisted {
                 return EvalResult {
                     allowed: !enforce,
                     verdict: if enforce {
@@ -975,6 +1035,7 @@ pub fn evaluate_policy_with_port(
                 };
             }
         }
+    }
 
     // Domain fronting (SNI vs Host) mitigation
     if policy.mitigations.enforce_sni_host_match
@@ -1334,6 +1395,57 @@ pub fn evaluate_policy_with_port(
         .collect();
 
     if allowlisted_services.is_empty() {
+        if policy.default_action == "block" {
+            for allowed in &policy.allowed_domains {
+                if matches_domain(&host_clean, allowed) {
+                    return EvalResult {
+                        allowed: true,
+                        verdict: "ALLOWED".to_string(),
+                        rule_name: "global".to_string(),
+                        reason: format!(
+                            "Domain '{host_clean}' matches global allowed_domains ({allowed})"
+                        ),
+                        matched_pattern: Some(allowed.clone()),
+                        sinkhole: false,
+                    };
+                }
+            }
+            for gsvc in &policy.services {
+                if !gsvc.enabled || !is_wildcard_service(gsvc) {
+                    continue;
+                }
+                for allowed in &gsvc.allowed_domains {
+                    if matches_domain(&host_clean, allowed) {
+                        return EvalResult {
+                            allowed: true,
+                            verdict: "ALLOWED".to_string(),
+                            rule_name: gsvc.name.clone(),
+                            reason: format!(
+                                "Domain '{host_clean}' matches global service '{}' allowed_domains ({allowed})",
+                                gsvc.name
+                            ),
+                            matched_pattern: Some(allowed.clone()),
+                            sinkhole: false,
+                        };
+                    }
+                }
+            }
+            return EvalResult {
+                allowed: !enforce,
+                verdict: if enforce {
+                    "BLOCKED"
+                } else {
+                    "AUDIT_VIOLATION"
+                }
+                .to_string(),
+                rule_name: "default_block".to_string(),
+                reason: format!(
+                    "Domain '{host_clean}' is not in global allowed_domains (default_action: block)"
+                ),
+                matched_pattern: None,
+                sinkhole: false,
+            };
+        }
         let primary = matched_services[0];
         return EvalResult {
             allowed: true,
@@ -1400,6 +1512,11 @@ fn is_wildcard_service(svc: &ServiceRule) -> bool {
 pub fn is_global_scope_name(s: &str) -> bool {
     let clean = s.trim().to_ascii_lowercase();
     clean.is_empty() || matches!(clean.as_str(), "*" | "global" | "all" | "any")
+}
+
+pub fn is_ephemeral_container_label(s: &str) -> bool {
+    let clean = s.trim().to_ascii_lowercase();
+    clean.starts_with("net:") || clean.starts_with("bridge:")
 }
 
 pub fn is_synthetic_rule_name(s: &str) -> bool {
@@ -1497,11 +1614,17 @@ pub fn build_rule_preview(
 ) -> Result<RulePreview> {
     let domain_clean = domain.trim().to_ascii_lowercase();
     let raw_service = service.trim();
-    let raw_proc = process_name
+    let mut raw_proc = process_name
         .map(str::trim)
         .filter(|s| !s.is_empty() && !is_synthetic_rule_name(s));
     let service_clean = if is_synthetic_rule_name(raw_service) {
-        raw_proc.unwrap_or("global")
+        match raw_proc {
+            Some(p) if !is_ephemeral_container_label(p) => p,
+            _ => {
+                raw_proc = None;
+                "global"
+            }
+        }
     } else {
         raw_service
     };
@@ -1533,17 +1656,34 @@ pub fn build_rule_preview(
     }
 
     let mut updated: EgressPolicy = serde_saphyr::from_str(raw_yaml)?;
-    let is_global = is_global_scope_name(service_clean)
-        && raw_proc.is_none_or(is_global_scope_name);
+    let explicit_global = !raw_service.is_empty() && is_global_scope_name(raw_service);
+    let is_global = explicit_global
+        || (is_global_scope_name(service_clean) && raw_proc.is_none_or(is_global_scope_name));
 
     let svc_name = if is_global {
         match action {
             "allow" => {
-                if !updated.allowed_domains.iter().any(|d| d == &domain_clean) {
+                if !updated
+                    .allowed_domains
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&domain_clean))
+                {
                     updated.allowed_domains.push(domain_clean.clone());
                 }
-                updated.blocked_domains.retain(|d| d != &domain_clean);
-                updated.sinkhole_domains.retain(|d| d != &domain_clean);
+                updated
+                    .blocked_domains
+                    .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                updated
+                    .sinkhole_domains
+                    .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                for gsvc in &mut updated.services {
+                    if gsvc.enabled && is_wildcard_service(gsvc) {
+                        gsvc.blocked_domains
+                            .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                        gsvc.sinkhole_domains
+                            .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    }
+                }
             }
             "block_path" => {
                 if !updated.blocked_paths.iter().any(|p| p == path_clean) {
@@ -1551,8 +1691,14 @@ pub fn build_rule_preview(
                 }
             }
             "sinkhole" => {
-                updated.allowed_domains.retain(|d| d != &domain_clean);
-                if !updated.sinkhole_domains.iter().any(|d| d == &domain_clean) {
+                updated
+                    .allowed_domains
+                    .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                if !updated
+                    .sinkhole_domains
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&domain_clean))
+                {
                     updated.sinkhole_domains.push(domain_clean.clone());
                 }
             }
@@ -1563,9 +1709,15 @@ pub fn build_rule_preview(
             }
             "remove" | "delete" => {
                 if !domain_clean.is_empty() {
-                    updated.allowed_domains.retain(|d| d != &domain_clean);
-                    updated.blocked_domains.retain(|d| d != &domain_clean);
-                    updated.sinkhole_domains.retain(|d| d != &domain_clean);
+                    updated
+                        .allowed_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    updated
+                        .blocked_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    updated
+                        .sinkhole_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
                 }
                 if !path_clean.is_empty() {
                     updated.blocked_paths.retain(|p| p != path_clean);
@@ -1573,8 +1725,14 @@ pub fn build_rule_preview(
                 }
             }
             _ => {
-                updated.allowed_domains.retain(|d| d != &domain_clean);
-                if !updated.blocked_domains.iter().any(|d| d == &domain_clean) {
+                updated
+                    .allowed_domains
+                    .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                if !updated
+                    .blocked_domains
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&domain_clean))
+                {
                     updated.blocked_domains.push(domain_clean.clone());
                 }
             }
@@ -1633,59 +1791,99 @@ pub fn build_rule_preview(
             }
         };
 
-        let svc = &mut updated.services[idx];
-        if let Some(pn) = raw_proc.filter(|p| !is_global_scope_name(p))
-            && !svc
-                .matcher
-                .processes
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(pn))
+        let svc_name_out = {
+            let svc = &mut updated.services[idx];
+            if let Some(pn) = raw_proc.filter(|p| !is_global_scope_name(p))
+                && !svc
+                    .matcher
+                    .processes
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(pn))
             {
                 svc.matcher.processes.push(pn.to_string());
             }
-        match action {
-            "allow" => {
-                if !svc.allowed_domains.iter().any(|d| d == &domain_clean) {
-                    svc.allowed_domains.push(domain_clean.clone());
+            match action {
+                "allow" => {
+                    if !svc
+                        .allowed_domains
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(&domain_clean))
+                    {
+                        svc.allowed_domains.push(domain_clean.clone());
+                    }
+                    svc.blocked_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    svc.sinkhole_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
                 }
-                svc.blocked_domains.retain(|d| d != &domain_clean);
-                svc.sinkhole_domains.retain(|d| d != &domain_clean);
+                "block_path" => {
+                    if !svc.blocked_paths.iter().any(|p| p == path_clean) {
+                        svc.blocked_paths.push(path_clean.to_string());
+                    }
+                }
+                "sinkhole" => {
+                    svc.allowed_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    if !svc
+                        .sinkhole_domains
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(&domain_clean))
+                    {
+                        svc.sinkhole_domains.push(domain_clean.clone());
+                    }
+                }
+                "sinkhole_path" => {
+                    if !svc.sinkhole_paths.iter().any(|p| p == path_clean) {
+                        svc.sinkhole_paths.push(path_clean.to_string());
+                    }
+                }
+                "remove" | "delete" => {
+                    if !domain_clean.is_empty() {
+                        svc.allowed_domains
+                            .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                        svc.blocked_domains
+                            .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                        svc.sinkhole_domains
+                            .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    }
+                    if !path_clean.is_empty() {
+                        svc.blocked_paths.retain(|p| p != path_clean);
+                        svc.sinkhole_paths.retain(|p| p != path_clean);
+                    }
+                }
+                _ => {
+                    svc.allowed_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    if !svc
+                        .blocked_domains
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(&domain_clean))
+                    {
+                        svc.blocked_domains.push(domain_clean.clone());
+                    }
+                }
             }
-            "block_path" => {
-                if !svc.blocked_paths.iter().any(|p| p == path_clean) {
-                    svc.blocked_paths.push(path_clean.to_string());
-                }
-            }
-            "sinkhole" => {
-                svc.allowed_domains.retain(|d| d != &domain_clean);
-                if !svc.sinkhole_domains.iter().any(|d| d == &domain_clean) {
-                    svc.sinkhole_domains.push(domain_clean.clone());
-                }
-            }
-            "sinkhole_path" => {
-                if !svc.sinkhole_paths.iter().any(|p| p == path_clean) {
-                    svc.sinkhole_paths.push(path_clean.to_string());
-                }
-            }
-            "remove" | "delete" => {
-                if !domain_clean.is_empty() {
-                    svc.allowed_domains.retain(|d| d != &domain_clean);
-                    svc.blocked_domains.retain(|d| d != &domain_clean);
-                    svc.sinkhole_domains.retain(|d| d != &domain_clean);
-                }
-                if !path_clean.is_empty() {
-                    svc.blocked_paths.retain(|p| p != path_clean);
-                    svc.sinkhole_paths.retain(|p| p != path_clean);
-                }
-            }
-            _ => {
-                svc.allowed_domains.retain(|d| d != &domain_clean);
-                if !svc.blocked_domains.iter().any(|d| d == &domain_clean) {
-                    svc.blocked_domains.push(domain_clean.clone());
+            svc.name.clone()
+        };
+        if action == "allow" {
+            // Block always wins at evaluation time, so allowing a domain on a service
+            // must also clear any conflicting exact global/wildcard block or sinkhole.
+            updated
+                .blocked_domains
+                .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+            updated
+                .sinkhole_domains
+                .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+            for gsvc in &mut updated.services {
+                if gsvc.enabled && is_wildcard_service(gsvc) {
+                    gsvc.blocked_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
+                    gsvc.sinkhole_domains
+                        .retain(|d| !d.eq_ignore_ascii_case(&domain_clean));
                 }
             }
         }
-        svc.name.clone()
+        svc_name_out
     };
 
     let errs = validate_policy(&updated);
