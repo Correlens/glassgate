@@ -315,6 +315,18 @@ fn open_flows_append(path: &Path) -> std::io::Result<File> {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VaultFlowTaint {
+    pub audit_id: String,
+    pub vault_id: String,
+    pub vault_name: String,
+    pub path_hint: String,
+    pub process_chain: String,
+    #[serde(default)]
+    pub dlp_tags: Vec<String>,
+    pub granted_at_epoch: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FlowRecord {
     pub id: String,
@@ -353,6 +365,8 @@ pub struct FlowRecord {
     pub dissection: Option<Value>,
     pub pinned: bool,
     pub passthrough: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_taint: Option<VaultFlowTaint>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -500,9 +514,11 @@ pub struct FlowCollector {
     bg_eval_tx: RwLock<Option<mpsc::Sender<FlowRecord>>>,
     flows_jsonl: RwLock<Option<Arc<FlowsJsonlWriter>>>,
     persist_tx: Option<std::sync::mpsc::SyncSender<PersistJob>>,
+    vault_taints: dashmap::DashMap<u32, VaultFlowTaint>,
 }
 
 const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const VAULT_TAINT_TTL_SECS: u64 = 900;
 
 pub fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
     if let Ok(meta) = fs::metadata(path)
@@ -774,6 +790,7 @@ impl FlowCollector {
             bg_eval_tx: RwLock::new(None),
             flows_jsonl: RwLock::new(None),
             persist_tx,
+            vault_taints: dashmap::DashMap::new(),
         })
     }
 
@@ -810,6 +827,7 @@ impl FlowCollector {
             bg_eval_tx: RwLock::new(None),
             flows_jsonl: RwLock::new(Some(flows_jsonl)),
             persist_tx: None,
+            vault_taints: dashmap::DashMap::new(),
         })
     }
 
@@ -1010,7 +1028,59 @@ impl FlowCollector {
         }
     }
 
+    pub fn record_vault_taint(&self, pids: &[u32], taint: VaultFlowTaint) {
+        let now = crate::vault::store::now_unix_secs();
+        self.vault_taints
+            .retain(|_, v| now.saturating_sub(v.granted_at_epoch) <= VAULT_TAINT_TTL_SECS);
+        for &pid in pids {
+            if pid > 1 {
+                self.vault_taints.insert(pid, taint.clone());
+            }
+        }
+    }
+
+    pub fn lookup_vault_taint(&self, pid: u32) -> Option<VaultFlowTaint> {
+        if pid <= 1 {
+            return None;
+        }
+        let now = crate::vault::store::now_unix_secs();
+        if let Some(hit) = self.vault_taints.get(&pid)
+            && now.saturating_sub(hit.granted_at_epoch) <= VAULT_TAINT_TTL_SECS
+        {
+            return Some(hit.value().clone());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut cur = pid;
+            for _ in 0..6 {
+                let Ok(status) = fs::read_to_string(format!("/proc/{cur}/status")) else {
+                    break;
+                };
+                let ppid = status
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("PPid:")
+                            .and_then(|r| r.trim().parse::<u32>().ok())
+                    })
+                    .unwrap_or(0);
+                if ppid <= 1 || ppid == cur {
+                    break;
+                }
+                if let Some(hit) = self.vault_taints.get(&ppid)
+                    && now.saturating_sub(hit.granted_at_epoch) <= VAULT_TAINT_TTL_SECS
+                {
+                    return Some(hit.value().clone());
+                }
+                cur = ppid;
+            }
+        }
+        None
+    }
+
     pub fn record(&self, mut flow: FlowRecord) {
+        if flow.vault_taint.is_none() && flow.pid > 1 {
+            flow.vault_taint = self.lookup_vault_taint(flow.pid);
+        }
         if let Ok(fp_rules) = self.fingerprint_rules.read()
             && !fp_rules.is_empty() {
                 let fp_hits = evaluate_fingerprints(&fp_rules, &flow);
@@ -1022,7 +1092,9 @@ impl FlowCollector {
         let is_rewritten = !flow.rewrites.is_empty();
         let is_dlp = !flow.dlp_alerts.is_empty();
         let is_fp = !flow.matched_fingerprints.is_empty();
-        let is_flagged = is_blocked || is_rewritten || is_dlp || is_fp || flow.pinned;
+        let is_vault_tainted = flow.vault_taint.is_some();
+        let is_flagged =
+            is_blocked || is_rewritten || is_dlp || is_fp || is_vault_tainted || flow.pinned;
 
         let (mode, max_archived, live_stats) = {
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -1915,6 +1987,8 @@ pub fn flow_to_summary_json(f: &FlowRecord) -> Value {
         "dissector_operation": f.dissection.as_ref().and_then(|d| d.get("operation")),
         "pinned": f.pinned,
         "passthrough": f.passthrough,
+        "vault_tainted": f.vault_taint.is_some(),
+        "vault_taint": f.vault_taint,
     })
 }
 

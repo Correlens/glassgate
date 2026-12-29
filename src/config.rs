@@ -103,6 +103,12 @@ pub struct AppConfig {
     pub auto_passthrough_on_tls_error: bool,
     pub ui_bind: String,
     pub ui_port: u16,
+    #[serde(default = "default_vault_ui_bind")]
+    pub vault_ui_bind: String,
+    #[serde(default = "default_vault_ui_port")]
+    pub vault_ui_port: u16,
+    #[serde(default = "default_vault_request_timeout_secs")]
+    pub vault_request_timeout_secs: u64,
     pub logging_mode: LoggingMode,
     pub ring_buffer_size: usize,
     pub max_archived_flows: usize,
@@ -160,6 +166,9 @@ impl Default for AppConfig {
             auto_passthrough_on_tls_error: true,
             ui_bind: "127.0.0.1".to_string(),
             ui_port: 8090,
+            vault_ui_bind: default_vault_ui_bind(),
+            vault_ui_port: default_vault_ui_port(),
+            vault_request_timeout_secs: default_vault_request_timeout_secs(),
             logging_mode: LoggingMode::Flagged,
             ring_buffer_size: 500,
             max_archived_flows: 500,
@@ -618,6 +627,18 @@ fn default_transparent_ports() -> Vec<u16> {
 
 fn default_socket_mark() -> u32 {
     0x1337
+}
+
+fn default_vault_ui_bind() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn default_vault_ui_port() -> u16 {
+    8091
+}
+
+fn default_vault_request_timeout_secs() -> u64 {
+    60
 }
 
 fn default_true() -> bool {

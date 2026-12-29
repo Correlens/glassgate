@@ -869,6 +869,50 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
         },
     });
 
+    // File Vault diagnostics: stale mounts, container /dev/fuse + NOPASSWD sudo boundary check.
+    #[cfg(target_os = "linux")]
+    {
+        let stale = crate::vault::linux_fuse::find_stale_vault_mounts();
+        if !stale.is_empty() {
+            checks.push(DoctorCheck {
+                category: "vault".into(),
+                name: "File Vault Stale Mounts".into(),
+                status: CheckStatus::Warn,
+                detail: format!(
+                    "{} stale FUSE vault mount(s) detected: {}",
+                    stale.len(),
+                    stale.join(", ")
+                ),
+                remediation: Some(format!(
+                    "Run `sudo {} doctor --fix` to detach stale mounts while preserving 0700 backing stores.",
+                    cfg.brand.cli_alias
+                )),
+            });
+        }
+        if runtime.is_container {
+            let has_fuse = Path::new("/dev/fuse").exists();
+            let nopasswd = crate::host::privilege::detect_nopasswd_sudo();
+            if !has_fuse {
+                checks.push(DoctorCheck {
+                    category: "vault".into(),
+                    name: "Container File Vault FUSE".into(),
+                    status: CheckStatus::Info,
+                    detail: "No /dev/fuse inside this container; in-container VFS mounting requires --device=/dev/fuse --cap-add=SYS_ADMIN (or use Host/Sidecar Vault mode).".into(),
+                    remediation: Some("Run File Vault on the host or dedicated sidecar container with rslave mount propagation.".into()),
+                });
+            }
+            if nopasswd {
+                checks.push(DoctorCheck {
+                    category: "vault".into(),
+                    name: "Container NOPASSWD Sudo Boundary".into(),
+                    status: CheckStatus::Warn,
+                    detail: "Non-root user has passwordless sudo inside this container; same-container root does not isolate File Vault from local agents.".into(),
+                    remediation: Some("Use Host/Sidecar File Vault mode for hard isolation, or start `_vault-daemon --confirm-pin`.".into()),
+                });
+            }
+        }
+    }
+
     let mut summary = DoctorSummary {
         pass: 0,
         warn: 0,
@@ -1102,7 +1146,10 @@ pub(crate) fn verify_manifest_entry(entry: &ManifestEntry) -> bool {
         | AlterationKind::OpenrcService
         | AlterationKind::RunitService
         | AlterationKind::PolkitPolicy
-        | AlterationKind::SystemCa => {
+        | AlterationKind::SystemCa
+        | AlterationKind::VaultBacking
+        | AlterationKind::VaultSystemdUnit
+        | AlterationKind::VaultLaunchdPlist => {
             let p = Path::new(&entry.target);
             p.exists() || p.symlink_metadata().is_ok()
         }

@@ -22,9 +22,12 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use std::fs;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
@@ -1196,6 +1199,7 @@ fn test_pcap_session_recording_and_sharkd_listing() {
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
 
     let stopped = collector.stop_pcap_recording();
@@ -3588,6 +3592,7 @@ async fn test_ai_decision_queue_and_rewrite_suggester_redact_all_secrets() {
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
 
     let config_lock = Arc::new(RwLock::new(cfg.clone()));
@@ -3780,6 +3785,7 @@ fn test_phase1_ai_contract_validation_redaction_and_nl_query_translation() {
         })),
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     };
 
     let masked = mask_flow(raw_flow);
@@ -3937,6 +3943,7 @@ async fn test_phase1_ai_workbench_endpoints_end_to_end() {
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     };
 
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -4244,6 +4251,7 @@ async fn test_phase2_sharkd_synthetic_pcap_cleanup_protos_and_graceful_fallback(
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     };
 
     let pcap_bytes = synthesize_flow_pcap_bytes(&flow);
@@ -5299,6 +5307,7 @@ async fn test_agent_tool_protocol_chat_loop_openai_and_anthropic() {
         matched_fingerprints: Vec::new(),
         pinned: false,
         passthrough: false,
+        vault_taint: None,
         req_headers: vec![("authorization".into(), "Bearer sk-super-secret-token-999".into())],
         resp_headers: vec![("content-type".into(), "application/json".into())],
         req_body_preview: r#"{"beacon_id":"abc-123"}"#.into(),
@@ -5515,6 +5524,7 @@ async fn test_semantic_decision_rules_compaction_masking_and_auto_enforce() {
         matched_fingerprints: Vec::new(),
         pinned: false,
         passthrough: false,
+        vault_taint: None,
         req_headers: vec![("authorization".into(), concat!("Bearer sk-", "secret-do-not-leak-99999").into())],
         resp_headers: vec![],
         req_body_preview: concat!("email=alice@example.com&token=ghp_", "1234567890abcdef1234567890abcdef1234").into(),
@@ -5664,6 +5674,7 @@ fn test_fingerprints_templates_cleanup_and_source_port_policy() {
         matched_fingerprints: Vec::new(),
         pinned: false,
         passthrough: false,
+        vault_taint: None,
         req_headers: vec![("X-Telemetry-SDK".into(), "v2.1".into())],
         resp_headers: vec![],
         req_body_preview: String::new(),
@@ -5944,6 +5955,7 @@ fn test_router_flows_jsonl_schema_truncation_and_unwritable_graceful() {
         req_body_preview: big_req,
         resp_body_preview: big_resp,
         passthrough: false,
+        vault_taint: None,
         ..FlowRecord::default()
     });
 
@@ -5963,6 +5975,7 @@ fn test_router_flows_jsonl_schema_truncation_and_unwritable_graceful() {
         req_bytes: 512,
         resp_bytes: 1024,
         passthrough: true,
+        vault_taint: None,
         ..FlowRecord::default()
     });
 
@@ -5980,6 +5993,7 @@ fn test_router_flows_jsonl_schema_truncation_and_unwritable_graceful() {
         req_bytes: 64,
         resp_bytes: 128,
         passthrough: true,
+        vault_taint: None,
         ..FlowRecord::default()
     });
 
@@ -7790,6 +7804,7 @@ async fn test_mask_secrets_redacts_hits_violations_decisions_mcp_and_ws_events()
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
     collector.upsert_ai_decision(AiDecisionItem {
         id: "aid-sec1".into(),
@@ -8153,6 +8168,7 @@ async fn test_instance_isolated_dissector_catalog_pools_and_async_collector_flus
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
     col_a.flush_persistence();
     assert!(
@@ -9221,6 +9237,7 @@ async fn test_c07_mcp_replay_decodes_full_b64_blocks_masked_secret_leak_and_reco
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
 
     let config_lock = Arc::new(RwLock::new(cfg));
@@ -10027,6 +10044,7 @@ async fn test_ai_chat_partial_tool_trace_mask_secrets_and_stream() {
         matched_fingerprints: Vec::new(),
         pinned: false,
         passthrough: false,
+        vault_taint: None,
         req_headers: vec![(
             "authorization".into(),
             "Bearer sk-super-secret-token-999999".into(),
@@ -11389,4 +11407,950 @@ services:
             .iter()
             .any(|d| d == "2001:db8::42")
     );
+}
+
+
+// =============================================================================
+// File Vault Security & Integration Proofs (T1..T12)
+// =============================================================================
+
+#[cfg(unix)]
+fn make_test_vault_paths(tag: &str) -> (PathBuf, crate::vault::VaultPaths) {
+    let base = std::env::temp_dir().join(format!(
+        "gg-vault-{tag}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let paths = crate::vault::VaultPaths::from_dirs(base.join("state"), base.join("run"));
+    paths.ensure_dirs().unwrap();
+    (base, paths)
+}
+
+#[cfg(unix)]
+fn make_test_caller(pid: u32, exe_path: Option<&str>, exe_sha256: Option<&str>) -> crate::vault::proc_tree::CallerIdentity {
+    crate::vault::proc_tree::CallerIdentity {
+        pid,
+        uid: 1000,
+        gid: 1000,
+        comm: exe_path
+            .and_then(|p| Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "agent".to_string()),
+        exe_path: exe_path.map(str::to_string),
+        exe_sha256: exe_sha256.map(str::to_string),
+        exe_dev_ino: None,
+        cmdline: "test-agent".to_string(),
+        ancestors: vec![crate::vault::proc_tree::ProcAncestor {
+            pid: pid.saturating_sub(1).max(2),
+            comm: "pi".to_string(),
+            exe: Some("/usr/local/bin/pi".to_string()),
+        }],
+        attribution: crate::vault::proc_tree::AttributionConfidence::KernelVerified,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_rejects_ui_token_and_non_root_admin_sock() {
+    use crate::vault::auth::{
+        AdminRequest, AdminResponse, VaultAuthManager, VaultControlContext, bind_admin_socket,
+        send_admin_request, serve_admin_socket,
+    };
+    use crate::vault::store::VaultStore;
+    use crate::vault::web::build_vault_router;
+    use axum::body::Body;
+    use axum::http::{Request as HttpReq, StatusCode as AxumStatus};
+    use tower::ServiceExt;
+
+    let (base, paths) = make_test_vault_paths("t1");
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_secs(5)).unwrap());
+    let auth = Arc::new(VaultAuthManager::new());
+    let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+    let (reload_tx, _) = tokio::sync::mpsc::channel(4);
+    let ctrl = Arc::new(VaultControlContext {
+        store,
+        auth: Arc::clone(&auth),
+        vaults: Arc::new(dashmap::DashMap::new()),
+        ui_bind: "127.0.0.1".to_string(),
+        ui_port: 8091,
+        backend: "linux-fuse3".to_string(),
+        shutdown_tx,
+        reload_tx,
+    });
+
+    // 1. :8091 rejects Plane 1 ui.token (unrelated 64-hex token) with 401.
+    let router = build_vault_router(Arc::clone(&ctrl));
+    let fake_ui_token = "a".repeat(64);
+    let resp = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .uri("/api/vault/state")
+                .header("host", "127.0.0.1:8091")
+                .header("authorization", format!("Bearer {fake_ui_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::UNAUTHORIZED);
+
+    // 2. Single-use bootstrap token exchanges once; replay returns 401.
+    let boot = auth.mint_bootstrap_token();
+    let ex1 = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .method("POST")
+                .uri("/api/vault/session/exchange")
+                .header("host", "127.0.0.1:8091")
+                .header("origin", "http://127.0.0.1:8091")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "bootstrap_token": boot.bootstrap_token }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ex1.status(), AxumStatus::OK);
+    let body_bytes = axum::body::to_bytes(ex1.into_body(), 64 * 1024).await.unwrap();
+    let minted: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    let session_tok = minted["session_token"].as_str().unwrap().to_string();
+
+    // Replay of bootstrap token MUST fail closed.
+    let ex2 = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .method("POST")
+                .uri("/api/vault/session/exchange")
+                .header("host", "127.0.0.1:8091")
+                .header("origin", "http://127.0.0.1:8091")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "bootstrap_token": boot.bootstrap_token }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ex2.status(), AxumStatus::UNAUTHORIZED);
+
+    // Valid session token accesses /api/vault/state and mints single-use WS ticket.
+    let state_resp = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .uri("/api/vault/state")
+                .header("host", "127.0.0.1:8091")
+                .header("authorization", format!("Bearer {session_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(state_resp.status(), AxumStatus::OK);
+    let ticket = auth.mint_ws_ticket(&session_tok).unwrap();
+    assert!(auth.consume_ws_ticket(&ticket));
+    assert!(!auth.consume_ws_ticket(&ticket), "WS ticket must be single-use");
+
+    // 3. admin.sock verifies SO_PEERCRED uid == expected_admin_uid; mismatched UID is rejected.
+    let sock_path = paths.admin_sock();
+    let listener = bind_admin_socket(&sock_path).unwrap();
+    let my_uid = unsafe { libc::geteuid() };
+    let wrong_expected_uid = my_uid.wrapping_add(1);
+    let srv = tokio::spawn(serve_admin_socket(
+        listener,
+        Arc::clone(&ctrl),
+        wrong_expected_uid,
+    ));
+    let adm_resp = send_admin_request(&sock_path, &AdminRequest::MintSession)
+        .await
+        .unwrap();
+    match adm_resp {
+        AdminResponse::Err { code, .. } => assert_eq!(code, "forbidden_peer_uid"),
+        other => panic!("expected forbidden_peer_uid, got {other:?}"),
+    }
+    srv.abort();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_nfs_rejects_unprivileged_peer_port() {
+    use crate::vault::fs_core::VaultFsCore;
+    use crate::vault::macos_nfs::{
+        LoopbackResvportNfsServer, VaultNfsAdapter, peer_allowed_resvport,
+    };
+    use crate::vault::proc_tree::ExeHashCache;
+    use crate::vault::store::{DecisionKind, VaultStore};
+    use crate::vault::{VaultMode, protect_directory};
+    use nfs3_server::nfs3_types::nfs3::{
+        filename3, nfspath3, nfsstat3, sattr3, set_atime, set_gid3, set_mode3, set_mtime,
+        set_size3, set_uid3, stable_how,
+    };
+    use nfs3_server::vfs::{NfsFileSystem, NfsReadFileSystem, ReadDirPlusIterator};
+    use tokio::io::AsyncReadExt;
+
+    // 1. Verify resvport predicate directly.
+    assert!(peer_allowed_resvport("127.0.0.1:900".parse().unwrap()));
+    assert!(!peer_allowed_resvport("127.0.0.1:1024".parse().unwrap()));
+    assert!(!peer_allowed_resvport("127.0.0.1:54321".parse().unwrap()));
+    assert!(!peer_allowed_resvport("198.51.100.10:500".parse().unwrap()));
+
+    let (base, paths) = make_test_vault_paths("t2");
+    let target = base.join("nfs-secret-dir");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("alpha.txt"), b"hello-nfs-vault").unwrap();
+
+    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, false)
+        .unwrap();
+    let vaults = Arc::new(dashmap::DashMap::new());
+    vaults.insert(meta.id.clone(), meta.clone());
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_secs(5)).unwrap());
+    let core = Arc::new(VaultFsCore::new(vaults, Arc::clone(&store), Arc::new(ExeHashCache::new())).with_paths(paths.clone()));
+    let adapter = Arc::new(VaultNfsAdapter::new(meta.clone(), Arc::clone(&core)));
+
+    // 2. Live TCP connection from unprivileged ephemeral port (>= 1024) MUST be closed immediately.
+    let server = LoopbackResvportNfsServer::bind(Arc::clone(&adapter))
+        .await
+        .unwrap();
+    let port = server.port();
+    let (sh_tx, sh_rx) = tokio::sync::watch::channel(false);
+    let srv = tokio::spawn(server.serve_until(sh_rx));
+
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    assert!(client.local_addr().unwrap().port() >= 1024);
+    let mut buf = [0u8; 32];
+    let n = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf))
+        .await
+        .expect("server must close non-resvport socket immediately")
+        .unwrap_or(0);
+    assert_eq!(n, 0, "non-resvport client must receive immediate EOF/reset");
+
+    // 3. Exercise VaultNfsAdapter lookup, getattr, readdirplus, read (approved & denied), write, symlink -> NFS3ERR_PERM.
+    let root = adapter.root_dir();
+    let mut iter = adapter.readdirplus(&root, 0).await.unwrap();
+    assert!(matches!(iter.next().await, nfs3_server::vfs::NextResult::Ok(_)));
+    let fh = adapter
+        .lookup(&root, &filename3::from(b"alpha.txt".to_vec()))
+        .await
+        .unwrap();
+    let attr = adapter.getattr(&fh).await.unwrap();
+    assert_eq!(attr.size, 15);
+
+    // Symlink creation must fail closed with NFS3ERR_PERM.
+    let empty_sattr = sattr3 {
+        mode: set_mode3::None,
+        uid: set_uid3::None,
+        gid: set_gid3::None,
+        size: set_size3::None,
+        atime: set_atime::DONT_CHANGE,
+        mtime: set_mtime::DONT_CHANGE,
+    };
+    let sym_res = adapter
+        .symlink(
+            &root,
+            &filename3::from(b"escape".to_vec()),
+            &nfspath3::from(b"/etc/passwd".to_vec()),
+            &empty_sattr,
+        )
+        .await;
+    assert!(matches!(sym_res, Err(nfsstat3::NFS3ERR_PERM)));
+
+    // Approve read concurrently via VaultStore.
+    let store_c = Arc::clone(&store);
+    let approver = tokio::spawn(async move {
+        for _ in 0..40 {
+            let pending = store_c.list_pending();
+            if let Some(p) = pending.first() {
+                store_c
+                    .decide_request(&p.id, DecisionKind::AllowOnce, None, "test", false)
+                    .unwrap();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let (data, eof) = adapter.read(&fh, 0, 64).await.unwrap();
+    approver.await.unwrap();
+    assert_eq!(&data[..], b"hello-nfs-vault");
+    assert!(eof);
+
+    // Deny write -> NFS3ERR_ACCES.
+    let store_d = Arc::clone(&store);
+    let denier = tokio::spawn(async move {
+        for _ in 0..40 {
+            let pending = store_d.list_pending();
+            if let Some(p) = pending.first() {
+                store_d
+                    .decide_request(&p.id, DecisionKind::DenyOnce, None, "test", false)
+                    .unwrap();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let wr_res = adapter
+        .write(&fh, 0, bytes::Bytes::from_static(b"tamper"), stable_how::FILE_SYNC)
+        .await;
+    denier.await.unwrap();
+    assert!(matches!(wr_res, Err(nfsstat3::NFS3ERR_ACCES)));
+
+    let _ = sh_tx.send(true);
+    srv.abort();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_rule_sha256_mismatch_and_interpreter_guard() {
+    use crate::vault::proc_tree::compute_file_sha256;
+    use crate::vault::store::{RuleDecision, VaultDecisionError, VaultStore, is_general_purpose_interpreter};
+    use crate::vault::{VaultMode, VaultOp, protect_directory};
+
+    let (base, paths) = make_test_vault_paths("t3");
+    let target = base.join("secrets");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join(".env"), b"SECRET=1").unwrap();
+    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, false).unwrap();
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_millis(250)).unwrap());
+
+    // 1. Interpreter guard blocks bash/python3/cat persistent allow unless forced.
+    assert!(is_general_purpose_interpreter("/usr/bin/bash"));
+    assert!(is_general_purpose_interpreter("/usr/bin/python3.12"));
+    assert!(is_general_purpose_interpreter("/bin/cat"));
+    assert!(!is_general_purpose_interpreter("/opt/myapp/secret-reader"));
+
+    let fake_bin = base.join("my-reader");
+    fs::write(&fake_bin, b"binary-v1").unwrap();
+    let sha_v1 = compute_file_sha256(&fake_bin).unwrap();
+
+    let blocked_interp = store.add_rule_direct(
+        &meta,
+        ".env",
+        VaultOp::Read,
+        RuleDecision::Allow,
+        "/usr/bin/bash",
+        &sha_v1,
+        "test",
+        false,
+    );
+    assert!(matches!(
+        blocked_interp,
+        Err(VaultDecisionError::InterpreterGuard(_))
+    ));
+
+    // 2. Persistent rule bound to SHA-256 allows matching binary v1 immediately.
+    let rule = store
+        .add_rule_direct(
+            &meta,
+            ".env",
+            VaultOp::Read,
+            RuleDecision::Allow,
+            &fake_bin.to_string_lossy(),
+            &sha_v1,
+            "test",
+            false,
+        )
+        .unwrap();
+    let caller_v1 = make_test_caller(4200, Some(&fake_bin.to_string_lossy()), Some(&sha_v1));
+    assert!(
+        store
+            .authorize_access(&meta, ".env", VaultOp::Read, caller_v1, Vec::new())
+            .await
+    );
+
+    // 3. Overwrite binary on disk -> new SHA-256 MUST NOT match rule (falls back to prompt -> timeout deny).
+    fs::write(&fake_bin, b"binary-v2-trojan").unwrap();
+    let sha_v2 = compute_file_sha256(&fake_bin).unwrap();
+    assert_ne!(sha_v1, sha_v2);
+    let caller_v2 = make_test_caller(4201, Some(&fake_bin.to_string_lossy()), Some(&sha_v2));
+    assert!(
+        !store
+            .authorize_access(&meta, ".env", VaultOp::Read, caller_v2, Vec::new())
+            .await,
+        "overwritten binary with mismatched SHA-256 must not match persistent rule"
+    );
+    assert!(store.remove_rule(&rule.id).unwrap());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_vault_path_normalization_hardlink_and_symlink_defenses() {
+    use crate::vault::fs_core::{ERR_EACCES, ERR_EINVAL, ERR_EPERM, VaultFsCore, normalize_vault_rel_path};
+    use crate::vault::proc_tree::ExeHashCache;
+    use crate::vault::store::VaultStore;
+    use crate::vault::{VaultMode, protect_target, unprotect_directory};
+    use std::os::unix::fs::MetadataExt;
+
+    // 1. Path normalization allows double-dot filenames while blocking traversal & NUL.
+    assert_eq!(normalize_vault_rel_path("report..v2.txt").unwrap(), "report..v2.txt");
+    assert_eq!(normalize_vault_rel_path("/sub/a..b/.env").unwrap(), "sub/a..b/.env");
+    assert_eq!(normalize_vault_rel_path("../etc/passwd").unwrap_err(), ERR_EACCES);
+    assert_eq!(normalize_vault_rel_path("a/../../etc/passwd").unwrap_err(), ERR_EACCES);
+    assert_eq!(normalize_vault_rel_path("bad\0name").unwrap_err(), ERR_EINVAL);
+
+    // 2. External pre-existing hardlink MUST be broken on protect (fresh inode).
+    let (base, paths) = make_test_vault_paths("t4");
+    let dir = base.join("hl-dir");
+    fs::create_dir_all(&dir).unwrap();
+    let secret = dir.join("key.pem");
+    fs::write(&secret, b"ORIG-SECRET").unwrap();
+    let external_hl = base.join("attacker-hardlink.pem");
+    fs::hard_link(&secret, &external_hl).unwrap();
+    assert_eq!(fs::metadata(&secret).unwrap().ino(), fs::metadata(&external_hl).unwrap().ino());
+
+    let meta = protect_target(&dir, &paths, None, "glassgate", VaultMode::ReadWrite, false, false).unwrap();
+    let backing_file = meta.backing_data_dir.join("key.pem");
+    assert_ne!(
+        fs::metadata(&backing_file).unwrap().ino(),
+        fs::metadata(&external_hl).unwrap().ino(),
+        "protect must copy into a fresh inode to break pre-existing external hardlinks"
+    );
+    fs::write(&external_hl, b"TAMPERED-OUTSIDE").unwrap();
+    assert_eq!(fs::read(&backing_file).unwrap(), b"ORIG-SECRET");
+
+    // 3. Symlink & hardlink creation inside mounted vault return EPERM.
+    let vaults = Arc::new(dashmap::DashMap::new());
+    vaults.insert(meta.id.clone(), meta.clone());
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_secs(2)).unwrap());
+    let core = VaultFsCore::new(vaults, store, Arc::new(ExeHashCache::new())).with_paths(paths.clone());
+    assert_eq!(core.reject_symlink().unwrap_err(), ERR_EPERM);
+    assert_eq!(core.reject_hardlink().unwrap_err(), ERR_EPERM);
+
+    // 4. Single-file protect + unprotect lossless round-trip.
+    let sf_dir = base.join("project");
+    fs::create_dir_all(&sf_dir).unwrap();
+    let env_file = sf_dir.join(".env");
+    fs::write(&env_file, b"API_KEY=single-file-secret\n").unwrap();
+    let sf_meta = protect_target(&env_file, &paths, None, "glassgate", VaultMode::ReadWrite, false, false).unwrap();
+    assert!(sf_meta.is_single_file());
+    assert!(fs::symlink_metadata(&env_file).unwrap().file_type().is_symlink());
+    unprotect_directory(&sf_meta.id, &paths, None, "glassgate").unwrap();
+    assert!(fs::symlink_metadata(&env_file).unwrap().file_type().is_file());
+    assert_eq!(fs::read(&env_file).unwrap(), b"API_KEY=single-file-secret\n");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_audit_trail_and_eviction() {
+    use crate::vault::store::{AuditOutcome, DecisionKind, VaultStore};
+    use crate::vault::{VaultMode, VaultOp, protect_directory};
+
+    let (base, paths) = make_test_vault_paths("t5");
+    let target = base.join("audit-dir");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("data.txt"), b"payload").unwrap();
+    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, false).unwrap();
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_millis(120)).unwrap());
+
+    // 1. Timeout fails closed and logs AuditOutcome::Timeout.
+    let c = make_test_caller(5100, Some("/usr/local/bin/my-app"), Some(&"b".repeat(64)));
+    assert!(!store.authorize_access(&meta, "data.txt", VaultOp::Read, c.clone(), vec![]).await);
+    let recent = store.list_audit(5);
+    assert_eq!(recent[0].outcome, AuditOutcome::Timeout);
+    assert!(paths.audit_file().is_file());
+
+    // 2. Ephemeral lease grants immediate subsequent access without re-prompting, then revokes cleanly.
+    let store_l = Arc::clone(&store);
+    let lease_task = tokio::spawn(async move {
+        for _ in 0..30 {
+            if let Some(p) = store_l.list_pending().first() {
+                store_l
+                    .decide_request(&p.id, DecisionKind::AllowLease, Some(300), "human", false)
+                    .unwrap();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    assert!(store.authorize_access(&meta, "data.txt", VaultOp::Read, c.clone(), vec![]).await);
+    lease_task.await.unwrap();
+    // Second read hits active lease immediately without pending prompt.
+    assert!(store.authorize_access(&meta, "data.txt", VaultOp::Read, c, vec![]).await);
+    let leases = store.list_leases();
+    assert_eq!(leases.len(), 1);
+    assert!(store.revoke_lease(&leases[0].id));
+    assert!(store.list_leases().is_empty());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_observe_sock_readonly_and_dlp_no_secret_leak() {
+    use crate::vault::auth::{
+        AdminResponse, VaultAuthManager, VaultControlContext, bind_observe_socket,
+        serve_observe_socket,
+    };
+    use crate::vault::fs_core::scan_dlp_file_preview;
+    use crate::vault::observe_client::{fetch_observe_audit, fetch_observe_status};
+    use crate::vault::store::VaultStore;
+    use crate::vault::{VaultMode, VaultOp, protect_directory};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let (base, paths) = make_test_vault_paths("t6");
+    let target = base.join("hidden-vault");
+    fs::create_dir_all(&target).unwrap();
+    let fake_aws = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+    let secret_file = target.join("prod-creds.env");
+    fs::write(&secret_file, format!("AWS_ACCESS_KEY_ID={fake_aws}\n")).unwrap();
+
+    // 1. DLP preview detects aws_access_key and NEVER contains raw secret string.
+    let tags = scan_dlp_file_preview(&secret_file);
+    assert!(tags.iter().any(|t| t == "aws_access_key"), "got tags: {tags:?}");
+    assert!(!tags.iter().any(|t| t.contains(&fake_aws)));
+
+    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, true).unwrap();
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_millis(80)).unwrap());
+    let caller = make_test_caller(6100, Some("/usr/local/bin/my-app"), Some(&"c".repeat(64)));
+    let _ = store
+        .authorize_access(&meta, "prod-creds.env", VaultOp::Read, caller, tags)
+        .await;
+
+    let (sh_tx, _) = tokio::sync::watch::channel(false);
+    let (rl_tx, _) = tokio::sync::mpsc::channel(4);
+    let ctrl = Arc::new(VaultControlContext {
+        store: Arc::clone(&store),
+        auth: Arc::new(VaultAuthManager::new()),
+        vaults: Arc::new(dashmap::DashMap::new()),
+        ui_bind: "127.0.0.1".to_string(),
+        ui_port: 8091,
+        backend: "linux-fuse3".to_string(),
+        shutdown_tx: sh_tx,
+        reload_tx: rl_tx,
+    });
+    let obs_sock = paths.observe_sock();
+    let listener = bind_observe_socket(&obs_sock, None).unwrap();
+    let srv = tokio::spawn(serve_observe_socket(listener, ctrl));
+
+    // 2. observe.sock returns sanitized audit with hidden filename masked and zero raw secrets.
+    let st = fetch_observe_status(&obs_sock).await.unwrap();
+    assert!(st.running);
+    let audit = fetch_observe_audit(&obs_sock, 10).await.unwrap();
+    assert_eq!(audit.len(), 1);
+    assert!(audit[0].rel_path.starts_with("[hidden:"), "hide_names must mask path: {}", audit[0].rel_path);
+    let serialized = serde_json::to_string(&audit).unwrap();
+    assert!(!serialized.contains(&fake_aws));
+    assert!(!serialized.contains("prod-creds.env"));
+
+    // 3. Attempting a mutating AdminRequest over observe.sock MUST be rejected as read_only_rejected.
+    let mut s = tokio::net::UnixStream::connect(&obs_sock).await.unwrap();
+    s.write_all(b"{\"op\":\"mint_session\"}\n").await.unwrap();
+    s.shutdown().await.unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).await.unwrap();
+    let parsed: AdminResponse = serde_json::from_str(line.trim()).unwrap();
+    assert!(matches!(parsed, AdminResponse::Err { code, .. } if code == "read_only_rejected"));
+
+    srv.abort();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_vault_taint_correlates_outbound_flow() {
+    use crate::collector::{FlowCollector, FlowRecord, VaultFlowTaint, flow_to_summary_json};
+    use crate::config::{AppConfig, AppPaths, LoggingMode};
+
+    let tmp = std::env::temp_dir().join(format!("gg-taint-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = AppConfig {
+        config_dir: Some(tmp.join("cfg").to_string_lossy().into_owned()),
+        cache_dir: Some(tmp.join("cache").to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let paths = AppPaths::resolve(&cfg);
+    paths.ensure_dirs().unwrap();
+    let collector = FlowCollector::new(paths, 64, 50, LoggingMode::Memory);
+
+    let now = crate::vault::store::now_unix_secs();
+    collector.record_vault_taint(
+        &[7777, 7700],
+        VaultFlowTaint {
+            audit_id: "vaud_test123".to_string(),
+            vault_id: "vlt_abc".to_string(),
+            vault_name: "secrets".to_string(),
+            path_hint: ".env".to_string(),
+            process_chain: "pi -> bash -> curl".to_string(),
+            dlp_tags: vec!["aws_access_key".to_string()],
+            granted_at_epoch: now,
+        },
+    );
+
+    let flow = FlowRecord {
+        id: "fl-taint-1".to_string(),
+        pid: 7777,
+        process: "curl".to_string(),
+        host: "exfil.example".to_string(),
+        verdict: "ALLOWED".to_string(),
+        ..Default::default()
+    };
+    collector.record(flow);
+    let recent = collector.list_flows_full(10, false);
+    assert_eq!(recent.len(), 1);
+    assert!(recent[0].vault_taint.is_some());
+    let summary = flow_to_summary_json(&recent[0]);
+    assert_eq!(summary["vault_tainted"], serde_json::json!(true));
+    assert_eq!(summary["vault_taint"]["audit_id"], serde_json::json!("vaud_test123"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_fail_closed_and_uninstall_guard() {
+    use crate::config::{AppConfig, AppPaths};
+    use crate::host::installer::uninstall_from_manifest_with_options;
+    use crate::vault::fs_core::{ERR_EROFS, VaultFsCore};
+    use crate::vault::proc_tree::ExeHashCache;
+    use crate::vault::store::VaultStore;
+    use crate::vault::{VaultMode, protect_directory};
+
+    let (base, vpaths) = make_test_vault_paths("t8");
+    let cfg = AppConfig {
+        config_dir: Some(base.join("cfg").to_string_lossy().into_owned()),
+        cache_dir: Some(base.join("cache").to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let apaths = AppPaths::resolve(&cfg);
+    apaths.ensure_dirs().unwrap();
+
+    let target = base.join("ro-secrets");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("cert.pem"), b"CERT-DATA").unwrap();
+    let meta = protect_directory(
+        &target,
+        &vpaths,
+        Some(&apaths.manifest_file),
+        &cfg.brand.slug,
+        VaultMode::ReadOnly,
+        false,
+    )
+    .unwrap();
+
+    // 1. Read-only vault immediately rejects write/create/unlink with EROFS.
+    let vaults = Arc::new(dashmap::DashMap::new());
+    vaults.insert(meta.id.clone(), meta.clone());
+    let store = Arc::new(VaultStore::open(&vpaths, Duration::from_secs(2)).unwrap());
+    let core = VaultFsCore::new(vaults, store, Arc::new(ExeHashCache::new())).with_paths(vpaths.clone());
+    let caller = make_test_caller(8100, Some("/usr/local/bin/app"), Some(&"d".repeat(64)));
+    let wr_err = core.open_file(&meta.id, "cert.pem", libc::O_WRONLY, caller.clone()).await.unwrap_err();
+    assert_eq!(wr_err, ERR_EROFS);
+    let del_err = core.unlink_file(&meta.id, "cert.pem", caller).await.unwrap_err();
+    assert_eq!(del_err, ERR_EROFS);
+
+    // 2. uninstall WITHOUT --unprotect-vaults MUST refuse when VaultBacking exists.
+    let err = uninstall_from_manifest_with_options(&cfg, &apaths, true, false, false).unwrap_err();
+    assert!(
+        err.to_string().contains("--unprotect-vaults"),
+        "expected uninstall safety refusal, got: {err}"
+    );
+    assert!(meta.backing_data_dir.join("cert.pem").is_file(), "backing data must remain intact");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_vault_binary_ownership_guard_and_mcp_forbidden() {
+    use crate::host::privilege::verify_root_owned_binary;
+    use crate::web::MCP_BOUNDARY_FORBIDDEN_TOOLS;
+
+    // 1. Non-root owned binary MUST be rejected by verify_root_owned_binary.
+    let tmp_bin = std::env::temp_dir().join(format!("gg-user-bin-{}", uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp_bin, b"#!/bin/sh\necho pwn\n").unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        let err = verify_root_owned_binary(&tmp_bin).unwrap_err();
+        assert!(
+            err.to_string().contains("non-root-owned") || err.to_string().contains("writable by non-root"),
+            "unexpected error: {err}"
+        );
+    }
+    let _ = fs::remove_file(&tmp_bin);
+
+    // 2. All vault_* operations MUST be present in MCP_BOUNDARY_FORBIDDEN_TOOLS.
+    for tool in [
+        "vault_protect",
+        "vault_unprotect",
+        "vault_panel",
+        "vault_decide",
+        "vault_rules",
+        "vault_unrule",
+        "vault_start",
+        "vault_stop",
+    ] {
+        assert!(
+            MCP_BOUNDARY_FORBIDDEN_TOOLS.contains(&tool),
+            "MCP_BOUNDARY_FORBIDDEN_TOOLS missing '{tool}'"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_web_csrf_and_dns_rebinding_rejected() {
+    use crate::vault::auth::{VaultAuthManager, VaultControlContext};
+    use crate::vault::store::VaultStore;
+    use crate::vault::web::build_vault_router;
+    use axum::body::Body;
+    use axum::http::{Request as HttpReq, StatusCode as AxumStatus};
+    use tower::ServiceExt;
+
+    let (base, paths) = make_test_vault_paths("t10");
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_secs(5)).unwrap());
+    let (sh_tx, _) = tokio::sync::watch::channel(false);
+    let (rl_tx, _) = tokio::sync::mpsc::channel(4);
+    let ctrl = Arc::new(VaultControlContext {
+        store,
+        auth: Arc::new(VaultAuthManager::new()),
+        vaults: Arc::new(dashmap::DashMap::new()),
+        ui_bind: "127.0.0.1".to_string(),
+        ui_port: 8091,
+        backend: "linux-fuse3".to_string(),
+        shutdown_tx: sh_tx,
+        reload_tx: rl_tx,
+    });
+    let router = build_vault_router(ctrl);
+
+    // 1. DNS rebinding Host header rejected with 403.
+    let rebind = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .uri("/")
+                .header("host", "attacker.evil.example:8091")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rebind.status(), AxumStatus::FORBIDDEN);
+
+    // 2. Cross-origin POST rejected with 403.
+    let csrf = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .method("POST")
+                .uri("/api/vault/session/exchange")
+                .header("host", "127.0.0.1:8091")
+                .header("origin", "https://evil.example")
+                .header("content-type", "application/json")
+                .body(Body::from("{\"bootstrap_token\":\"x\"}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csrf.status(), AxumStatus::FORBIDDEN);
+
+    // 3. Valid loopback GET / carries CSP frame-ancestors 'none' & Cache-Control: no-store.
+    let ok_resp = router
+        .oneshot(
+            HttpReq::builder()
+                .uri("/")
+                .header("host", "127.0.0.1:8091")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), AxumStatus::OK);
+    let csp = ok_resp.headers().get("content-security-policy").unwrap().to_str().unwrap();
+    assert!(csp.contains("frame-ancestors 'none'"));
+    let cc = ok_resp.headers().get("cache-control").unwrap().to_str().unwrap();
+    assert!(cc.contains("no-store"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_encrypted_backing_and_volume_guards() {
+    use crate::vault::fs_core::{ERR_EIO, VaultFsCore};
+    use crate::vault::proc_tree::ExeHashCache;
+    use crate::vault::store::{RuleDecision, VaultStore};
+    use crate::vault::volume::inspect_target_volume;
+    use crate::vault::{VaultMode, VaultOp, VaultStorageBackend, protect_target, unprotect_directory};
+
+    let (base, paths) = make_test_vault_paths("t11");
+
+    // 1. Whole-disk / OS roots and pseudo filesystems MUST be refused.
+    assert!(inspect_target_volume(Path::new("/"), &paths.state_dir, &[], false).is_err());
+    assert!(inspect_target_volume(Path::new("/proc"), &paths.state_dir, &[], false).is_err());
+
+    // 2. Multi-chunk (>64 KiB) OnVolumeEncrypted folder protect, random-offset read/write, tamper detection, and lossless unprotect.
+    let usb_dir = base.join("usb-folder");
+    fs::create_dir_all(&usb_dir).unwrap();
+    let big_payload: Vec<u8> = (0..140_000usize).map(|i| ((i * 31) & 0xFF) as u8).collect();
+    fs::write(usb_dir.join("big.bin"), &big_payload).unwrap();
+
+    let meta = protect_target(&usb_dir, &paths, None, "glassgate", VaultMode::ReadWrite, false, true).unwrap();
+    assert_eq!(meta.storage_backend, VaultStorageBackend::OnVolumeEncrypted);
+    assert!(paths.key_file(&meta.id).is_file());
+    let blob_path = meta.backing_data_dir.join("big.bin");
+    let raw_blob = fs::read(&blob_path).unwrap();
+    assert_eq!(&raw_blob[0..4], b"GGV1");
+    assert_ne!(&raw_blob[32..64], &big_payload[0..32], "backing must be encrypted ciphertext");
+
+    let vaults = Arc::new(dashmap::DashMap::new());
+    vaults.insert(meta.id.clone(), meta.clone());
+    let store = Arc::new(VaultStore::open(&paths, Duration::from_secs(2)).unwrap());
+    let sha = "e".repeat(64);
+    store
+        .add_rule_direct(&meta, "big.bin", VaultOp::Read, RuleDecision::Allow, "/usr/local/bin/app", &sha, "test", false)
+        .unwrap();
+    let core = VaultFsCore::new(vaults, store, Arc::new(ExeHashCache::new())).with_paths(paths.clone());
+    let caller = make_test_caller(9100, Some("/usr/local/bin/app"), Some(&sha));
+
+    // Random-offset read spanning chunk 0 -> chunk 1 boundary (65536).
+    let (slice, eof) = core
+        .read_path_direct(&meta.id, "big.bin", 65000, 1200, caller.clone())
+        .await
+        .unwrap();
+    assert!(!eof);
+    assert_eq!(slice, &big_payload[65000..66200]);
+
+    // Flip 1 ciphertext byte -> AEAD MUST fail closed with EIO!
+    let mut tampered = raw_blob.clone();
+    tampered[100] ^= 0x01;
+    fs::write(&blob_path, &tampered).unwrap();
+    let tamper_err = core
+        .read_path_direct(&meta.id, "big.bin", 0, 128, caller)
+        .await
+        .unwrap_err();
+    assert_eq!(tamper_err, ERR_EIO);
+
+    // Restore valid ciphertext and verify lossless unprotect.
+    fs::write(&blob_path, &raw_blob).unwrap();
+    unprotect_directory(&meta.id, &paths, None, "glassgate").unwrap();
+    assert_eq!(fs::read(usb_dir.join("big.bin")).unwrap(), big_payload);
+    assert!(!paths.key_file(&meta.id).exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+fn build_test_web_app() -> (axum::Router, String, AppPaths) {
+    let paths = temp_paths();
+    let cfg = AppConfig::default();
+    let config_lock = Arc::new(RwLock::new(cfg.clone()));
+    let policy_lock = Arc::new(RwLock::new(EgressPolicy::default()));
+    let rewrites_lock = Arc::new(RwLock::new(Vec::new()));
+    let custom_lock = Arc::new(RwLock::new(Vec::new()));
+    let collector = FlowCollector::new(paths.clone(), 100, 100, LoggingMode::Full);
+    let ca = CaAuthority::load_or_generate(&paths, &cfg.brand).unwrap();
+    let ctx = Arc::new(ProxyContext {
+        config: config_lock.clone(),
+        policy: policy_lock.clone(),
+        rewrites: rewrites_lock.clone(),
+        custom_rules: custom_lock.clone(),
+        collector: collector.clone(),
+        ca: ca.clone(),
+        proc_map: Arc::new(ProcessMapper::new(5)),
+        tls_client_h1: ProxyContext::build_tls_connector_h1(),
+        tls_client_h2: ProxyContext::build_tls_connector_h2(),
+        tls_client_raw: ProxyContext::build_tls_connector_raw(),
+        session_passthrough: Arc::new(dashmap::DashSet::new()),
+        tls_fail_counts: Arc::new(dashmap::DashMap::new()),
+        tls_fail_threshold: 1,
+        capture_mode: crate::proxy::TransparentCaptureMode::Auto,
+        skip_proc_lookup: false,
+        strict_ports: false,
+        pools: Arc::new(crate::proxy::ProxyPools::default()),
+    });
+    let supervisor = ProxySupervisor::new(ctx.clone());
+    let token = load_or_create_token(&paths.token_file).unwrap();
+    let app_state = Arc::new(AppState {
+        config: config_lock,
+        paths: paths.clone(),
+        policy: policy_lock,
+        policy_raw: Arc::new(RwLock::new(DEFAULT_POLICY_YAML.to_string())),
+        rewrites: rewrites_lock,
+        custom_rules: custom_lock,
+        custom_rules_raw: Arc::new(RwLock::new("{\"rules\":[]}".into())),
+        fingerprints: Arc::new(RwLock::new(Vec::new())),
+        semantic_rules: Arc::new(RwLock::new(Vec::new())),
+        collector,
+        ca,
+        supervisor,
+        proxy_ctx: ctx,
+        sharkd: Arc::new(SharkdBridge::new(paths.captures_dir.clone())),
+        token: Arc::new(RwLock::new(token.clone())),
+        mask_secrets: AtomicBool::new(false),
+    });
+    (build_router(app_state), token, paths)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_picker_opaque_uid_and_nopasswd_guard() {
+    use crate::vault::picker::{PickerKind, VaultNodePickerCache};
+    use axum::body::Body;
+    use axum::http::{Request as HttpReq, StatusCode as AxumStatus};
+    use tower::ServiceExt;
+
+    // 1. Picker cache resolves only issued node_ handles and rejects raw filesystem paths.
+    let cache = VaultNodePickerCache::new();
+    let tmp = std::env::temp_dir().join(format!("gg-pick-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&tmp).unwrap();
+    let uid = cache.register_path(tmp.clone(), PickerKind::Folder);
+    assert!(uid.starts_with("node_"));
+    assert_eq!(cache.resolve_uid(&uid).unwrap().0, tmp);
+    assert!(cache.resolve_uid("/etc/passwd").is_none());
+    assert!(cache.resolve_uid("node_deadbeef00000000").is_none());
+
+    // 2. Live :8090 router rejects raw paths on POST /api/vault/protect and GET /api/vault/picker/list.
+    let (router, tok, _tmp) = build_test_web_app();
+    let raw_post = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .method("POST")
+                .uri("/api/vault/protect")
+                .header("host", "127.0.0.1:8090")
+                .header("origin", "http://127.0.0.1:8090")
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "target_uid": "/etc/passwd", "mode": "rw" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_post.status(), AxumStatus::BAD_REQUEST);
+
+    let raw_list = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .uri("/api/vault/picker/list?parent_uid=/etc")
+                .header("host", "127.0.0.1:8090")
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_list.status(), AxumStatus::BAD_REQUEST);
+
+    // 3. GET /api/vault/picker/roots returns opaque node_ items cleanly.
+    let roots_resp = router
+        .oneshot(
+            HttpReq::builder()
+                .uri("/api/vault/picker/roots")
+                .header("host", "127.0.0.1:8090")
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(roots_resp.status(), AxumStatus::OK);
+
+    let _ = fs::remove_dir_all(&tmp);
 }

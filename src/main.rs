@@ -13,6 +13,7 @@ mod rewrite;
 mod router;
 mod sharkd;
 mod time_util;
+mod vault;
 mod web;
 
 #[cfg(test)]
@@ -36,7 +37,8 @@ use crate::host::dns::detect_default_interface;
 use crate::host::doctor::{CheckStatus, append_ai_live_probes, run_doctor};
 use crate::host::firewall::{current_uid, disable_transparent, status as fw_status};
 use crate::host::installer::{
-    InstallOptions, install_binary, rollback_runtime_alterations, uninstall_from_manifest,
+    InstallOptions, install_binary, rollback_runtime_alterations,
+    uninstall_from_manifest_with_options,
 };
 use crate::host::instance::{
     InstanceInfo, TeeLogWriter, bind_listener_with_fallback, check_start_conflict,
@@ -291,6 +293,9 @@ enum Commands {
         /// Also purge durable config, creds, and manifest (~/.config/<slug>)
         #[arg(long)]
         purge: bool,
+        /// Explicitly unprotect and restore all active File Vaults before uninstalling
+        #[arg(long)]
+        unprotect_vaults: bool,
     },
     /// Roll back active runtime system alterations (firewall, DNS route/sidecar) from manifest
     Rollback {
@@ -376,12 +381,151 @@ enum Commands {
     /// Run headless container router mode (transparent proxy + optional DNS forwarder + flows.jsonl)
     #[command(visible_alias = "router-mode")]
     Router(crate::router::RouterArgs),
+    /// Manage the fail-closed Read+Write File Vault (protect/unprotect files & folders, panel, watch, rules, audit)
+    Vault {
+        #[command(subcommand)]
+        action: VaultCmd,
+    },
     /// Internal strictly-typed helper invoked via Polkit (pkexec) — never accepts shell strings
     #[command(hide = true, name = "_privileged")]
     InternalPrivileged {
         #[command(subcommand)]
         op: PrivilegedCliOp,
     },
+    /// Internal elevated File Vault daemon owning :8091, admin.sock, observe.sock, and VFS mounts
+    #[command(hide = true, name = "_vault-daemon")]
+    InternalVaultDaemon {
+        #[arg(long)]
+        ui_bind: Option<String>,
+        #[arg(long)]
+        ui_port: Option<u16>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        run_dir: Option<PathBuf>,
+        #[arg(long)]
+        observe_gid: Option<u32>,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+        #[arg(long)]
+        confirm_pin: Option<String>,
+        #[arg(long)]
+        expected_admin_uid: Option<u32>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum VaultCmd {
+    /// Protect a folder or single file in the fail-closed File Vault
+    Protect {
+        /// Target folder or single regular file to protect
+        path: PathBuf,
+        /// Vault access mode: rw (read+write) or ro (read-only)
+        #[arg(long, default_value = "rw")]
+        mode: String,
+        /// Hide directory filenames and mask paths in :8090 observe telemetry
+        #[arg(long)]
+        hide_names: bool,
+        /// Force on-volume ChaCha20-Poly1305 AEAD encrypted backing (auto-enabled for USB/FAT32/exFAT)
+        #[arg(long)]
+        encrypted: bool,
+    },
+    /// Unmount and losslessly restore a protected vault back to plain files
+    Unprotect {
+        /// Vault ID (vlt_...) or original path
+        target: String,
+    },
+    /// Run the File Vault daemon in the foreground (Ctrl+C unmounts fail-closed)
+    Up {
+        #[arg(long)]
+        ui_bind: Option<String>,
+        #[arg(long)]
+        ui_port: Option<u16>,
+        #[arg(long)]
+        confirm_pin: Option<String>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        run_dir: Option<PathBuf>,
+    },
+    /// Start the File Vault daemon (foreground or -d background)
+    Start {
+        #[arg(short = 'd', long)]
+        daemon: bool,
+        #[arg(long)]
+        ui_bind: Option<String>,
+        #[arg(long)]
+        ui_port: Option<u16>,
+        #[arg(long)]
+        confirm_pin: Option<String>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        run_dir: Option<PathBuf>,
+    },
+    /// Stop the File Vault daemon fail-closed (detaches mounts, keeps backing locked)
+    Stop,
+    /// Show File Vault daemon status, mounted vaults, and pending count
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Elevate and mint a one-time 60s #vault_token URL for the isolated :8091 Approval Console
+    Panel {
+        /// Open the minted URL in the default browser
+        #[arg(long)]
+        open: bool,
+    },
+    /// Headless interactive terminal approval stream (zero browser or desktop required)
+    Watch {
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        run_dir: Option<PathBuf>,
+    },
+    /// List currently pending file access approval requests (elevated)
+    List,
+    /// Approve or deny a pending file access request from the CLI (elevated)
+    Decide {
+        /// Request ID (vreq_...)
+        id: String,
+        /// Decision: allow | deny
+        decision: String,
+        /// Grant an ephemeral lease (e.g. 5m, 300s)
+        #[arg(long)]
+        lease: Option<String>,
+        /// Persist a SHA-256 bound rule in rules.yaml
+        #[arg(long)]
+        remember: bool,
+        /// Explicitly override general-purpose interpreter guard for persistent allow rules
+        #[arg(long)]
+        force_interpreter: bool,
+    },
+    /// List persistent SHA-256 vault rules (elevated)
+    Rules,
+    /// Remove a persistent vault rule by ID (elevated)
+    Unrule {
+        /// Rule ID (rule_...)
+        id: String,
+    },
+    /// Show recent File Vault audit entries (read-only observe.sock)
+    Audit {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install or remove the persistent OS File Vault daemon service (systemd / launchd)
+    Service {
+        #[command(subcommand)]
+        action: VaultServiceCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum VaultServiceCmd {
+    Install,
+    Uninstall,
 }
 
 #[derive(Subcommand, Debug)]
@@ -420,6 +564,43 @@ enum PrivilegedCliOp {
         #[arg(long)]
         include_ca: bool,
     },
+    VaultProtect {
+        #[arg(long)]
+        target: PathBuf,
+        #[arg(long, default_value = "rw")]
+        mode: String,
+        #[arg(long)]
+        hide_names: bool,
+        #[arg(long)]
+        encrypted: bool,
+    },
+    VaultUnprotect {
+        #[arg(long)]
+        target: String,
+    },
+    VaultMintSession,
+    VaultListPending,
+    VaultDecide {
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        decision: String,
+        #[arg(long)]
+        lease_secs: Option<u64>,
+        #[arg(long)]
+        force_interpreter: bool,
+    },
+    VaultRules,
+    VaultRuleRemove {
+        #[arg(long)]
+        rule_id: String,
+    },
+    VaultStop,
+    VaultServiceInstall {
+        #[arg(long)]
+        observe_gid: Option<u32>,
+    },
+    VaultServiceUninstall,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -1038,6 +1219,7 @@ async fn async_main() -> Result<()> {
                 ..
             }
             | Commands::InternalPrivileged { .. }
+            | Commands::InternalVaultDaemon { .. }
     );
     let is_readonly_cmd = matches!(
         cli.command,
@@ -1380,7 +1562,7 @@ async fn async_main() -> Result<()> {
                 custom_rules_raw: Arc::new(RwLock::new(custom_raw)),
                 fingerprints: fingerprints_lock,
                 semantic_rules: semantic_rules_lock,
-                collector,
+                collector: collector.clone(),
                 ca,
                 supervisor: supervisor.clone(),
                 proxy_ctx: proxy_ctx.clone(),
@@ -1488,6 +1670,18 @@ async fn async_main() -> Result<()> {
             }
             info!("  Root CA    : {}", paths.ca_cert.display());
             info!("  Token File : {} (0600)", paths.token_file.display());
+
+            // Subscribe to read-only File Vault observe.sock so outbound flows from vaulted
+            // readers are automatically tagged `vault-tainted` in FlowCollector.
+            let observe_sock = std::env::var("GLASSGATE_VAULT_OBSERVE_SOCK")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| crate::vault::VaultPaths::system_default().observe_sock());
+            let _vault_taint_task = crate::vault::observe_client::spawn_taint_subscriber(
+                observe_sock,
+                collector.clone(),
+            );
 
             let router = build_router(app_state);
             let cfg_shutdown = cfg.clone();
@@ -2256,8 +2450,18 @@ async fn async_main() -> Result<()> {
             }
         }
 
-        Commands::Uninstall { keep_cache, purge } => {
-            let rep = uninstall_from_manifest(&cfg, &paths, keep_cache, purge)?;
+        Commands::Uninstall {
+            keep_cache,
+            purge,
+            unprotect_vaults,
+        } => {
+            let rep = uninstall_from_manifest_with_options(
+                &cfg,
+                &paths,
+                keep_cache,
+                purge,
+                unprotect_vaults,
+            )?;
             if rep.reverted.is_empty() && rep.pending_privileged.is_empty() {
                 println!("Nothing tracked in manifest to uninstall.");
             } else {
@@ -2386,6 +2590,17 @@ async fn async_main() -> Result<()> {
 
         Commands::Doctor { json, probe, fix } => {
             if fix {
+                #[cfg(target_os = "linux")]
+                {
+                    let stale_mounts = crate::vault::linux_fuse::find_stale_vault_mounts();
+                    for mnt in &stale_mounts {
+                        match crate::vault::linux_fuse::detach_stale_mount(std::path::Path::new(mnt)) {
+                            Ok(true) => eprintln!("Detached stale File Vault mount: {mnt} (0700 backing preserved)"),
+                            Ok(false) => {}
+                            Err(e) => eprintln!("[warn] Could not detach stale vault mount {mnt}: {e}"),
+                        }
+                    }
+                }
                 let pruned = crate::host::doctor::prune_drifted_manifest_entries(&cfg, &paths)?;
                 if pruned.is_empty() {
                     eprintln!("Manifest already matches the host: nothing to fix.");
@@ -3094,6 +3309,40 @@ async fn async_main() -> Result<()> {
             println!("\n{CHANGELOG_MD}");
         }
 
+        Commands::Vault { action } => {
+            handle_vault_cli(action, &cfg, &paths).await?;
+        }
+
+        Commands::InternalVaultDaemon {
+            ui_bind,
+            ui_port,
+            state_dir,
+            run_dir,
+            observe_gid,
+            timeout_secs,
+            confirm_pin,
+            expected_admin_uid,
+        } => {
+            let mut vpaths = crate::vault::VaultPaths::system_default();
+            if let Some(sd) = state_dir {
+                vpaths.state_dir = sd;
+            }
+            if let Some(rd) = run_dir {
+                vpaths.run_dir = rd;
+            }
+            let eff_gid = observe_gid.or_else(detect_invoking_observe_gid);
+            let dcfg = crate::vault::daemon::VaultDaemonConfig {
+                paths: vpaths,
+                ui_bind: ui_bind.unwrap_or_else(|| cfg.vault_ui_bind.clone()),
+                ui_port: ui_port.unwrap_or(cfg.vault_ui_port),
+                request_timeout_secs: timeout_secs.unwrap_or(cfg.vault_request_timeout_secs),
+                observe_gid: eff_gid,
+                confirm_pin,
+                expected_admin_uid: expected_admin_uid.unwrap_or(0),
+            };
+            crate::vault::daemon::run_vault_daemon(dcfg).await?;
+        }
+
         Commands::InternalPrivileged { op } => {
             let typed = match op {
                 PrivilegedCliOp::FirewallEnable {
@@ -3131,12 +3380,366 @@ async fn async_main() -> Result<()> {
                 },
                 PrivilegedCliOp::DnsRevert { interface } => PrivilegedOp::DnsRevert { interface },
                 PrivilegedCliOp::Rollback { include_ca } => PrivilegedOp::Rollback { include_ca },
+                PrivilegedCliOp::VaultProtect {
+                    target,
+                    mode,
+                    hide_names,
+                    encrypted,
+                } => PrivilegedOp::VaultProtect {
+                    target,
+                    mode: mode.parse()?,
+                    hide_names,
+                    force_encrypted: encrypted,
+                },
+                PrivilegedCliOp::VaultUnprotect { target } => PrivilegedOp::VaultUnprotect {
+                    target_or_id: target,
+                },
+                PrivilegedCliOp::VaultMintSession => PrivilegedOp::VaultMintSession,
+                PrivilegedCliOp::VaultListPending => PrivilegedOp::VaultListPending,
+                PrivilegedCliOp::VaultDecide {
+                    request_id,
+                    decision,
+                    lease_secs,
+                    force_interpreter,
+                } => {
+                    let dec = match decision.as_str() {
+                        "allow" => crate::vault::store::DecisionKind::AllowOnce,
+                        "lease" => crate::vault::store::DecisionKind::AllowLease,
+                        "deny" => crate::vault::store::DecisionKind::DenyOnce,
+                        "always-allow" => crate::vault::store::DecisionKind::AllowAlways,
+                        "always-deny" => crate::vault::store::DecisionKind::DenyAlways,
+                        other => anyhow::bail!("invalid vault decision '{other}'"),
+                    };
+                    PrivilegedOp::VaultDecide {
+                        request_id,
+                        decision: dec,
+                        lease_secs,
+                        force_interpreter,
+                    }
+                }
+                PrivilegedCliOp::VaultRules => PrivilegedOp::VaultRules,
+                PrivilegedCliOp::VaultRuleRemove { rule_id } => {
+                    PrivilegedOp::VaultRuleRemove { rule_id }
+                }
+                PrivilegedCliOp::VaultStop => PrivilegedOp::VaultStop,
+                PrivilegedCliOp::VaultServiceInstall { observe_gid } => {
+                    PrivilegedOp::VaultServiceInstall { observe_gid }
+                }
+                PrivilegedCliOp::VaultServiceUninstall => PrivilegedOp::VaultServiceUninstall,
             };
             let msg = execute_direct(&typed, &cfg, &paths)?;
             println!("{msg}");
         }
     }
 
+    Ok(())
+}
+
+fn detect_invoking_observe_gid() -> Option<u32> {
+    if let Ok(raw) = std::env::var("SUDO_GID")
+        && let Ok(g) = raw.trim().parse::<u32>()
+    {
+        return Some(g);
+    }
+    #[cfg(unix)]
+    {
+        let egid = unsafe { libc::getegid() };
+        if egid != 0 {
+            return Some(egid);
+        }
+    }
+    None
+}
+
+fn parse_duration_secs(s: &str) -> Result<u64> {
+    let t = s.trim().to_ascii_lowercase();
+    if let Some(m) = t.strip_suffix('m') {
+        return Ok(m.parse::<u64>()?.saturating_mul(60));
+    }
+    if let Some(h) = t.strip_suffix('h') {
+        return Ok(h.parse::<u64>()?.saturating_mul(3600));
+    }
+    let secs = t.strip_suffix('s').unwrap_or(&t);
+    Ok(secs.parse::<u64>()?)
+}
+
+async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -> Result<()> {
+    match action {
+        VaultCmd::Protect {
+            path,
+            mode,
+            hide_names,
+            encrypted,
+        } => {
+            let abs = std::fs::canonicalize(&path)
+                .with_context(|| format!("resolve target path {}", path.display()))?;
+            let parsed_mode: crate::vault::VaultMode = mode.parse()?;
+            let op = PrivilegedOp::VaultProtect {
+                target: abs,
+                mode: parsed_mode,
+                hide_names,
+                force_encrypted: encrypted,
+            };
+            let out = execute_privileged(&op, cfg, paths)?;
+            println!("{}", out.message);
+        }
+        VaultCmd::Unprotect { target } => {
+            let resolved = std::fs::canonicalize(&target)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(target);
+            let op = PrivilegedOp::VaultUnprotect {
+                target_or_id: resolved,
+            };
+            let out = execute_privileged(&op, cfg, paths)?;
+            println!("{}", out.message);
+        }
+        VaultCmd::Up {
+            ui_bind,
+            ui_port,
+            confirm_pin,
+            state_dir,
+            run_dir,
+        } => {
+            let mut vpaths = crate::vault::VaultPaths::system_default();
+            if let Some(sd) = state_dir {
+                vpaths.state_dir = sd;
+            }
+            if let Some(rd) = run_dir {
+                vpaths.run_dir = rd;
+            }
+            let dcfg = crate::vault::daemon::VaultDaemonConfig {
+                paths: vpaths,
+                ui_bind: ui_bind.unwrap_or_else(|| cfg.vault_ui_bind.clone()),
+                ui_port: ui_port.unwrap_or(cfg.vault_ui_port),
+                request_timeout_secs: cfg.vault_request_timeout_secs,
+                observe_gid: detect_invoking_observe_gid(),
+                confirm_pin,
+                expected_admin_uid: 0,
+            };
+            crate::vault::daemon::run_vault_daemon(dcfg).await?;
+        }
+        VaultCmd::Start {
+            daemon,
+            ui_bind,
+            ui_port,
+            confirm_pin,
+            state_dir,
+            run_dir,
+        } => {
+            if !daemon {
+                let mut vpaths = crate::vault::VaultPaths::system_default();
+                if let Some(sd) = state_dir {
+                    vpaths.state_dir = sd;
+                }
+                if let Some(rd) = run_dir {
+                    vpaths.run_dir = rd;
+                }
+                let dcfg = crate::vault::daemon::VaultDaemonConfig {
+                    paths: vpaths,
+                    ui_bind: ui_bind.unwrap_or_else(|| cfg.vault_ui_bind.clone()),
+                    ui_port: ui_port.unwrap_or(cfg.vault_ui_port),
+                    request_timeout_secs: cfg.vault_request_timeout_secs,
+                    observe_gid: detect_invoking_observe_gid(),
+                    confirm_pin,
+                    expected_admin_uid: 0,
+                };
+                crate::vault::daemon::run_vault_daemon(dcfg).await?;
+                return Ok(());
+            }
+            let exe = std::env::current_exe()?.canonicalize()?;
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("--no-banner").arg("_vault-daemon");
+            if let Some(b) = ui_bind {
+                cmd.args(["--ui-bind", &b]);
+            }
+            if let Some(p) = ui_port {
+                cmd.args(["--ui-port", &p.to_string()]);
+            }
+            if let Some(sd) = state_dir {
+                cmd.arg("--state-dir").arg(sd);
+            }
+            if let Some(rd) = run_dir {
+                cmd.arg("--run-dir").arg(rd);
+            }
+            if let Some(pin) = confirm_pin {
+                cmd.args(["--confirm-pin", &pin]);
+            }
+            if let Some(g) = detect_invoking_observe_gid() {
+                cmd.args(["--observe-gid", &g.to_string()]);
+            }
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let child = cmd.spawn().context("spawn background _vault-daemon")?;
+            println!(
+                "Started Glassgate File Vault daemon in background (pid={}). Run `{} vault status` or `{} vault panel`.",
+                child.id(),
+                cfg.brand.cli_alias,
+                cfg.brand.cli_alias
+            );
+        }
+        VaultCmd::Stop => {
+            let out = execute_privileged(&PrivilegedOp::VaultStop, cfg, paths)?;
+            println!("{}", out.message);
+        }
+        VaultCmd::Status { json } => {
+            let sock = crate::vault::VaultPaths::system_default().observe_sock();
+            match crate::vault::observe_client::fetch_observe_status(&sock).await {
+                Ok(st) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "File Vault Daemon: RUNNING (pid={}, backend={}, console=http://{}:{})",
+                            st.pid, st.backend, st.ui_bind, st.ui_port
+                        );
+                        println!(
+                            "  Pending: {} | Active Leases: {} | Persistent Rules: {} | PIN Required: {}",
+                            st.pending_count, st.active_leases, st.rule_count, st.confirm_pin_required
+                        );
+                        for v in &st.vaults {
+                            println!(
+                                "  - {} [{}] ({}, mode={}, storage={}, fs={}, mounted={}) -> {}",
+                                v.id,
+                                v.name,
+                                v.target_kind,
+                                v.mode,
+                                v.storage_backend,
+                                v.fs_type,
+                                v.mounted,
+                                v.logical_path
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "running": false, "error": e.to_string() })
+                        );
+                    } else {
+                        println!("File Vault Daemon: STOPPED ({e})");
+                    }
+                }
+            }
+        }
+        VaultCmd::Panel { open } => {
+            let out = execute_privileged(&PrivilegedOp::VaultMintSession, cfg, paths)?;
+            let parsed: serde_json::Value = serde_json::from_str(&out.message)
+                .with_context(|| format!("parse vault mint response: {}", out.message))?;
+            let url = parsed["url"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing url in mint response"))?;
+            let ttl = parsed["ttl_secs"].as_u64().unwrap_or(60);
+            println!("Vault Approval Console (one-time bootstrap URL, valid {ttl}s, closure-memory only):");
+            println!("{url}");
+            println!("Note: Open this in your normal browser profile, NOT an agent-controlled CDP/Playwright browser.");
+            if open {
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("open").arg(url).spawn();
+                #[cfg(target_os = "linux")]
+                let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                #[cfg(windows)]
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", url])
+                    .spawn();
+            }
+        }
+        VaultCmd::Watch { state_dir, run_dir } => {
+            let mut vpaths = crate::vault::VaultPaths::system_default();
+            if let Some(sd) = state_dir {
+                vpaths.state_dir = sd;
+            }
+            if let Some(rd) = run_dir {
+                vpaths.run_dir = rd;
+            }
+            crate::vault::watch_tui::run_vault_watch(&vpaths).await?;
+        }
+        VaultCmd::List => {
+            let out = execute_privileged(&PrivilegedOp::VaultListPending, cfg, paths)?;
+            println!("{}", out.message);
+        }
+        VaultCmd::Decide {
+            id,
+            decision,
+            lease,
+            remember,
+            force_interpreter,
+        } => {
+            let low = decision.trim().to_ascii_lowercase();
+            let (kind, lease_secs) = match (low.as_str(), lease.as_deref(), remember) {
+                ("allow", Some(dur), false) => (
+                    crate::vault::store::DecisionKind::AllowLease,
+                    Some(parse_duration_secs(dur)?),
+                ),
+                ("allow", None, true) => (crate::vault::store::DecisionKind::AllowAlways, None),
+                ("allow", None, false) => (crate::vault::store::DecisionKind::AllowOnce, None),
+                ("deny", _, true) => (crate::vault::store::DecisionKind::DenyAlways, None),
+                ("deny", _, false) => (crate::vault::store::DecisionKind::DenyOnce, None),
+                _ => anyhow::bail!("invalid decision '{decision}' (use 'allow' or 'deny')"),
+            };
+            let op = PrivilegedOp::VaultDecide {
+                request_id: id,
+                decision: kind,
+                lease_secs,
+                force_interpreter,
+            };
+            let out = execute_privileged(&op, cfg, paths)?;
+            println!("{}", out.message);
+        }
+        VaultCmd::Rules => {
+            let out = execute_privileged(&PrivilegedOp::VaultRules, cfg, paths)?;
+            println!("{}", out.message);
+        }
+        VaultCmd::Unrule { id } => {
+            let out =
+                execute_privileged(&PrivilegedOp::VaultRuleRemove { rule_id: id }, cfg, paths)?;
+            println!("{}", out.message);
+        }
+        VaultCmd::Audit { limit, json } => {
+            let sock = crate::vault::VaultPaths::system_default().observe_sock();
+            let entries = crate::vault::observe_client::fetch_observe_audit(&sock, limit).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else if entries.is_empty() {
+                println!("No File Vault audit entries yet.");
+            } else {
+                for e in entries {
+                    let dlp = if e.dlp_tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [DLP: {}]", e.dlp_tags.join(","))
+                    };
+                    println!(
+                        "{} | {:?} | {} | {} | {} | {} (pid={}){}",
+                        e.timestamp,
+                        e.outcome,
+                        e.op,
+                        e.vault_name,
+                        e.rel_path,
+                        e.caller_chain,
+                        e.caller_pid,
+                        dlp
+                    );
+                }
+            }
+        }
+        VaultCmd::Service { action } => match action {
+            VaultServiceCmd::Install => {
+                let op = PrivilegedOp::VaultServiceInstall {
+                    observe_gid: detect_invoking_observe_gid(),
+                };
+                let out = execute_privileged(&op, cfg, paths)?;
+                println!("{}", out.message);
+            }
+            VaultServiceCmd::Uninstall => {
+                let out =
+                    execute_privileged(&PrivilegedOp::VaultServiceUninstall, cfg, paths)?;
+                println!("{}", out.message);
+            }
+        },
+    }
     Ok(())
 }
 

@@ -1484,6 +1484,7 @@ fn update_user_shell_profile(
         }
         // Also push into systemd user manager environment so desktop/Electron apps launched
         // in the current session inherit CA trust without a full logout.
+        #[cfg(unix)]
         if unsafe { libc::geteuid() } != 0 {
             let _ = Command::new("systemctl")
                 .args([

@@ -36,6 +36,7 @@ pub struct InstallOptions {
     pub provision_tools: bool,
 }
 
+#[derive(Debug)]
 pub struct RollbackReport {
     pub reverted: Vec<String>,
     pub pending_privileged: Vec<String>,
@@ -662,18 +663,85 @@ pub fn rollback_runtime_alterations(
 }
 
 /// Manifest-driven deterministic uninstall & rollback.
+/// Fails closed if protected `VaultBacking` entries exist unless `unprotect_vaults` is true.
+// Backward-compatible wrapper preserving fail-closed uninstall default (unprotect_vaults=false)
+#[allow(dead_code)]
 pub fn uninstall_from_manifest(
     cfg: &AppConfig,
     paths: &AppPaths,
     keep_cache: bool,
     purge_config: bool,
 ) -> Result<RollbackReport> {
+    uninstall_from_manifest_with_options(cfg, paths, keep_cache, purge_config, false)
+}
+
+pub fn uninstall_from_manifest_with_options(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    keep_cache: bool,
+    purge_config: bool,
+    unprotect_vaults: bool,
+) -> Result<RollbackReport> {
     let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    let vault_backings: Vec<ManifestEntry> = manifest
+        .entries
+        .iter()
+        .filter(|e| e.kind == AlterationKind::VaultBacking)
+        .cloned()
+        .collect();
+    if !vault_backings.is_empty() && !unprotect_vaults {
+        let targets: Vec<String> = vault_backings
+            .iter()
+            .map(|e| {
+                e.meta
+                    .get("mount_path")
+                    .cloned()
+                    .unwrap_or_else(|| e.target.clone())
+            })
+            .collect();
+        anyhow::bail!(
+            "Refusing uninstall: {} protected File Vault backing(s) present ({}). Run `{} vault unprotect <dir>` first, or re-run with `--unprotect-vaults`.",
+            vault_backings.len(),
+            targets.join(", "),
+            cfg.brand.cli_alias
+        );
+    }
+
     let mut reverted = Vec::new();
     let mut pending_privileged = Vec::new();
     let mut remaining = Vec::new();
 
+    if !vault_backings.is_empty() && unprotect_vaults {
+        let vpaths = crate::vault::VaultPaths::system_default();
+        for entry in &vault_backings {
+            let key = entry
+                .meta
+                .get("vault_id")
+                .map(String::as_str)
+                .unwrap_or(entry.target.as_str());
+            match crate::vault::unprotect_directory(
+                key,
+                &vpaths,
+                Some(&paths.manifest_file),
+                &cfg.brand.slug,
+            ) {
+                Ok(meta) => reverted.push(format!(
+                    "Unprotected and restored vault '{}' -> {}",
+                    meta.id,
+                    meta.mount_path.display()
+                )),
+                Err(e) => {
+                    pending_privileged.push(format!("vault_backing ({}): {e}", entry.target));
+                    remaining.push(entry.clone());
+                }
+            }
+        }
+        // Reload manifest in case unprotect_directory already removed entries.
+        manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    }
+
     let mut entries = std::mem::take(&mut manifest.entries);
+    entries.retain(|e| e.kind != AlterationKind::VaultBacking);
     entries.sort_by_key(rollback_priority);
 
     for entry in entries {
@@ -747,9 +815,12 @@ fn rollback_priority(e: &ManifestEntry) -> u8 {
         AlterationKind::PolkitPolicy => 7,
         AlterationKind::SystemdUnit
         | AlterationKind::LaunchdPlist
+        | AlterationKind::VaultSystemdUnit
+        | AlterationKind::VaultLaunchdPlist
         | AlterationKind::OpenrcService
         | AlterationKind::RunitService
         | AlterationKind::CronJob => 8,
+        AlterationKind::VaultBacking => 0,
         AlterationKind::ShellBlock => 9,
         AlterationKind::Completion => 10,
         AlterationKind::Symlink => 11,
@@ -801,9 +872,10 @@ fn revert_entry(cfg: &AppConfig, entry: &ManifestEntry) -> Result<String> {
             let msg = uninstall_system_ca(&cfg.brand.slug, None)?;
             Ok(msg)
         }
-        AlterationKind::SystemdUnit => {
+        AlterationKind::SystemdUnit | AlterationKind::VaultSystemdUnit => {
             let is_system = entry.meta.get("scope").map(String::as_str) == Some("system")
-                || entry.requires_root;
+                || entry.requires_root
+                || entry.kind == AlterationKind::VaultSystemdUnit;
             if let Some(unit) = entry.meta.get("unit") {
                 let mut cmd = Command::new("systemctl");
                 if !is_system {
@@ -823,7 +895,7 @@ fn revert_entry(cfg: &AppConfig, entry: &ManifestEntry) -> Result<String> {
             let _ = reload.arg("daemon-reload").output();
             Ok(format!("Removed systemd unit: {}", entry.target))
         }
-        AlterationKind::LaunchdPlist => {
+        AlterationKind::LaunchdPlist | AlterationKind::VaultLaunchdPlist => {
             let _ = Command::new("launchctl")
                 .args(["unload", "-w", &entry.target])
                 .output();
@@ -833,6 +905,13 @@ fn revert_entry(cfg: &AppConfig, entry: &ManifestEntry) -> Result<String> {
                     .with_context(|| format!("remove {} (may require sudo)", entry.target))?;
             }
             Ok(format!("Removed launchd plist: {}", entry.target))
+        }
+        AlterationKind::VaultBacking => {
+            anyhow::bail!(
+                "protected vault backing {} cannot be deleted automatically; run `{} vault unprotect` first or pass `--unprotect-vaults`",
+                entry.target,
+                cfg.brand.cli_alias
+            );
         }
         AlterationKind::OpenrcService => {
             let svc = entry

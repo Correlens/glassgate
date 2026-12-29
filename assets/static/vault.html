@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-scale="m">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Glassgate File Vault — Isolated Approval Console</title>
+  <link rel="stylesheet" href="/app.css" />
+  <style>
+    .vault-shell { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
+    .vault-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 14px; margin-bottom: 16px; }
+    .vault-title-group { display: flex; align-items: center; gap: 12px; }
+    .vault-badge-plane { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; background: rgba(248, 81, 73, 0.16); color: var(--crit); border: 1px solid rgba(248, 81, 73, 0.4); }
+    .vault-banner-warn { background: rgba(210, 153, 34, 0.12); border: 1px solid rgba(210, 153, 34, 0.4); border-radius: 10px; padding: 10px 14px; font-size: 13px; color: var(--ink); margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .vault-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .vault-kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+    .vault-kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim, #8b949e); }
+    .vault-kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; color: var(--ink); }
+    .vault-section { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .vault-section h2 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .pending-card { background: var(--surface-2); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+    .pending-card.dlp-high { border-left-color: var(--crit); }
+    .pending-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .op-pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px; text-transform: uppercase; }
+    .op-read { background: rgba(88, 166, 255, 0.16); color: var(--info); }
+    .op-write { background: rgba(210, 153, 34, 0.18); color: var(--warn); }
+    .op-delete, .op-rename { background: rgba(248, 81, 73, 0.18); color: var(--crit); }
+    .dlp-pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(248, 81, 73, 0.18); color: var(--crit); border: 1px solid rgba(248, 81, 73, 0.35); margin-right: 4px; }
+    .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 14px; font-size: 12.5px; margin: 8px 0 12px; color: var(--ink); }
+    .meta-label { color: var(--ink-dim, #8b949e); font-size: 11px; text-transform: uppercase; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; word-break: break-all; }
+    .action-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+    .btn-v { border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 12px; border-radius: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .btn-v:hover { filter: brightness(1.12); }
+    .btn-allow { background: rgba(63, 185, 80, 0.18); border-color: rgba(63, 185, 80, 0.5); color: var(--good); }
+    .btn-lease { background: rgba(59, 191, 178, 0.18); border-color: rgba(59, 191, 178, 0.5); color: var(--accent); }
+    .btn-deny { background: rgba(248, 81, 73, 0.18); border-color: rgba(248, 81, 73, 0.5); color: var(--crit); }
+    .btn-rule { background: rgba(179, 146, 240, 0.15); border-color: rgba(179, 146, 240, 0.45); color: var(--purple); }
+    .vault-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .vault-table th, .vault-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .vault-table th { font-size: 11px; text-transform: uppercase; color: var(--ink-dim, #8b949e); }
+    .auth-box { max-width: 520px; margin: 64px auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+    .auth-box input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-family: monospace; margin: 10px 0; }
+    .pin-bar { display: none; align-items: center; gap: 10px; margin-bottom: 14px; background: var(--surface); border: 1px solid var(--warn); border-radius: 10px; padding: 10px 14px; }
+    .pin-bar.visible { display: flex; }
+    .pin-bar input { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); width: 180px; }
+    .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--warn); }
+    .status-dot.live { background: var(--good); }
+    .hidden { display: none !important; }
+    .toast-line { font-size: 12.5px; min-height: 18px; color: var(--accent); margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <div id="vault-auth-screen" class="auth-box">
+    <h1 style="margin:0 0 8px;font-size:20px;">Glassgate File Vault — Isolated Console</h1>
+    <p style="margin:0 0 12px;font-size:13px;opacity:.85;">
+      Session tokens are held strictly in JavaScript closure memory (never <code>localStorage</code>,
+      <code>sessionStorage</code>, or cookies). Mint a fresh 60-second one-time bootstrap token via
+      <code>ggate vault panel</code>.
+    </p>
+    <label for="boot-token-input" style="font-size:12px;font-weight:600;">One-time Bootstrap Token</label>
+    <input id="boot-token-input" type="password" autocomplete="off" placeholder="Paste bootstrap token from ggate vault panel" />
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button id="btn-boot-exchange" class="btn-v btn-allow" type="button">Unlock Session</button>
+      <span id="boot-error" style="font-size:12px;color:var(--crit);"></span>
+    </div>
+  </div>
+
+  <div id="vault-main" class="vault-shell hidden">
+    <header class="vault-header">
+      <div class="vault-title-group">
+        <h1 style="margin:0;font-size:19px;">Glassgate File Vault</h1>
+        <span class="vault-badge-plane">Plane 2 · Isolated Approval Console</span>
+        <span style="font-size:12px;"><span id="ws-dot" class="status-dot"></span><span id="ws-label">Connecting...</span></span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button id="btn-notify" class="btn-v" type="button">Enable Browser Notifications</button>
+        <button id="btn-refresh" class="btn-v" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div class="vault-banner-warn">
+      <span>
+        <strong>Browser Boundary Notice:</strong> Keep this approval tab in your normal browser profile — never inside an agent-controlled Playwright/CDP automation browser. Tokens live only in JS closure memory.
+      </span>
+      <span id="vault-backend-tag" class="mono" style="font-size:12px;"></span>
+    </div>
+
+    <div id="pin-bar" class="pin-bar">
+      <strong>Confirmation PIN Required:</strong>
+      <input id="confirm-pin-input" type="password" autocomplete="off" placeholder="Enter unlock PIN" />
+      <span style="font-size:12px;opacity:.8;">Required on every Allow decision for this daemon.</span>
+    </div>
+
+    <div id="toast-line" class="toast-line" role="status" aria-live="polite"></div>
+
+    <section class="vault-grid">
+      <div class="vault-kpi"><div class="vault-kpi-label">Pending Requests</div><div id="kpi-pending" class="vault-kpi-val">0</div></div>
+      <div class="vault-kpi"><div class="vault-kpi-label">Protected Vaults</div><div id="kpi-vaults" class="vault-kpi-val">0</div></div>
+      <div class="vault-kpi"><div class="vault-kpi-label">Active Ephemeral Leases</div><div id="kpi-leases" class="vault-kpi-val">0</div></div>
+      <div class="vault-kpi"><div class="vault-kpi-label">Persistent SHA-256 Rules</div><div id="kpi-rules" class="vault-kpi-val">0</div></div>
+    </section>
+
+    <section class="vault-section">
+      <h2>Pending Access Requests</h2>
+      <div id="pending-container"></div>
+    </section>
+
+    <section class="vault-section">
+      <h2>Protected Files &amp; Folders</h2>
+      <table class="vault-table">
+        <thead>
+          <tr><th>Vault ID</th><th>Name</th><th>Type</th><th>Mode</th><th>Storage</th><th>FS</th><th>State</th><th>Path</th></tr>
+        </thead>
+        <tbody id="vaults-tbody"></tbody>
+      </table>
+    </section>
+
+    <section class="vault-section">
+      <h2>Active Ephemeral Leases</h2>
+      <table class="vault-table">
+        <thead>
+          <tr><th>Lease</th><th>Vault</th><th>Target</th><th>Op</th><th>Caller Chain</th><th>Expires</th><th>Action</th></tr>
+        </thead>
+        <tbody id="leases-tbody"></tbody>
+      </table>
+    </section>
+
+    <section class="vault-section">
+      <h2>Persistent SHA-256 Rules</h2>
+      <table class="vault-table">
+        <thead>
+          <tr><th>Rule</th><th>Decision</th><th>Op</th><th>Target</th><th>Executable</th><th>SHA-256</th><th>Action</th></tr>
+        </thead>
+        <tbody id="rules-tbody"></tbody>
+      </table>
+    </section>
+
+    <section class="vault-section">
+      <h2>Audit Log</h2>
+      <table class="vault-table">
+        <thead>
+          <tr><th>Time</th><th>Outcome</th><th>Op</th><th>Vault / Target</th><th>Caller Process Tree</th><th>DLP</th><th>Actor</th></tr>
+        </thead>
+        <tbody id="audit-tbody"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <script src="/vault.js"></script>
+</body>
+</html>

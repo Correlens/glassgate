@@ -13,6 +13,16 @@ pub const MCP_BOUNDARY_FORBIDDEN_TOOLS: &[&str] = &[
     "dns_route_host",
     "token_rotate",
     "rollback_host",
+    "vault_protect",
+    "vault_unprotect",
+    "vault_panel",
+    "vault_decide",
+    "vault_rules",
+    "vault_unrule",
+    "vault_start",
+    "vault_stop",
+    "vault_service_install",
+    "vault_service_uninstall",
 ];
 
 pub(super) async fn api_mcp_discovery(

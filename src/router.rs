@@ -371,6 +371,7 @@ fn record_dns_flow(
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
 }
 

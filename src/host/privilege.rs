@@ -377,6 +377,7 @@ pub fn probe_and_ensure_cap_net_admin(cfg: &AppConfig) -> Result<()> {
         let mut cmd = Command::new(pkexec);
         cmd.arg("setcap").arg("cap_net_admin+eip").arg(&real_exe);
         match cmd.status() {
+            #[cfg(unix)]
             Ok(st) if st.success() => {
                 eprintln!(
                     "[✓] Successfully granted CAP_NET_ADMIN. Re-executing process with active capabilities..."
@@ -499,6 +500,32 @@ pub enum PrivilegedOp {
     Rollback {
         include_ca: bool,
     },
+    VaultProtect {
+        target: PathBuf,
+        mode: crate::vault::VaultMode,
+        hide_names: bool,
+        force_encrypted: bool,
+    },
+    VaultUnprotect {
+        target_or_id: String,
+    },
+    VaultMintSession,
+    VaultListPending,
+    VaultDecide {
+        request_id: String,
+        decision: crate::vault::store::DecisionKind,
+        lease_secs: Option<u64>,
+        force_interpreter: bool,
+    },
+    VaultRules,
+    VaultRuleRemove {
+        rule_id: String,
+    },
+    VaultStop,
+    VaultServiceInstall {
+        observe_gid: Option<u32>,
+    },
+    VaultServiceUninstall,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -541,9 +568,59 @@ impl PrivilegedOp {
             Self::DnsRevert { interface } => {
                 sanitize_interface(interface)?;
             }
-            Self::CaInstall { .. } | Self::CaUninstall | Self::Rollback { .. } => {}
+            Self::CaInstall { .. }
+            | Self::CaUninstall
+            | Self::Rollback { .. }
+            | Self::VaultMintSession
+            | Self::VaultListPending
+            | Self::VaultRules
+            | Self::VaultStop
+            | Self::VaultServiceInstall { .. }
+            | Self::VaultServiceUninstall => {}
+            Self::VaultProtect { target, .. } => {
+                sanitize_dir_path(target)?;
+            }
+            Self::VaultUnprotect { target_or_id } => {
+                if target_or_id.trim().is_empty() || target_or_id.contains('\0') {
+                    anyhow::bail!("invalid vault target or id");
+                }
+            }
+            Self::VaultDecide { request_id, .. } => {
+                if request_id.trim().is_empty()
+                    || !request_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                {
+                    anyhow::bail!("invalid vault request_id '{request_id}'");
+                }
+            }
+            Self::VaultRuleRemove { rule_id } => {
+                if rule_id.trim().is_empty()
+                    || !rule_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                {
+                    anyhow::bail!("invalid vault rule_id '{rule_id}'");
+                }
+            }
         }
         Ok(())
+    }
+
+    pub fn is_vault_op(&self) -> bool {
+        matches!(
+            self,
+            Self::VaultProtect { .. }
+                | Self::VaultUnprotect { .. }
+                | Self::VaultMintSession
+                | Self::VaultListPending
+                | Self::VaultDecide { .. }
+                | Self::VaultRules
+                | Self::VaultRuleRemove { .. }
+                | Self::VaultStop
+                | Self::VaultServiceInstall { .. }
+                | Self::VaultServiceUninstall
+        )
     }
 
     fn needs_full_root_only(&self) -> bool {
@@ -580,6 +657,22 @@ impl PrivilegedOp {
             Self::DnsRevert { .. } => format!("sudo {alias} mode portal"),
             Self::Rollback { include_ca: true } => format!("sudo {alias} rollback --include-ca"),
             Self::Rollback { include_ca: false } => format!("sudo {alias} rollback"),
+            Self::VaultProtect { target, mode, .. } => {
+                format!("sudo {alias} vault protect \"{}\" --mode {mode}", target.display())
+            }
+            Self::VaultUnprotect { target_or_id } => {
+                format!("sudo {alias} vault unprotect \"{target_or_id}\"")
+            }
+            Self::VaultMintSession => format!("sudo {alias} vault panel"),
+            Self::VaultListPending => format!("sudo {alias} vault list"),
+            Self::VaultDecide { request_id, .. } => {
+                format!("sudo {alias} vault decide {request_id} allow")
+            }
+            Self::VaultRules => format!("sudo {alias} vault rules"),
+            Self::VaultRuleRemove { rule_id } => format!("sudo {alias} vault unrule {rule_id}"),
+            Self::VaultStop => format!("sudo {alias} vault stop"),
+            Self::VaultServiceInstall { .. } => format!("sudo {alias} vault service install"),
+            Self::VaultServiceUninstall => format!("sudo {alias} vault service uninstall"),
         }
     }
 
@@ -653,8 +746,199 @@ impl PrivilegedOp {
                 }
                 v
             }
+            Self::VaultProtect {
+                target,
+                mode,
+                hide_names,
+                force_encrypted,
+            } => {
+                let mut v = vec![
+                    "_privileged".into(),
+                    "vault-protect".into(),
+                    "--target".into(),
+                    target.to_string_lossy().into_owned(),
+                    "--mode".into(),
+                    mode.to_string(),
+                ];
+                if *hide_names {
+                    v.push("--hide-names".into());
+                }
+                if *force_encrypted {
+                    v.push("--encrypted".into());
+                }
+                v
+            }
+            Self::VaultUnprotect { target_or_id } => vec![
+                "_privileged".into(),
+                "vault-unprotect".into(),
+                "--target".into(),
+                target_or_id.clone(),
+            ],
+            Self::VaultMintSession => vec!["_privileged".into(), "vault-mint-session".into()],
+            Self::VaultListPending => vec!["_privileged".into(), "vault-list-pending".into()],
+            Self::VaultDecide {
+                request_id,
+                decision,
+                lease_secs,
+                force_interpreter,
+            } => {
+                let dec_s = match decision {
+                    crate::vault::store::DecisionKind::AllowOnce => "allow",
+                    crate::vault::store::DecisionKind::AllowLease => "lease",
+                    crate::vault::store::DecisionKind::DenyOnce => "deny",
+                    crate::vault::store::DecisionKind::AllowAlways => "always-allow",
+                    crate::vault::store::DecisionKind::DenyAlways => "always-deny",
+                };
+                let mut v = vec![
+                    "_privileged".into(),
+                    "vault-decide".into(),
+                    "--request-id".into(),
+                    request_id.clone(),
+                    "--decision".into(),
+                    dec_s.into(),
+                ];
+                if let Some(ls) = lease_secs {
+                    v.push("--lease-secs".into());
+                    v.push(ls.to_string());
+                }
+                if *force_interpreter {
+                    v.push("--force-interpreter".into());
+                }
+                v
+            }
+            Self::VaultRules => vec!["_privileged".into(), "vault-rules".into()],
+            Self::VaultRuleRemove { rule_id } => vec![
+                "_privileged".into(),
+                "vault-rule-remove".into(),
+                "--rule-id".into(),
+                rule_id.clone(),
+            ],
+            Self::VaultStop => vec!["_privileged".into(), "vault-stop".into()],
+            Self::VaultServiceInstall { observe_gid } => {
+                let mut v = vec!["_privileged".into(), "vault-service-install".into()];
+                if let Some(g) = observe_gid {
+                    v.push("--observe-gid".into());
+                    v.push(g.to_string());
+                }
+                v
+            }
+            Self::VaultServiceUninstall => {
+                vec!["_privileged".into(), "vault-service-uninstall".into()]
+            }
         }
     }
+}
+
+/// Detects whether a non-root Unix caller currently has passwordless `sudo -n` access
+/// (common inside devcontainers such as Glasscage). Used to block silent `:8090` web elevation
+/// and to warn in `ggate doctor`.
+pub fn detect_nopasswd_sudo() -> bool {
+    #[cfg(unix)]
+    {
+        if unsafe { libc::geteuid() } == 0 {
+            return false;
+        }
+        Command::new("sudo")
+            .args(["-n", "true"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Verifies that `path` and every ancestor directory up to filesystem root are owned by root
+/// (`uid == 0`) and non-writable by group or others (`mode & 0o022 == 0`).
+pub fn verify_root_owned_binary(path: &Path) -> Result<PathBuf> {
+    let canon = path
+        .canonicalize()
+        .with_context(|| format!("canonicalize executable {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&canon)
+            .with_context(|| format!("stat executable {}", canon.display()))?;
+        if !meta.file_type().is_file() {
+            anyhow::bail!("executable {} is not a regular file", canon.display());
+        }
+        if meta.uid() != 0 {
+            anyhow::bail!(
+                "refusing to elevate non-root-owned binary {} (owner uid={}); install root-owned binary via `sudo glassgate install --system`",
+                canon.display(),
+                meta.uid()
+            );
+        }
+        if (meta.mode() & 0o022) != 0 {
+            anyhow::bail!(
+                "refusing to elevate group/world-writable binary {} (mode={:o})",
+                canon.display(),
+                meta.mode() & 0o7777
+            );
+        }
+        let mut cur = canon.parent();
+        while let Some(dir) = cur {
+            let dmeta = fs::metadata(dir)
+                .with_context(|| format!("stat ancestor dir {}", dir.display()))?;
+            if dmeta.uid() != 0 || (dmeta.mode() & 0o022) != 0 {
+                anyhow::bail!(
+                    "refusing to elevate binary {}: ancestor directory {} is writable by non-root (uid={}, mode={:o})",
+                    canon.display(),
+                    dir.display(),
+                    dmeta.uid(),
+                    dmeta.mode() & 0o7777
+                );
+            }
+            cur = dir.parent();
+        }
+    }
+    #[cfg(windows)]
+    {
+        let up = canon
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_ascii_uppercase();
+        let pf = std::env::var("ProgramFiles")
+            .unwrap_or_else(|_| r"C:\Program Files".to_string())
+            .to_ascii_uppercase();
+        if !Path::new(&up).starts_with(Path::new(&pf)) {
+            anyhow::bail!(
+                "refusing to elevate user-writable binary {}; install into {pf}\\Glassgate\\",
+                canon.display()
+            );
+        }
+    }
+    Ok(canon)
+}
+
+/// Resolves a verified root/admin-owned binary for `PrivilegedOp::Vault*` elevation.
+/// Prefers `current_exe()` if root-owned, otherwise falls back to `/usr/local/bin/<slug>` or `/usr/bin/<slug>`.
+pub fn resolve_vault_privileged_binary(slug: &str) -> Result<PathBuf> {
+    let cur = std::env::current_exe()
+        .context("resolve current executable path")?
+        .canonicalize()
+        .context("canonicalize current executable path")?;
+    if verify_root_owned_binary(&cur).is_ok() {
+        return Ok(cur);
+    }
+    for cand in [
+        crate::vault::service::system_binary_path(slug),
+        PathBuf::from(format!("/usr/bin/{slug}")),
+    ] {
+        if cand.is_file() && verify_root_owned_binary(&cand).is_ok() {
+            return Ok(cand);
+        }
+    }
+    anyhow::bail!(
+        "Refusing to elevate user-writable binary {} for File Vault. Install a root-owned binary first: `sudo install -o root -g root -m 0755 {} /usr/local/bin/{slug}` (or `sudo {slug} vault service install`).",
+        cur.display(),
+        cur.display()
+    )
 }
 
 pub fn execute_direct(op: &PrivilegedOp, cfg: &AppConfig, paths: &AppPaths) -> Result<String> {
@@ -759,6 +1043,128 @@ pub fn execute_direct(op: &PrivilegedOp, cfg: &AppConfig, paths: &AppPaths) -> R
                 Ok(rep.reverted.join(" · "))
             }
         }
+        PrivilegedOp::VaultProtect {
+            target,
+            mode,
+            hide_names,
+            force_encrypted,
+        } => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let meta = crate::vault::protect_target(
+                target,
+                &vpaths,
+                Some(&paths.manifest_file),
+                &cfg.brand.slug,
+                *mode,
+                *hide_names,
+                *force_encrypted,
+            )?;
+            // Notify running _vault-daemon to mount the newly protected vault immediately.
+            let _ = run_vault_admin_sync(&vpaths, crate::vault::auth::AdminRequest::ReloadVaults);
+            Ok(format!(
+                "Protected {} -> vault {} (kind={}, mode={}, storage={}, fs={})",
+                meta.logical_target_path().display(),
+                meta.id,
+                if meta.is_single_file() { "file" } else { "folder" },
+                meta.mode,
+                meta.storage_backend,
+                meta.fs_type
+            ))
+        }
+        PrivilegedOp::VaultUnprotect { target_or_id } => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let meta = crate::vault::unprotect_directory(
+                target_or_id,
+                &vpaths,
+                Some(&paths.manifest_file),
+                &cfg.brand.slug,
+            )?;
+            let _ = run_vault_admin_sync(&vpaths, crate::vault::auth::AdminRequest::ReloadVaults);
+            Ok(format!(
+                "Unprotected vault {} and restored {}",
+                meta.id,
+                meta.logical_target_path().display()
+            ))
+        }
+        PrivilegedOp::VaultMintSession => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let data =
+                run_vault_admin_sync(&vpaths, crate::vault::auth::AdminRequest::MintSession)?;
+            Ok(data.to_string())
+        }
+        PrivilegedOp::VaultListPending => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let data =
+                run_vault_admin_sync(&vpaths, crate::vault::auth::AdminRequest::ListPending)?;
+            Ok(data.to_string())
+        }
+        PrivilegedOp::VaultDecide {
+            request_id,
+            decision,
+            lease_secs,
+            force_interpreter,
+        } => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let data = run_vault_admin_sync(
+                &vpaths,
+                crate::vault::auth::AdminRequest::Decide {
+                    request_id: request_id.clone(),
+                    decision: *decision,
+                    lease_secs: *lease_secs,
+                    force_interpreter: *force_interpreter,
+                },
+            )?;
+            Ok(data.to_string())
+        }
+        PrivilegedOp::VaultRules => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let data = run_vault_admin_sync(&vpaths, crate::vault::auth::AdminRequest::ListRules)?;
+            Ok(data.to_string())
+        }
+        PrivilegedOp::VaultRuleRemove { rule_id } => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let data = run_vault_admin_sync(
+                &vpaths,
+                crate::vault::auth::AdminRequest::RemoveRule {
+                    rule_id: rule_id.clone(),
+                },
+            )?;
+            Ok(data.to_string())
+        }
+        PrivilegedOp::VaultStop => {
+            let vpaths = crate::vault::VaultPaths::system_default();
+            let _ = run_vault_admin_sync(&vpaths, crate::vault::auth::AdminRequest::Shutdown)?;
+            Ok("File Vault daemon stopped (mounts detached fail-closed, backing locked).".to_string())
+        }
+        PrivilegedOp::VaultServiceInstall { observe_gid } => {
+            crate::vault::service::install_vault_service(cfg, paths, *observe_gid)
+        }
+        PrivilegedOp::VaultServiceUninstall => {
+            crate::vault::service::uninstall_vault_service(cfg, paths)
+        }
+    }
+}
+
+fn run_vault_admin_sync(
+    vpaths: &crate::vault::VaultPaths,
+    req: crate::vault::auth::AdminRequest,
+) -> Result<serde_json::Value> {
+    let sock = vpaths.admin_sock();
+    let run = async move {
+        match crate::vault::auth::send_admin_request(&sock, &req).await? {
+            crate::vault::auth::AdminResponse::Ok { data } => Ok(data),
+            crate::vault::auth::AdminResponse::Err { code, message } => {
+                anyhow::bail!("vault admin error ({code}): {message}")
+            }
+        }
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        tokio::task::block_in_place(|| handle.block_on(run))
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(run)
     }
 }
 
@@ -813,20 +1219,24 @@ pub fn execute_privileged(
         }
     }
 
-    if ctx.is_container {
+    if ctx.is_container && !op.is_vault_op() {
         anyhow::bail!(
             "Container mode lacks privileges for this action (add --cap-add=NET_ADMIN or run as root in a dedicated sidecar; explicit proxy mode remains active)."
         );
     }
 
-    if let Some(pkexec) = ctx.pkexec_path.as_deref().filter(|_| ctx.has_desktop) {
-        let exe = std::env::current_exe()
+    let exe = if op.is_vault_op() {
+        resolve_vault_privileged_binary(&cfg.brand.slug)?
+    } else {
+        std::env::current_exe()
             .context("resolve current executable path")?
             .canonicalize()
-            .context("canonicalize executable path")?;
-        let cfg_dir = sanitize_dir_path(&paths.config_dir)?;
-        let cache_dir = sanitize_dir_path(&paths.cache_dir)?;
+            .context("canonicalize executable path")?
+    };
+    let cfg_dir = sanitize_dir_path(&paths.config_dir)?;
+    let cache_dir = sanitize_dir_path(&paths.cache_dir)?;
 
+    if let Some(pkexec) = ctx.pkexec_path.as_deref().filter(|_| ctx.has_desktop) {
         let mut cmd = Command::new(pkexec);
         cmd.env_clear();
         for k in [
@@ -838,9 +1248,10 @@ pub fn execute_privileged(
             "LANG",
         ] {
             if let Ok(v) = std::env::var(k)
-                && !v.contains('\0') {
-                    cmd.env(k, v);
-                }
+                && !v.contains('\0')
+            {
+                cmd.env(k, v);
+            }
         }
         cmd.arg(&exe)
             .arg("--no-banner")
@@ -866,25 +1277,146 @@ pub fn execute_privileged(
         }
         let code = out.status.code().unwrap_or(-1);
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if code == 126
-            || code == 127
-            || stderr.contains("dismissed")
-            || stderr.contains("Not authorized")
-        {
+        if stderr.contains("dismissed") || stderr.contains("Not authorized") {
             anyhow::bail!("Polkit authorization was dismissed or denied by the user.");
         }
-        anyhow::bail!(
-            "Polkit elevated helper failed (exit {code}): {}",
-            if stderr.is_empty() {
-                "unknown error"
-            } else {
-                &stderr
+        // If no Polkit auth agent is registered (e.g. tiling WM / WSL2 / SSH with stale DISPLAY),
+        // fall through to interactive /dev/tty sudo below rather than failing immediately.
+        let no_agent = stderr.contains("No authentication agent")
+            || stderr.contains("Cannot open display")
+            || code == 127;
+        if !no_agent {
+            anyhow::bail!(
+                "Polkit elevated helper failed (exit {code}): {}",
+                if stderr.is_empty() {
+                    "unknown error"
+                } else {
+                    &stderr
+                }
+            );
+        }
+    }
+
+    // Cross-platform interactive `/dev/tty` sudo fallback (Linux headless/SSH & macOS terminal).
+    #[cfg(unix)]
+    if let Ok(tty_in) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")
+        && let Ok(tty_err) = tty_in.try_clone()
+    {
+        let mut cmd = Command::new("sudo");
+        cmd.env_clear();
+        for k in ["LANG", "TERM", "PATH"] {
+            if let Ok(v) = std::env::var(k)
+                && !v.contains('\0')
+            {
+                cmd.env(k, v);
             }
+        }
+        cmd.arg("--")
+            .arg(&exe)
+            .arg("--no-banner")
+            .arg("--config-dir")
+            .arg(&cfg_dir)
+            .arg("--cache-dir")
+            .arg(&cache_dir);
+        for a in op.to_helper_args() {
+            cmd.arg(a);
+        }
+        cmd.stdin(std::process::Stdio::from(tty_in));
+        cmd.stderr(std::process::Stdio::from(tty_err));
+        cmd.stdout(std::process::Stdio::piped());
+        let out = cmd.output().context("invoke interactive /dev/tty sudo")?;
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(PrivilegedOutcome {
+                elevated_via: "sudo_tty".to_string(),
+                message: if stdout.is_empty() {
+                    "Privileged operation completed via /dev/tty sudo.".to_string()
+                } else {
+                    stdout
+                },
+            });
+        }
+        anyhow::bail!(
+            "Elevated sudo helper failed (exit {})",
+            out.status.code().unwrap_or(-1)
+        );
+    }
+
+    // macOS GUI / non-TTY Administrator Privileges elevation via osascript.
+    #[cfg(target_os = "macos")]
+    {
+        let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let mut parts = vec![
+            sq(&exe.to_string_lossy()),
+            sq("--no-banner"),
+            sq("--config-dir"),
+            sq(&cfg_dir.to_string_lossy()),
+            sq("--cache-dir"),
+            sq(&cache_dir.to_string_lossy()),
+        ];
+        for a in op.to_helper_args() {
+            parts.push(sq(&a));
+        }
+        let sh_cmd = parts.join(" ");
+        let apple_escaped = sh_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("do shell script \"{apple_escaped}\" with administrator privileges");
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .context("invoke macOS osascript administrator prompt")?;
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(PrivilegedOutcome {
+                elevated_via: "macos_osascript".to_string(),
+                message: if stdout.is_empty() {
+                    "Privileged operation completed via macOS Administrator prompt.".to_string()
+                } else {
+                    stdout
+                },
+            });
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        anyhow::bail!("macOS Administrator authorization cancelled or failed: {stderr}");
+    }
+
+    // Windows UAC elevation fallback (`Start-Process -Verb RunAs -Wait`).
+    #[cfg(windows)]
+    {
+        let mut args = vec![
+            "--no-banner".to_string(),
+            "--config-dir".to_string(),
+            cfg_dir.to_string_lossy().into_owned(),
+            "--cache-dir".to_string(),
+            cache_dir.to_string_lossy().into_owned(),
+        ];
+        args.extend(op.to_helper_args());
+        let ps_args = args
+            .iter()
+            .map(|a| format!("'{}'", a.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ps_script = format!(
+            "$p = Start-Process -FilePath '{}' -ArgumentList @({ps_args}) -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+            exe.to_string_lossy().replace('\'', "''")
+        );
+        let st = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script])
+            .status()
+            .context("invoke Windows UAC elevation")?;
+        if st.success() {
+            return Ok(PrivilegedOutcome {
+                elevated_via: "windows_uac".to_string(),
+                message: "Privileged operation completed via Windows UAC.".to_string(),
+            });
+        }
+        anyhow::bail!(
+            "Windows UAC elevation cancelled or failed (exit {})",
+            st.code().unwrap_or(-1)
         );
     }
 
     anyhow::bail!(
-        "Privileged access required (no desktop Polkit agent or CAP_NET_ADMIN). Run from terminal: `{}`",
+        "Privileged access required (no desktop Polkit agent, TTY sudo, or CAP_NET_ADMIN). Run from terminal: `{}`",
         op.manual_cli_hint(&cfg.brand.cli_alias)
     )
 }

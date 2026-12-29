@@ -26,6 +26,9 @@ pub enum AlterationKind {
     Firewall,
     DnsContainer,
     DnsRoute,
+    VaultBacking,
+    VaultSystemdUnit,
+    VaultLaunchdPlist,
 }
 
 impl std::fmt::Display for AlterationKind {
@@ -47,6 +50,9 @@ impl std::fmt::Display for AlterationKind {
             Self::Firewall => "firewall",
             Self::DnsContainer => "dns_container",
             Self::DnsRoute => "dns_route",
+            Self::VaultBacking => "vault_backing",
+            Self::VaultSystemdUnit => "vault_systemd_unit",
+            Self::VaultLaunchdPlist => "vault_launchd_plist",
         };
         f.write_str(s)
     }
@@ -153,6 +159,12 @@ impl SystemManifest {
     pub fn remove_by_kind(&mut self, kind: &AlterationKind) -> usize {
         let before = self.entries.len();
         self.entries.retain(|e| &e.kind != kind);
+        before - self.entries.len()
+    }
+
+    pub fn remove_by_id(&mut self, id: &str) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
         before - self.entries.len()
     }
 }

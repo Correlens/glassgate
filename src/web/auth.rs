@@ -86,7 +86,7 @@ fn is_loopback_bind(ui_bind: &str) -> bool {
             .is_ok_and(|ip| crate::proxy::normalize_ip_addr(ip).is_loopback())
 }
 
-fn check_allowed_ui_host(headers: &HeaderMap, ui_bind: &str) -> bool {
+pub(crate) fn check_allowed_ui_host(headers: &HeaderMap, ui_bind: &str) -> bool {
     let Some(host_val) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return true;
     };

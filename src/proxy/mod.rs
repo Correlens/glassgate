@@ -39,7 +39,10 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::future::Future;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
+#[cfg(unix)]
+use std::net::SocketAddrV4;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -2339,6 +2342,7 @@ where
         dissection,
         pinned: false,
         passthrough: true,
+        vault_taint: None,
     });
     Ok(())
 }
@@ -2646,6 +2650,7 @@ where
             dissection: Some(dissection),
             pinned: false,
             passthrough: false,
+            vault_taint: None,
         });
         return Ok(());
     }
@@ -2975,6 +2980,7 @@ async fn process_http_exchange_inner(
                 dissection: Some(dissection),
                 pinned: false,
                 passthrough: false,
+                vault_taint: None,
             });
         })) {
             error!(
@@ -3052,6 +3058,7 @@ async fn process_http_exchange_inner(
                 dissection: Some(dissection),
                 pinned: false,
                 passthrough: false,
+                vault_taint: None,
             });
         })) {
             error!(
@@ -3275,6 +3282,7 @@ async fn process_http_exchange_inner(
             dissection: Some(dissection),
             pinned: false,
             passthrough: false,
+            vault_taint: None,
         });
         return strip_body_for_head(if is_head { "HEAD" } else { "" }, sink_resp);
     }
@@ -3345,6 +3353,7 @@ async fn process_http_exchange_inner(
             dissection: Some(dissection),
             pinned: false,
             passthrough: false,
+            vault_taint: None,
         });
         return strip_body_for_head(
             if is_head { "HEAD" } else { "" },
@@ -3425,6 +3434,7 @@ async fn process_http_exchange_inner(
                 dissection: None,
                 pinned: false,
                 passthrough: false,
+                vault_taint: None,
             });
             return strip_body_for_head(
                 if is_head { "HEAD" } else { "" },
@@ -3678,6 +3688,7 @@ async fn process_http_exchange_inner(
                 dissection: Some(dissection),
                 pinned: false,
                 passthrough: false,
+                vault_taint: None,
             });
         });
         return client_resp;
@@ -3839,6 +3850,7 @@ async fn process_http_exchange_inner(
             dissection: Some(dissection),
             pinned: false,
             passthrough: false,
+            vault_taint: None,
         });
     })) {
         error!(
@@ -4285,6 +4297,7 @@ async fn handle_websocket_upgrade(
                         dissection: Some(dissection),
                         pinned: false,
                         passthrough: false,
+                        vault_taint: None,
                     });
                 }
                 Err(e) => debug!("WebSocket upgrade bridge failed for {host}:{dst_port}: {e}"),
@@ -4338,6 +4351,7 @@ async fn handle_websocket_upgrade(
         dissection: None,
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
     let mut builder = Response::builder().status(status);
     for (k, v) in &resp_headers {
@@ -4857,5 +4871,6 @@ fn record_simple_flow(
         dissection: None,
         pinned: false,
         passthrough,
+        vault_taint: None,
     });
 }

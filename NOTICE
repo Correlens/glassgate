@@ -22,7 +22,8 @@ THIRD-PARTY ATTRIBUTIONS
   the SIL Open Font License 1.1 (see `docs/site/assets/fonts/OFL.txt`).
 
 - Core Rust crates (`tokio`, `hyper`, `rustls`, `rcgen`, `axum`, `clap`,
-  `regex`, `dashmap`, `rust-embed`, `serde`) remain subject to their
+  `regex`, `dashmap`, `rust-embed`, `serde`, `fuse3` (MIT), `nfs3_server`
+  (BSD-3-Clause), `windows-sys` (MIT/Apache-2.0)) remain subject to their
   respective open-source licenses in `Cargo.lock`.
 
 -------------------------------------------------------------------------------

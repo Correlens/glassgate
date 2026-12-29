@@ -119,6 +119,7 @@ pub async fn execute_governed_replay(
             dissection: None,
             pinned: false,
             passthrough: false,
+            vault_taint: None,
         });
         return Err(ReplayError::PolicyBlocked(format!(
             "Replay blocked by egress policy ({}): {}",
@@ -241,6 +242,7 @@ pub async fn execute_governed_replay(
         dissection: Some(dissection.clone()),
         pinned: false,
         passthrough: false,
+        vault_taint: None,
     });
 
     Ok(GovernedReplayOutput {

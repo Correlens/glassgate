@@ -303,7 +303,11 @@ pub fn enable_sidecar(
         }
     }
 
-    let mut avoid: Vec<u16> = Vec::new();
+    let mut avoid: Vec<u16> = if cfg.vault_ui_port > 0 {
+        vec![cfg.vault_ui_port]
+    } else {
+        Vec::new()
+    };
     let mut ui_port = 0u16;
     let mut last_err = String::new();
     let mut started = false;

@@ -1,4 +1,4 @@
-mod auth;
+pub(crate) mod auth;
 mod mcp;
 use crate::ai::{
     AiModelInfo, AuthMode, DecisionConfig, LlmApiKind, LlmConfig, ThinkingEffort,
@@ -83,7 +83,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -129,7 +129,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 #[derive(RustEmbed)]
 #[folder = "assets/static"]
-struct StaticAssets;
+pub(crate) struct StaticAssets;
 
 pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
@@ -151,6 +151,8 @@ pub struct AppState {
 }
 
 pub use auth::{load_or_create_token, rotate_token};
+#[cfg(test)]
+pub use mcp::MCP_BOUNDARY_FORBIDDEN_TOOLS;
 pub(crate) use auth::check_same_origin;
 use auth::{check_auth, enforce_loopback_origin_middleware, forbidden_origin, unauthorized};
 use mcp::{api_mcp_discovery, api_mcp_jsonrpc};
@@ -305,6 +307,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/pcap/frame/{num}", get(api_pcap_frame))
         .route("/api/update/check", get(api_update_check))
         .route("/api/update/apply", post(api_update_apply))
+        // File Vault (read-only observe.sock telemetry + RAM-only opaque-UID picker -> OS elevation seam)
+        .route("/api/vault/status", get(api_vault_observe_status))
+        .route("/api/vault/audit", get(api_vault_observe_audit))
+        .route("/api/vault/rules", get(api_vault_observe_rules))
+        .route("/api/vault/picker/roots", get(api_vault_picker_roots))
+        .route("/api/vault/picker/list", get(api_vault_picker_list))
+        .route("/api/vault/protect", post(api_vault_protect_by_uid))
         // WebSocket live feed
         .route("/ws/flows", get(ws_flows))
         // Embedded offline SPA assets
@@ -4813,5 +4822,286 @@ async fn handle_ws_client(mut socket: WebSocket, state: Arc<AppState>) {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn vault_picker_cache() -> &'static crate::vault::picker::VaultNodePickerCache {
+    static CACHE: OnceLock<crate::vault::picker::VaultNodePickerCache> = OnceLock::new();
+    CACHE.get_or_init(crate::vault::picker::VaultNodePickerCache::new)
+}
+
+fn resolve_observe_sock_path() -> PathBuf {
+    if let Ok(p) = std::env::var("GLASSGATE_VAULT_OBSERVE_SOCK")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    crate::vault::VaultPaths::system_default().observe_sock()
+}
+
+async fn api_vault_observe_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    let sock = resolve_observe_sock_path();
+    let nopasswd_sudo = crate::host::privilege::detect_nopasswd_sudo();
+    match crate::vault::observe_client::fetch_observe_status(&sock).await {
+        Ok(st) => Json(json!({
+            "available": true,
+            "nopasswd_sudo": nopasswd_sudo,
+            "status": st,
+        }))
+        .into_response(),
+        Err(e) => {
+            let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+            Json(json!({
+                "available": false,
+                "nopasswd_sudo": nopasswd_sudo,
+                "message": format!("File Vault daemon is not running ({e})"),
+                "cli_hint": format!("{} vault start -d", cfg.brand.cli_alias),
+                "status": {
+                    "running": false,
+                    "pid": 0,
+                    "backend": if cfg!(target_os = "linux") { "linux-fuse3" } else if cfg!(target_os = "macos") { "macos-nfsv3-resvport" } else { "windows-cldapi" },
+                    "ui_bind": cfg.vault_ui_bind,
+                    "ui_port": cfg.vault_ui_port,
+                    "pending_count": 0,
+                    "active_leases": 0,
+                    "rule_count": 0,
+                    "confirm_pin_required": false,
+                    "vaults": []
+                }
+            }))
+            .into_response()
+        }
+    }
+}
+
+async fn api_vault_observe_audit(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000);
+    let sock = resolve_observe_sock_path();
+    match crate::vault::observe_client::fetch_observe_audit(&sock, limit).await {
+        Ok(entries) => Json(json!({ "available": true, "entries": entries })).into_response(),
+        Err(_) => Json(json!({ "available": false, "entries": [] })).into_response(),
+    }
+}
+
+async fn api_vault_observe_rules(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    let sock = resolve_observe_sock_path();
+    match crate::vault::observe_client::fetch_observe_rules(&sock).await {
+        Ok(payload) => Json(json!({
+            "available": true,
+            "rules": payload.rules,
+            "leases": payload.leases,
+        }))
+        .into_response(),
+        Err(_) => Json(json!({
+            "available": false,
+            "rules": [],
+            "leases": [],
+        }))
+        .into_response(),
+    }
+}
+
+async fn current_protected_path_map() -> HashMap<PathBuf, String> {
+    let mut map = HashMap::new();
+    let sock = resolve_observe_sock_path();
+    if let Ok(st) = crate::vault::observe_client::fetch_observe_status(&sock).await {
+        for v in st.vaults {
+            map.insert(PathBuf::from(&v.logical_path), v.id);
+        }
+    }
+    map
+}
+
+async fn api_vault_picker_roots(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    let protected = current_protected_path_map().await;
+    let items = vault_picker_cache().list_roots(&protected);
+    Json(json!({ "items": items })).into_response()
+}
+
+async fn api_vault_picker_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    let Some(parent_uid) = q.get("parent_uid").map(String::as_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing_parent_uid", "message": "parent_uid (node_...) is required" })),
+        )
+            .into_response();
+    };
+    if !parent_uid.starts_with("node_") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "raw_path_forbidden", "message": "Raw filesystem paths are forbidden; use opaque node_ UID handles" })),
+        )
+            .into_response();
+    }
+    let protected = current_protected_path_map().await;
+    match vault_picker_cache().list_children(parent_uid, &protected) {
+        Ok(items) => Json(json!({ "parent_uid": parent_uid, "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_picker_uid", "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WebVaultProtectBody {
+    /// Opaque RAM-only `node_<uuid>` handle issued by `/api/vault/picker/*`.
+    /// Raw filesystem paths are rejected.
+    target_uid: String,
+    #[serde(default = "default_rw_str")]
+    mode: String,
+    #[serde(default)]
+    hide_names: bool,
+    #[serde(default)]
+    force_encrypted: bool,
+}
+
+fn default_rw_str() -> String {
+    "rw".to_string()
+}
+
+async fn api_vault_protect_by_uid(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<WebVaultProtectBody>,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    if !body.target_uid.starts_with("node_") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "raw_path_forbidden",
+                "message": "Raw paths are rejected; select a file or folder via the opaque UID picker."
+            })),
+        )
+            .into_response();
+    }
+    let Some((canonical_path, _kind)) = vault_picker_cache().resolve_uid(&body.target_uid) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "expired_or_unknown_uid",
+                "message": "Picker handle expired or unknown. Refresh the File Vault picker and try again."
+            })),
+        )
+            .into_response();
+    };
+
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mode = match body.mode.parse::<crate::vault::VaultMode>() {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_mode", "message": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    // Guard against silent NOPASSWD sudo elevation from same-UID agents inside devcontainers.
+    if crate::host::privilege::detect_nopasswd_sudo() {
+        let pin_present = crate::vault::VaultPaths::system_default().pin_file().is_file();
+        if !pin_present {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "nopasswd_container_guard",
+                    "message": "Passwordless sudo detected in this environment: silent web-triggered vault elevation is disabled to prevent same-UID agent abuse. Run from terminal or enable `--confirm-pin`.",
+                    "cli_hint": format!("{} vault protect \"{}\" --mode {}", cfg.brand.cli_alias, canonical_path.display(), mode)
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let op = PrivilegedOp::VaultProtect {
+        target: canonical_path.clone(),
+        mode,
+        hide_names: body.hide_names,
+        force_encrypted: body.force_encrypted,
+    };
+    let paths = state.paths.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::host::privilege::execute_privileged(&op, &cfg, &paths)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(outcome)) => Json(json!({
+            "ok": true,
+            "elevated_via": outcome.elevated_via,
+            "message": outcome.message,
+        }))
+        .into_response(),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let cli_alias = state
+                .config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .brand
+                .cli_alias
+                .clone();
+            let requires_cli = msg.contains("Run from terminal") || msg.contains("root-owned binary");
+            (
+                if requires_cli {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                Json(json!({
+                    "error": if requires_cli { "elevation_requires_cli" } else { "vault_protect_failed" },
+                    "message": msg,
+                    "requires_cli": requires_cli,
+                    "cli_hint": format!("{} vault protect \"{}\" --mode {}", cli_alias, canonical_path.display(), mode),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "internal", "message": e.to_string() })),
+        )
+            .into_response(),
     }
 }
