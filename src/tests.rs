@@ -12354,3 +12354,25 @@ async fn test_vault_picker_opaque_uid_and_nopasswd_guard() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_vault_windows_cfapi_enum_abi_guard() {
+    let src = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/vault/windows_cfapi.rs"),
+    )
+    .expect("read src/vault/windows_cfapi.rs");
+    for expected in [
+        "const CF_CALLBACK_TYPE_FETCH_DATA: u32 = 0;",
+        "const CF_CALLBACK_TYPE_NOTIFY_DELETE: u32 = 9;",
+        "const CF_CALLBACK_TYPE_NOTIFY_RENAME: u32 = 11;",
+        "const CF_OPERATION_TYPE_TRANSFER_DATA: u32 = 0;",
+        "const CF_OPERATION_TYPE_ACK_DELETE: u32 = 6;",
+        "const CF_OPERATION_TYPE_ACK_RENAME: u32 = 7;",
+        "#[repr(C, align(8))]\nstruct CfOpAckInner",
+    ] {
+        assert!(
+            src.contains(expected),
+            "missing exact Windows cfapi.h ABI invariant: {expected}"
+        );
+    }
+}

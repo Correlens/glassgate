@@ -14,6 +14,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
   - **Folders, Single Files & USB/Volume Guards**: Protects both recursive folders and individual files, rejects OS/system roots and whole-volume mountpoint roots, breaks pre-existing external hardlinks (`st_nlink > 1`) into fresh inodes, and automatically encrypts backing files on-volume with 64 KiB chunked `ChaCha20-Poly1305` AEAD (key stored only in root/SYSTEM-only `keys/<id>.key`) for `FAT32`/`exFAT` USB drives and separate volumes.
   - **Dual-Plane Approval Console (`:8091`), `:8090` File Vault Tab & Headless `watch`**: Isolated `:8091` WebSocket Approval Console using 60s single-use `#vault_token` -> closure-memory session tokens + 10s WS tickets, DLP sensitivity badges (detector IDs only), 5-minute process-scoped leases, SHA-256 + interpreter-guarded persistent rules, optional PBKDF2 `--confirm-pin`; main `:8090` **File Vault** tab with read-only audit/rules over `observe.sock`, `VAULT TAINTED` outbound flow correlation in `FlowCollector`, and RAM-only opaque `node_<uuid>` picker -> OS elevation seam (with `NOPASSWD` devcontainer guard); interactive headless `ggate vault watch` terminal approval TUI; fail-closed crash/stop unmount, `doctor --fix` stale-mount detach, and `uninstall --unprotect-vaults` data-loss protection.
 
+### Fixed
+
+- **Windows Cloud Filter (`cldapi.dll`) `ACK_DELETE` and `ACK_RENAME` operation constants**: Corrected `CF_OPERATION_TYPE_ACK_DELETE` from `5` (`ACK_DEHYDRATE`) to `6` and `CF_OPERATION_TYPE_ACK_RENAME` from `6` (`ACK_DELETE`) to `7` to match `cfapi.h`, guarded by `test_vault_windows_cfapi_enum_abi_guard`.
+
 ## [0.5.8] - 2026-12-29
 
 ### Security
