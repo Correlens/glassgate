@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.8] - 2026-12-29
+
+### Security
+
+- **Fail-closed enforcement for blocklist-only services under `default_action: block`**: A matching service with `allowed_domains: []` and non-empty `blocked_domains` now falls back to global `allowed_domains` and `default_action: block` instead of allowing every non-blocked host, while keeping blocklist-only allow-by-default behavior intact under `default_action: allow`.
+
+### Fixed
+
+- **Exact allowlisted IP literals now work with `mitigations.block_direct_ip: true` (while block always wins)**: Direct IPv4 and IPv6 literals explicitly listed in `allowed_domains` (never wildcards like `*`) are no longer rejected by `mitigation:block_direct_ip`, while all unlisted IPs stay blocked and `blocked_domains` continues to take precedence over `allowed_domains`.
+- **Auto-clear conflicting global blocks on service `Allow` & default `net:*` container labels to `global`**: Allowing a domain on a service via `build_rule_preview` / Web UI now also removes any conflicting exact entry from global or wildcard `blocked_domains` / `sinkhole_domains` (shown in the preview diff), and one-click **Allow / Block** on ephemeral container labels (`net:*`, `bridge:*`) defaults to `global` scope instead of creating a narrow per-container-IP service that shadows global `allowed_domains`.
+
 ## [0.5.7] - 2026-12-29
 
 ### Added
