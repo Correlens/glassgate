@@ -11,11 +11,6 @@ Static, 100% offline project site for Glasstap, deployed to GitHub Pages via `.g
 - Strict Content-Security-Policy (`default-src 'none'`, `frame-src 'self'` for the local preview modal).
 - Safe DOM rendering (`document.createElement` / `textContent` only) in `site.js`, `tui.js`, and `preview-demo/demo.js`.
 
-## After the rename
-
-- The screenshots in `assets/screenshots/` still show the old name in the product UI. Re-capture them once the renamed build ships and copy them here; the captions and the rest of the page already say Glasstap.
-- `pages.yml` deploys from `docs/site/`; GitHub redirects `Correlens/glassgate` to `Correlens/glasstap` after the repository rename, so the links on the page work during the transition either way.
-
 ## Local Preview
 
 ```bash
