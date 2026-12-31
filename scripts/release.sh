@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Note: .github/workflows/release.yml is the canonical signed release pipeline
+# (SHA256SUMS, keyless cosign v3 bundle, SLSA build provenance, verify-release).
+# Use this script only for manual local Linux releases or fallback uploads.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 REPO_SLUG="Correlens/glasstap"
+GH_BIN="${GH_BIN:-gh}"
 RUST_BUILDER_IMAGE="${GLASSTAP_BUILDER_IMAGE:-rust:1.100-bookworm}"
 ARCH="all"
 FROM_ARTIFACT=""
@@ -221,7 +225,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-command -v gh >/dev/null 2>&1 || { echo "ERROR: gh CLI is required to publish GitHub Releases" >&2; exit 1; }
+[[ -n "$GH_BIN" ]] && command -v "$GH_BIN" >/dev/null 2>&1 || { echo "ERROR: gh CLI (or GH_BIN override) is required to publish GitHub Releases" >&2; exit 1; }
 
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
   echo "ERROR: tracked working tree is dirty; commit before releasing" >&2
@@ -252,12 +256,12 @@ else
   git push public main "$TAG"
 fi
 
-if gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then
+if "$GH_BIN" release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then
   echo "==> Updating existing GitHub Release ${TAG} on ${REPO_SLUG}..."
-  gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO_SLUG" --clobber
+  "$GH_BIN" release upload "$TAG" "${ASSETS[@]}" --repo "$REPO_SLUG" --clobber
 else
   echo "==> Creating GitHub Release ${TAG} on ${REPO_SLUG}..."
-  gh release create "$TAG" "${ASSETS[@]}" \
+  "$GH_BIN" release create "$TAG" "${ASSETS[@]}" \
     --repo "$REPO_SLUG" \
     --title "Glasstap ${TAG}" \
     --notes-file "$NOTES_FILE"

@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="Glasstap" width="72" height="72" />
+  <img src="assets/logo.svg" alt="Glasstap" width="64" height="64" />
 </p>
 
 <h1 align="center">Glasstap</h1>
 
 <p align="center">
-  <strong>See every byte a coding agent sends, redact secrets before they leave, and gate sensitive files behind a fail-closed File Vault — per process, one Rust binary by <a href="https://correlens.com">Correlens</a>.</strong>
+  <strong>See every byte a coding agent sends, and redact secrets before they leave. Per process, one Rust binary.</strong>
 </p>
 
 <p align="center">
@@ -16,32 +16,43 @@
   <a href="SECURITY.md"><img alt="Exposure: 127.0.0.1 only" src="https://img.shields.io/badge/exposure-127.0.0.1%20only-15171c.svg" /></a>
 </p>
 
-Glasstap is a single native Rust binary (`glasstap`, short alias `gtap`) for inspecting, gating, rewriting, and recording outbound network traffic and protecting sensitive local files. It combines an explicit HTTP/SOCKS5 proxy, an isolated `nftables` transparent redirector, `/proc` process attribution, fail-closed domain and URI policies, folder-based AI-era egress templates, modular enable/disable protocol dissectors, in-flight Match & Replace and Find & Block rules, a hot-reloadable DLP scanner, a cross-platform fail-closed File Vault (`fuse3` / loopback NFSv3 / Windows Cloud Filters), a local Web Inspector, and a boundary-isolated `/mcp` server for coding agents.
+<p align="center">
+  <a href="https://correlens.github.io/glasstap/">Live Demo &amp; Docs</a> ·
+  <a href="docs/VERIFY.md">Verify Releases</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="skills/glasstap.md">Agent Skill</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-- **Interactive Web Demo & Docs**: [correlens.github.io/glasstap](https://correlens.github.io/glasstap/)
-- **Release Verification (SHA-256, Cosign, SLSA)**: [`docs/VERIFY.md`](docs/VERIFY.md)
-- **Built by Correlens**: [correlens.com](https://correlens.com) (Product cyber security & CSMS platform for software-defined vehicles, ITS, drones, e-mobility, and fleets)
-- **Threat Model & Security**: [`SECURITY.md`](SECURITY.md)
-- **Changelog**: [`CHANGELOG.md`](CHANGELOG.md)
-- **Agent Runbook**: [`skills/glasstap.md`](skills/glasstap.md)
-- **Egress Templates**: [`templates/egress/README.md`](templates/egress/README.md)
-- **Dissector Folders**: [`dissectors/README.md`](dissectors/README.md)
-- **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md)
-- **License & Notice**: [`LICENSE`](LICENSE) (Apache-2.0) · [`NOTICE`](NOTICE)
+```bash
+# Linux & macOS (SHA-256 + optional cosign v3 bundle verification)
+curl -fsSL https://raw.githubusercontent.com/Correlens/glasstap/main/install.sh | bash
+gtap start -d && gtap doctor
+```
 
-> **What Glasstap does not do:** Certificate-pinned clients cannot be decrypted and automatically pass through after repeated TLS handshake failures (logged visibly with process attribution); Linux transparent mode and the File Vault daemon require root / `CAP_NET_ADMIN`; macOS and Windows support is younger than Linux; and Glasstap is an egress tap & file gate, not an OS sandbox (pair it with a container sandbox for full process isolation).
+```powershell
+# Windows (native .exe, SHA-256 + optional cosign v3 bundle verification)
+irm https://raw.githubusercontent.com/Correlens/glasstap/main/install.ps1 | iex
+```
 
-> **Educational & Authorized Use Disclaimer**: Glasstap is provided strictly for educational purposes, defensive engineering, local observability, and authorized security testing on systems and networks you own or have explicit written permission to inspect. **Correlens and Glasstap contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.**
-
----
-
-## Look & Feel (100% Offline Web Inspector)
+> **What Glasstap does not do:** Certificate-pinned clients pass through after repeated TLS handshake failures (logged visibly with process attribution); Linux transparent mode and the File Vault daemon require root / `CAP_NET_ADMIN`; macOS and Windows support is younger than Linux; and Glasstap is an egress tap & file gate, not an OS sandbox.
 
 <p align="center">
   <img src="docs/screenshots/01-live-traffic.png" alt="Glasstap Live Traffic & Tier-1 LLM Dissector" width="100%" />
-  <br />
-  <em>Live L7 traffic stream with ALLOWED / SINKHOLED / BLOCKED verdicts, process attribution, and inline Tier-1 LLM API dissection.</em>
 </p>
+
+---
+
+## Overview
+
+Glasstap (`glasstap`, short alias `gtap`) is a single native Rust binary by [Correlens](https://correlens.com) for inspecting, gating, rewriting, and recording outbound network traffic and protecting sensitive local files. It combines an explicit HTTP/SOCKS5 proxy, an isolated `nftables` transparent redirector, `/proc` process attribution, fail-closed domain and URI policies, folder-based AI-era egress templates, modular enable/disable protocol dissectors, in-flight Match & Replace and Find & Block rules, a hot-reloadable DLP scanner, a cross-platform fail-closed File Vault (`fuse3` / loopback NFSv3 / Windows Cloud Filters), a local Web Inspector, and a boundary-isolated `/mcp` server for coding agents.
+
+- **Egress Templates**: [`templates/egress/README.md`](templates/egress/README.md) · **Dissector Folders**: [`dissectors/README.md`](dissectors/README.md) · **License & Notice**: [`LICENSE`](LICENSE) (Apache-2.0) · [`NOTICE`](NOTICE)
+
+> **Educational & Authorized Use Disclaimer**: Glasstap is provided strictly for educational purposes, defensive engineering, local observability, and authorized security testing on systems and networks you own or have explicit written permission to inspect. **Correlens and Glasstap contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.**
+
+## Gallery (100% Offline Web Inspector)
 
 | Egress Policy & AI-Era Templates | Modular L7 Dissectors (`dissectors/`) |
 | --- | --- |
@@ -116,10 +127,7 @@ Install and configure Glasstap from https://github.com/Correlens/glasstap on thi
 curl -fsSL https://raw.githubusercontent.com/Correlens/glasstap/main/install.sh | bash
 ```
 
-On macOS this installs the latest published archive for Apple silicon or Intel and requires
-its matching SHA-256 file. A normal install needs neither Git, Rust/Cargo, nor Xcode
-Command Line Tools. If a macOS archive or checksum is missing or fails verification,
-the installer stops; it does not switch to a source build. Linux keeps its existing install behavior.
+On both Linux and macOS this installs the latest published archive for your architecture and requires its matching SHA-256 file (failing closed on missing/mismatched checksums, and verifying the keyless cosign v3 bundle `SHA256SUMS.sigstore.json` when `cosign` is installed). See [`docs/VERIFY.md`](docs/VERIFY.md) for manual verification commands.
 
 To explicitly build from source, install the prerequisites above and run:
 
@@ -127,10 +135,7 @@ To explicitly build from source, install the prerequisites above and run:
 curl -fsSL https://raw.githubusercontent.com/Correlens/glasstap/main/install.sh | bash -s -- --source
 ```
 
-The **Build macOS release assets** workflow produces separate ARM64 and x86_64 archives
-with checksums. Run it at the intended release ref, then attach both archive/checksum pairs
-to that release before advertising a default macOS binary install. The workflow does not
-publish anything. For a Linux user service, pass `--systemd --enable` explicitly.
+For a Linux user service, pass `--systemd --enable` (and add `--vault-service` for the separate root-owned File Vault daemon). Releases are built, signed, and attested automatically by `.github/workflows/release.yml`.
 
 ### Option 3: Windows (Native `.exe`, PowerShell)
 
