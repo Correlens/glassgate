@@ -1,0 +1,60 @@
+# Ready-to-enable workflow template.
+# Move to .github/workflows/publish-packages.yml AFTER:
+#   1. Completing P1 rename to Correlens/glasstap (or adjust names below for glasstap).
+#   2. Creating required GitHub secrets: CARGO_REGISTRY_TOKEN, AUR_SSH_PRIVATE_KEY, WINGET_TOKEN, HOMEBREW_TAP_TOKEN.
+#   3. Creating Correlens/homebrew-tap and pushing the AUR package repo once.
+
+name: Publish packages
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  crates-io:
+    name: Publish to crates.io
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Verify crate package
+        run: cargo publish --dry-run --locked
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked
+
+  aur:
+    name: Update AUR (glasstap-bin)
+    runs-on: ubuntu-latest
+    needs: [crates-io]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Update PKGBUILD & .SRCINFO and push to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          REPO="Correlens/glasstap"
+          SHA_X86="$(curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/glasstap-${TAG}-linux-x86_64.tar.gz.sha256" | awk '{print $1}')"
+          SHA_ARM="$(curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/glasstap-${TAG}-linux-arm64.tar.gz.sha256" | awk '{print $1}')"
+          git clone ssh://aur@aur.archlinux.org/glasstap-bin.git aur-repo
+          cp packaging/aur/PKGBUILD aur-repo/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${VER}/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${SHA_X86}')/; s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${SHA_ARM}')/" aur-repo/PKGBUILD
+          echo "TODO: regenerate .SRCINFO cleanly inside an Arch container (e.g., KSXGitHub/action-aur-publish)"
+          exit 1
+
+  winget:
+    name: Submit to winget-pkgs
+    runs-on: windows-latest
+    steps:
+      - uses: winget-pkgs/action@main # Pin to commit SHA before enabling
+        with:
+          identifier: Correlens.Glasstap
+          version: ${{ github.event.release.tag_name }}
+          token: ${{ secrets.WINGET_TOKEN }}

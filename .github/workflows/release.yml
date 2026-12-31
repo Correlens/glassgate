@@ -1,0 +1,188 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (e.g. v0.6.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build & package Linux asset
+        env:
+          ARCH: ${{ matrix.arch }}
+          GLASSTAP_BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          cargo build --release --locked
+          mkdir -p "dist/${TAG}"
+          ARCHIVE="glasstap-${TAG}-linux-${ARCH}.tar.gz"
+          tar -C target/release -czf "dist/${TAG}/${ARCHIVE}" glasstap
+          (cd "dist/${TAG}" && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          "./target/release/glasstap" --no-banner --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: glasstap-linux-${{ matrix.arch }}
+          path: |
+            dist/*/glasstap-*-linux-${{ matrix.arch }}.tar.gz
+            dist/*/glasstap-*-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build & package macOS asset
+        env:
+          ARCH: ${{ matrix.arch }}
+          GLASSTAP_BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          cargo build --release --locked
+          mkdir -p "dist/${TAG}"
+          ARCHIVE="glasstap-${TAG}-macos-${ARCH}.tar.gz"
+          tar -C target/release -czf "dist/${TAG}/${ARCHIVE}" glasstap
+          (cd "dist/${TAG}" && shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          "./target/release/glasstap" --no-banner --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: glasstap-macos-${{ matrix.arch }}
+          path: |
+            dist/*/glasstap-*-macos-${{ matrix.arch }}.tar.gz
+            dist/*/glasstap-*-macos-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build & package Windows asset
+        shell: pwsh
+        env:
+          GLASSTAP_BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          cargo build --release --locked
+          $outDir = "dist/$tag"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $exe = "glasstap-$tag-windows-x86_64.exe"
+          $dest = Join-Path $outDir $exe
+          Copy-Item "target/release/glasstap.exe" $dest -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower()
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "$dest.sha256"), "$hash  $exe`n")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: glasstap-windows-x86_64
+          path: |
+            dist/*/glasstap-*-windows-x86_64.exe
+            dist/*/glasstap-*-windows-x86_64.exe.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Generate SHA256SUMS and sign with keyless cosign
+        run: |
+          set -euo pipefail
+          cd release-assets
+          # Flatten dist/<tag>/* if nested
+          find . -mindepth 2 -type f -exec mv -t . {} +
+          find . -mindepth 1 -type d -empty -delete
+          sha256sum glasstap-*.tar.gz glasstap-*.exe > SHA256SUMS
+          cosign sign-blob --yes --output-signature SHA256SUMS.sig --output-certificate SHA256SUMS.pem SHA256SUMS
+          ls -la
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/glasstap-*.tar.gz
+            release-assets/glasstap-*.exe
+            release-assets/SHA256SUMS
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: glasstap-release-signed
+          path: release-assets/*
+          if-no-files-found: error
+
+  verify-release:
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: glasstap-release-signed
+          path: verify-dir
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify checksums, cosign signature, and SLSA provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd verify-dir
+          sha256sum -c SHA256SUMS
+          cosign verify-blob             --certificate SHA256SUMS.pem             --signature SHA256SUMS.sig             --certificate-oidc-issuer https://token.actions.githubusercontent.com             --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/release\.yml@refs/tags/${TAG}$"             SHA256SUMS
+          for f in glasstap-*.tar.gz glasstap-*.exe; do
+            gh attestation verify "$f" --repo "$REPO"
+          done

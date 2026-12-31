@@ -1,0 +1,27 @@
+# Template for AUR package `glasstap-bin` (activate after P1 rename to Correlens/glasstap).
+# Validate locally on Arch with: namcap PKGBUILD
+# Regenerate .SRCINFO with: makepkg --printsrcinfo > .SRCINFO
+
+pkgname=glasstap-bin
+pkgver=0.5.9
+pkgrel=1
+pkgdesc='Per-process L7 egress inspector, secret-redacting proxy, AI/MCP decoder, and File Vault'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Correlens/glasstap'
+license=('Apache-2.0')
+provides=('glasstap' 'gtap')
+conflicts=('glasstap')
+optdepends=('fuse3: File Vault mount support')
+source_x86_64=("${url}/releases/download/v${pkgver}/glasstap-v${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("${url}/releases/download/v${pkgver}/glasstap-v${pkgver}-linux-arm64.tar.gz")
+# Replace SKIP with release SHA-256 checksums before pushing to aur.archlinux.org
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/glasstap" "${pkgdir}/usr/bin/glasstap"
+  ln -s glasstap "${pkgdir}/usr/bin/gtap"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${srcdir}/NOTICE" "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 "${srcdir}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

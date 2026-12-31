@@ -21,20 +21,20 @@ jobs:
           $version = (Get-Content VERSION -Raw).Trim()
           $outDir = "dist/v$version"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          $exe = "glassgate-v$version-windows-x86_64.exe"
+          $exe = "glasstap-v$version-windows-x86_64.exe"
           $dest = Join-Path $outDir $exe
-          Copy-Item "target/release/glassgate.exe" $dest -Force
+          Copy-Item "target/release/glasstap.exe" $dest -Force
           $reported = (& $dest --no-banner --version | Out-String).Trim()
-          if ($reported -ne "glassgate $version") {
-            throw "Unexpected version output: $reported (expected: glassgate $version)"
+          if ($reported -ne "glasstap $version") {
+            throw "Unexpected version output: $reported (expected: glasstap $version)"
           }
           $hash = (Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower()
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "$dest.sha256"), "$hash  $exe`n")
           Write-Host "Packaged $dest (sha256: $hash)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: glassgate-windows-x86_64
+          name: glasstap-windows-x86_64
           path: |
-            dist/v*/glassgate-*-windows-x86_64.exe
-            dist/v*/glassgate-*-windows-x86_64.exe.sha256
+            dist/v*/glasstap-*-windows-x86_64.exe
+            dist/v*/glasstap-*-windows-x86_64.exe.sha256
           if-no-files-found: error

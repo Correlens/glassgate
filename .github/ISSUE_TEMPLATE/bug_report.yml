@@ -18,16 +18,16 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Run `ggate start -d`
+        1. Run `gtap start -d`
         2. Run ...
     validations:
       required: true
   - type: textarea
     id: env
     attributes:
-      label: Environment (`ggate --version` and OS/distro)
+      label: Environment (`gtap --version` and OS/distro)
       placeholder: |
-        - Glassgate: 0.1.0
+        - Glasstap: 0.1.0
         - OS: Ubuntu 24.04 (host or container)
         - Mode: proxy / transparent / router
     validations:

@@ -51,8 +51,8 @@ jobs:
       - name: Release build & CLI smoke check
         run: |
           cargo build --release --locked
-          ./target/release/glassgate --no-banner --version
-          ./target/release/glassgate --no-banner --help >/dev/null
+          ./target/release/glasstap --no-banner --version
+          ./target/release/glasstap --no-banner --help >/dev/null
 
       - name: Repository hygiene guard
         run: python3 scripts/check-repo-hygiene.py

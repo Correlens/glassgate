@@ -29,17 +29,17 @@ jobs:
           test "$(uname -m)" = "$ARCH"
           scripts/package-local.sh native
           version="$(tr -d '[:space:]' < VERSION)"
-          archive="glassgate-v$version-macos-$ARCH.tar.gz"
+          archive="glasstap-v$version-macos-$ARCH.tar.gz"
           cd "dist/v$version"
           shasum -a 256 -c "$archive.sha256"
           stage="$(mktemp -d)"
           trap 'rm -rf -- "$stage"' EXIT
-          tar -xzf "$archive" -C "$stage" glassgate
-          test "$("$stage/glassgate" --no-banner --version)" = "glassgate $version"
+          tar -xzf "$archive" -C "$stage" glasstap
+          test "$("$stage/glasstap" --no-banner --version)" = "glasstap $version"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: glassgate-macos-${{ matrix.arch }}
+          name: glasstap-macos-${{ matrix.arch }}
           path: |
-            dist/v*/glassgate-*-macos-${{ matrix.arch }}.tar.gz
-            dist/v*/glassgate-*-macos-${{ matrix.arch }}.tar.gz.sha256
+            dist/v*/glasstap-*-macos-${{ matrix.arch }}.tar.gz
+            dist/v*/glasstap-*-macos-${{ matrix.arch }}.tar.gz.sha256
           if-no-files-found: error
