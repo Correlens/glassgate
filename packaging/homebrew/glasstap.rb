@@ -9,20 +9,20 @@ class Glasstap < Formula
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-macos-arm64.tar.gz"
-      sha256 "7d68e5cee0a45ae92c49385968411a07599d4565c9658842dad7a44c71c6d926"
+      sha256 "ac7bcbd773bc0cb3b43f22be471a54c950e97f29364e62fc11dc3f486f95fcd2"
     else
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-macos-x86_64.tar.gz"
-      sha256 "1db5ae22d6eb830bd58ab3ed78c101f95e0f9e338f59966c8cd8c0b696610a93"
+      sha256 "b1ad1f0186b619bdc18d0cdc0f15c269493d373770158a3597e1650d2890cee9"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-linux-arm64.tar.gz"
-      sha256 "d6a929a5ef6aecf4f34a134ebb16f3975750c3a4f9e36f788d93c37a9ab65670"
+      sha256 "480ef85ef4bebf68bff4c5e915824f7f4ffce96ec69a63b092331deefa0e7a99"
     else
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-linux-x86_64.tar.gz"
-      sha256 "40762d0994b967cd7b6cb64696ba91c3c57648c86e2dadb277aa1a7f07eaed51"
+      sha256 "57340840c9c47c20c0aa1b9ff2c1f963fc1180ff341353c9d52bf548387bfb37"
     end
   end
 
