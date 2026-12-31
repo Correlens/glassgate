@@ -3,7 +3,7 @@
 (function () {
   "use strict";
 
-  var THEME_KEY = "glassgate-theme";
+  var THEME_KEY = "glasstap-theme";
   var root = document.documentElement;
   var toggle = document.getElementById("theme-toggle");
 

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <style>
+    .ink { stroke: #15171c; }
+    .acc { stroke: #0f6b3f; fill: #0f6b3f; }
+    @media (prefers-color-scheme: dark) {
+      .ink { stroke: #ecedf0; }
+      .acc { stroke: #4cc38a; fill: #4cc38a; }
+    }
+  </style>
+  <path class="ink" d="M49 17.5 A22 22 0 1 0 54 32" fill="none" stroke-width="7.5" stroke-linecap="round"/>
+  <path class="acc" d="M32 32 H62" fill="none" stroke-width="7.5" stroke-linecap="round"/>
+  <circle class="acc" cx="32" cy="32" r="6.5"/>
+</svg>

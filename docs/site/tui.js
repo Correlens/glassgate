@@ -3,9 +3,9 @@
 (function () {
   "use strict";
 
-  var STORAGE_KEY = "glassgate-demo-state-v1";
+  var STORAGE_KEY = "glasstap-demo-state-v1";
   var PREVIEW_HREF = "./preview-demo/index.html";
-  var CLI = "ggate";
+  var CLI = "gtap";
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -28,8 +28,8 @@
         { id: "f-102", proc: "curl", host: "example.com", method: "POST", path: "/upload?k=SECRET_TOKEN_99", verdict: "BLOCKED", proto: "HTTP/1.1" }
       ],
       logs: [
-        "[ggate] Transparent nftables table 'glassgate' active (UDP:443 QUIC blocked, IPv6 TCP reset)",
-        "[ggate] Web Inspector listening on http://127.0.0.1:8090 (Bearer auth)"
+        "[gtap] Transparent nftables table 'glasstap' active (UDP:443 QUIC blocked, IPv6 TCP reset)",
+        "[gtap] Web Inspector listening on loopback (Bearer auth)"
       ]
     };
   }
@@ -84,7 +84,7 @@
     closeModal();
     saveState();
     var modal = el("dialog", "win win-browser");
-    modal.setAttribute("aria-label", "Glassgate Web Inspector Preview");
+    modal.setAttribute("aria-label", "Glasstap Web Inspector Preview");
     if (typeof modal.showModal !== "function") {
       window.location.assign(PREVIEW_HREF);
       return;
@@ -93,8 +93,8 @@
     var bar = el("div", "win-bar");
     var id = el("div", "win-id");
     id.appendChild(el("span", "win-dot"));
-    id.appendChild(el("span", "win-title", "Glassgate Web Inspector"));
-    id.appendChild(el("span", "win-address", "http://127.0.0.1:8090 (offline simulation)"));
+    id.appendChild(el("span", "win-title", "Glasstap Web Inspector"));
+    id.appendChild(el("span", "win-address", "http://127.0.0.1:<inspector-port> · demo"));
     bar.appendChild(id);
 
     var tools = el("div", "win-tools");
@@ -116,7 +116,7 @@
     var frame = document.createElement("iframe");
     frame.className = "win-frame";
     frame.src = PREVIEW_HREF;
-    frame.title = "Glassgate Web Inspector preview";
+    frame.title = "Glasstap Web Inspector preview";
     body.appendChild(frame);
     modal.appendChild(body);
     modal.addEventListener("close", function () { cleanUpModal(modal); });
@@ -179,38 +179,38 @@
     if (cmd === "clear") { logEl.textContent = ""; return; }
     appendRow("cmd", cmd);
 
-    var norm = cmd.replace(/^glassgate\s+/, "ggate ");
+    var norm = cmd.replace(/^glasstap\s+/, "gtap ");
 
-    if (norm === "ggate panel" || norm === "panel") {
-      appendRow("good", "[ggate] Opening Web Inspector preview (http://127.0.0.1:8090)...");
+    if (norm === "gtap panel" || norm === "panel") {
+      appendRow("good", "[gtap] Opening Web Inspector...");
       openModal(input);
-    } else if (norm === "ggate start -d" || norm === "ggate start" || norm === "start") {
+    } else if (norm === "gtap start -d" || norm === "gtap start" || norm === "start") {
       state.running = true;
-      pushLog("[ggate] Proxy (:8080, :1080, :8443) and Web UI (:8090) started");
+      pushLog("[gtap] Proxy and Web Inspector started (run gtap doctor to see listeners)");
       saveState();
-      appendRow("good", "Glassgate running · Web UI http://127.0.0.1:8090 · HTTP :8080 · SOCKS5 :1080");
-    } else if (norm === "ggate stop" || norm === "stop") {
+      appendRow("good", "Glasstap running · Web Inspector on loopback · explicit HTTP + SOCKS5 proxy");
+    } else if (norm === "gtap stop" || norm === "stop") {
       state.running = false;
       state.mode = "off";
-      pushLog("[ggate] Transparent rules cleared (fail-open); listeners stopped");
+      pushLog("[gtap] Transparent rules cleared (fail-open); listeners stopped");
       saveState();
-      appendRow("warn", "Stopped Glassgate cleanly (transparent rules removed).");
-    } else if (norm.indexOf("ggate mode ") === 0) {
-      var target = norm.slice("ggate mode ".length).trim().split(/\s+/)[0] || "transparent";
+      appendRow("warn", "Stopped Glasstap cleanly (transparent rules removed).");
+    } else if (norm.indexOf("gtap mode ") === 0) {
+      var target = norm.slice("gtap mode ".length).trim().split(/\s+/)[0] || "transparent";
       if (target !== "off" && target !== "proxy" && target !== "transparent" && target !== "portal") {
         appendRow("warn", "Expected mode: off | proxy | transparent | portal");
         return;
       }
       state.running = true;
       state.mode = target;
-      pushLog("[ggate] Routing mode -> " + target.toUpperCase());
+      pushLog("[gtap] Routing mode -> " + target.toUpperCase());
       saveState();
       if (target === "transparent") {
-        appendRow("good", "Routing mode: TRANSPARENT (nftables table=glassgate, UDP:443 QUIC blocked, IPv6 reset, Alt-Svc stripped)");
+        appendRow("good", "Routing mode: TRANSPARENT (nftables table=glasstap, UDP:443 QUIC blocked, IPv6 reset, Alt-Svc stripped)");
       } else {
         appendRow("good", "Routing mode: " + target.toUpperCase());
       }
-    } else if (norm.indexOf("ggate rewrites add") === 0) {
+    } else if (norm.indexOf("gtap rewrites add") === 0) {
       var ruleName = "Block API Key Pattern";
       state.blockRules.unshift({
         id: "rw-" + (state.blockRules.length + 1),
@@ -230,10 +230,10 @@
         verdict: "BLOCKED",
         proto: "HTTP/2"
       });
-      pushLog("[ggate] Added Find & Block rule '" + ruleName + "' (part=uri,body) and live-reloaded daemon");
+      pushLog("[gtap] Added Find & Block rule '" + ruleName + "' (part=uri,body) and live-reloaded daemon");
       saveState();
       appendRow("good", "Added Find & Block rule '" + ruleName + "' -> HTTP 403 on URI/body match (live-reloaded).");
-    } else if (norm.indexOf("ggate fixtures apply") === 0 || norm.indexOf("ggate templates apply") === 0) {
+    } else if (norm.indexOf("gtap fixtures apply") === 0 || norm.indexOf("gtap templates apply") === 0) {
       if (state.fixturesApplied.indexOf("all-learned-telemetry") === -1) state.fixturesApplied.push("all-learned-telemetry");
       state.flows.unshift({
         id: "f-" + (105 + state.flows.length),
@@ -244,28 +244,28 @@
         verdict: "SINKHOLED",
         proto: "OTLP"
       });
-      pushLog("[ggate] Applied egress template 'all-learned-telemetry' (deduplicated)");
+      pushLog("[gtap] Applied egress template 'all-learned-telemetry' (deduplicated)");
       saveState();
       appendRow("good", "Merged template 'all-learned-telemetry' into egress.yaml (0 duplicates) and live-reloaded.");
-    } else if (norm === "ggate dissectors list") {
+    } else if (norm === "gtap dissectors list") {
       appendRow("note", "Dissectors (10 core active + optional plugins in plugins/dissectors/): clearcut [ON], otlp_telemetry [ON], connect_rpc [ON], llm_api [ON], google_checkin [ON], google_rpc [ON], ws_frames [ON], oauth_jwt [ON], form_git [ON], generic [ON]");
-    } else if (norm === "ggate templates list") {
+    } else if (norm === "gtap templates list") {
       appendRow("note", "Templates (templates/egress/): ai-coding-clis | ide-crash-analytics | all-learned-telemetry (+ loadable plugins in plugins/templates/egress/)");
-    } else if (norm.indexOf("ggate vault protect") === 0) {
-      appendRow("good", "Simulated File Vault: protected ./secrets (mode=rw, backend=host_0700 or on-volume ChaCha20-Poly1305 AEAD). Run 'ggate vault panel' (:8091) or 'ggate vault watch' (headless).");
-    } else if (norm.indexOf("ggate vault") === 0) {
+    } else if (norm.indexOf("gtap vault protect") === 0) {
+      appendRow("good", "File Vault: protected ./secrets (mode=rw). Approve requests with 'gtap vault panel' (browser) or 'gtap vault watch' (terminal).");
+    } else if (norm.indexOf("gtap vault") === 0) {
       appendRow("note", "File Vault (CLI/elevated only, blocked over /mcp): protect <path> | unprotect <id> | start -d | panel | watch | list | decide | rules | audit");
-    } else if (norm === "ggate token mcp") {
-      appendRow("note", '{"mcpServers":{"glassgate":{"type":"http","url":"http://127.0.0.1:8090/mcp","headers":{"Authorization":"Bearer <from-ggate-token-show---raw>"}}}}');
-    } else if (norm === "ggate doctor") {
-      appendRow("good", "[PASS] binary_caps: cap_net_admin+eip present on ~/.local/bin/glassgate");
+    } else if (norm === "gtap token mcp") {
+      appendRow("note", '{"mcpServers":{"glasstap":{"type":"http","url":"http://127.0.0.1:<inspector-port>/mcp","headers":{"Authorization":"Bearer <from-gtap-token-show---raw>"}}}}');
+    } else if (norm === "gtap doctor") {
+      appendRow("good", "[PASS] binary_caps: cap_net_admin+eip present on ~/.local/bin/glasstap");
       appendRow("good", "[PASS] ca_trust: Root CA trusted (AKI enabled, OS + NSS stores synced)");
       appendRow("good", "[PASS] mcp_isolation: host firewall, CA, systemd, and token rotation CLI-only");
       appendRow("good", "[PASS] dlp_catalog: 12 built-in + custom detectors compiled (0 rejected)");
     } else if (norm === "help") {
-      appendRow("note", "Commands: ggate panel | ggate mode transparent|proxy|off | ggate vault protect ./secrets | ggate templates list|apply all-learned-telemetry | ggate dissectors list | ggate rewrites add --block | ggate token mcp | ggate doctor | clear");
+      appendRow("note", "Commands: gtap panel | gtap mode transparent|proxy|off | gtap vault protect ./secrets | gtap templates list|apply all-learned-telemetry | gtap dissectors list | gtap rewrites add --block | gtap token mcp | gtap doctor | clear");
     } else {
-      appendRow("warn", "Simulated shell supports sample commands. Type 'help' or click a chip below.");
+      appendRow("warn", "Unknown command in this demo. Type 'help' or click a chip below.");
     }
   }
 
@@ -290,5 +290,5 @@
   });
 
   updateStatus();
-  appendRow("note", "Simulated Glassgate CLI ready. Try 'ggate mode transparent', 'ggate rewrites add --block', or 'ggate panel'.");
+  appendRow("note", "Demo shell ready. Try 'gtap mode transparent', 'gtap rewrites add --block', or 'gtap panel'.");
 })();

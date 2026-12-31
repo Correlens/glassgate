@@ -4,16 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; frame-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Glassgate | Inspect outbound traffic and gate sensitive files locally</title>
-  <meta name="description" content="Inspect outbound requests, block or redact secrets, and protect sensitive folders and files with Glassgate, an open-source Rust proxy and fail-closed File Vault for Linux, macOS, and Windows.">
-  <link rel="canonical" href="https://correlens.github.io/glassgate/">
-  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <title>Glasstap | See what your apps and AI agents send</title>
+  <meta name="description" content="Glasstap (formerly Glassgate): an open-source local proxy that shows what apps and AI agents send, redacts secrets in flight and gates sensitive files.">
+  <link rel="canonical" href="https://correlens.github.io/glasstap/">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Glassgate | Inspect outbound traffic and gate sensitive files locally">
-  <meta property="og:description" content="Inspect outbound traffic and protect sensitive files locally with dual-plane human approvals. Try a simulated flow without installing anything.">
-  <meta property="og:url" content="https://correlens.github.io/glassgate/">
-  <meta property="og:image" content="https://correlens.github.io/glassgate/assets/social-preview.png">
-  <meta property="og:image:alt" content="Glassgate Web Inspector mockup showing a blocked sample request">
+  <meta property="og:title" content="Glasstap | See what your apps and AI agents send">
+  <meta property="og:description" content="Open-source local proxy and file vault. Inspect outbound traffic, block or redact secrets, approve file access. Linux, macOS, Windows.">
+  <meta property="og:url" content="https://correlens.github.io/glasstap/">
+  <meta property="og:image" content="https://correlens.github.io/glasstap/assets/social-preview.png">
+  <meta property="og:image:alt" content="Glasstap Live Traffic view showing captured requests and a decoded LLM API call">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
@@ -26,26 +27,27 @@
   <header class="masthead">
     <div class="shell masthead-row">
       <a class="wordmark" href="#top">
-        <img class="wordmark-logo" src="assets/logo.svg" alt="" width="26" height="26">
-        <span>Glassgate</span>
+        <svg class="wordmark-logo" viewBox="0 0 64 64" width="26" height="26" aria-hidden="true" focusable="false"><path d="M49 17.5 A22 22 0 1 0 54 32" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><path d="M32 32 H62" fill="none" stroke="var(--accent)" stroke-width="6.5" stroke-linecap="round"/><circle cx="32" cy="32" r="6" fill="var(--accent)"/></svg>
+        <span>Glasstap</span>
       </a>
       <nav class="masthead-nav" aria-label="Page">
-        <a href="#playground">Playground</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#how">How it works</a>
         <a href="#capabilities">Capabilities</a>
-        <a href="#correlens">Correlens</a>
-        <a href="#install">Install</a>
+        <a href="#demo">Demo</a>
         <a href="#faq">FAQ</a>
-        <a href="https://github.com/Correlens/glassgate" rel="noopener">GitHub</a>
+        <a href="https://github.com/Correlens/glasstap" rel="noopener">GitHub</a>
       </nav>
       <a class="mobile-install" href="#install">Install</a>
       <details class="mobile-menu">
         <summary>Menu</summary>
         <nav aria-label="Mobile page">
-          <a href="#playground">Playground</a>
+          <a href="#screenshots">Screenshots</a>
+          <a href="#how">How it works</a>
           <a href="#capabilities">Capabilities</a>
-          <a href="#correlens">Correlens</a>
+          <a href="#demo">Demo</a>
           <a href="#faq">FAQ</a>
-          <a href="https://github.com/Correlens/glassgate">GitHub</a>
+          <a href="https://github.com/Correlens/glasstap">GitHub</a>
         </nav>
       </details>
       <button type="button" class="theme-switch" id="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme">
@@ -56,202 +58,190 @@
   </header>
 
   <main id="main">
+    <!-- HERO: real product screenshot, install is the primary action -->
     <section id="top" class="hero">
       <div class="shell hero-grid">
         <div>
-          <p class="eyebrow">Open source · Rust · Apache-2.0</p>
+          <p class="eyebrow">Open source · Rust · Apache-2.0 · Linux, macOS, Windows</p>
           <h1 class="hero-title">See what your apps and <span class="hero-accent">AI agents send.</span></h1>
-          <p class="hero-lead">Glassgate is an open-source Rust proxy and fail-closed File Vault. Inspect outbound requests, block or redact secrets in flight, and gate local folders and files behind human approvals on Linux, macOS, and Windows.</p>
+          <p class="hero-lead">Glasstap is a local proxy that sits between your machine and the internet, like a network tap you can read. It shows every outbound request in plain language, lets you block or redact secrets before they leave, and puts sensitive folders behind an approval prompt.</p>
           <div class="hero-actions">
-            <button type="button" class="btn btn-solid" data-open-panel>Try the browser demo</button>
-            <a class="btn btn-line" href="#install">Install Glassgate</a>
+            <a class="btn btn-solid" href="#install">Install Glasstap</a>
+            <a class="btn btn-line" href="#screenshots">See it in action</a>
           </div>
-          <p class="hero-meta">Simulated traffic. No install required for the demo.</p>
-          <p class="hero-meta">Use <code>glassgate</code> or <code>ggate</code>. Built by <a href="https://correlens.com" rel="noopener">Correlens</a> for developers, security engineers, and AI-assisted build environments.</p>
+          <ul class="hero-points">
+            <li>One binary, no kernel extensions, no cloud account.</li>
+            <li>Works with browsers, SDKs, build tools and coding agents.</li>
+            <li>Everything stays on your machine. Nothing is sent to us.</li>
+          </ul>
         </div>
 
-        <aside class="pipe-card" aria-label="Glassgate simulated sample request">
-          <div class="pipe-head">
-            <span>SAMPLE REQUEST</span>
-            <span class="pipe-pill">SIMULATED</span>
-          </div>
-          <div class="pipe-step">
-            <span class="pipe-tag is-accent" aria-hidden="true">01</span>
-            <div class="pipe-body"><strong>Identify the sender</strong><span>Sample process: <code>curl</code></span></div>
-          </div>
-          <div class="pipe-step">
-            <span class="pipe-tag is-blue" aria-hidden="true">02</span>
-            <div class="pipe-body"><strong>Inspect the request</strong><span><code>POST example.com/upload</code></span></div>
-          </div>
-          <div class="pipe-step">
-            <span class="pipe-tag is-warn" aria-hidden="true">03</span>
-            <div class="pipe-body"><strong>Request blocked</strong><span>Sample token detected by a local rule.</span></div>
-          </div>
-          <div class="pipe-foot">
-            <span>A sample flow, not traffic from your device.</span>
-            <button type="button" data-open-panel>Open Inspector preview</button>
-          </div>
-        </aside>
+        <figure class="hero-shot">
+          <a href="assets/screenshots/01-live-traffic.png" target="_blank" rel="noopener" aria-label="Open the Live Traffic screenshot at full size">
+            <img src="assets/screenshots/01-live-traffic.png" width="1760" height="980" alt="Glasstap Live Traffic view: a table of captured requests from python3 with ALLOWED, BLOCKED and SINKHOLED verdicts, and a decoded OpenAI chat completion on the right" fetchpriority="high">
+          </a>
+          <figcaption>Live Traffic view on Linux. Real screenshot, not a mock-up.</figcaption>
+        </figure>
       </div>
     </section>
 
-    <section id="playground" class="sec sec-alt" aria-labelledby="play-title">
-      <div class="shell">
-        <div class="play-bar">
-          <div class="sec-head">
-            <p class="sec-kicker">Interactive dual-surface preview</p>
-            <h2 id="play-title" class="sec-title">Run commands in the terminal or click through the Web Inspector.</h2>
-            <p class="sec-lead">The browser demo uses sample traffic and does not run the real proxy. Mode, sample rules, and applied templates are shared with the Inspector preview. The CLI’s dissector list is illustrative.</p>
-          </div>
-          <button type="button" class="btn btn-accent" data-open-panel>Launch Web Inspector</button>
-        </div>
-
-        <div class="win" id="term-window">
-          <div class="win-bar">
-            <div class="win-id">
-              <span class="win-dot" id="term-dot" aria-hidden="true"></span>
-              <span class="win-title">ggate</span>
-              <span class="win-sub">simulated CLI</span>
-            </div>
-            <div class="win-tools">
-              <span class="term-status" id="term-status">running · TRANSPARENT</span>
-              <button type="button" class="win-btn win-btn-accent" data-open-panel>Open Web Inspector</button>
-              <button type="button" class="win-btn" id="term-clear">Clear</button>
-            </div>
-          </div>
-          <div class="win-body">
-            <div class="term-log" id="term-log" role="log" aria-live="polite" tabindex="0"></div>
-            <div class="term-prompt">
-              <div class="term-prompt-bar">
-                <label class="sr-only" for="term-cmd">Command</label>
-                <span class="term-ps1" aria-hidden="true">$</span>
-                <input id="term-cmd" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type ggate mode transparent, ggate templates apply all-learned-telemetry, ggate dissectors list, or help">
-                <button type="button" class="term-send" id="term-run" aria-label="Run">↵</button>
-              </div>
-            </div>
-          </div>
-          <div class="term-tray" role="toolbar" aria-label="Sample commands">
-            <button type="button" class="scenario-chip is-panel" data-cmd="ggate panel">ggate panel</button>
-            <button type="button" class="scenario-chip" data-cmd="ggate mode transparent">ggate mode transparent</button>
-            <button type="button" class="scenario-chip" data-cmd="ggate templates apply all-learned-telemetry">ggate templates apply</button>
-            <button type="button" class="scenario-chip" data-cmd="ggate dissectors list">ggate dissectors list</button>
-            <button type="button" class="scenario-chip" data-cmd="ggate rewrites add --block">ggate rewrites add --block</button>
-            <button type="button" class="scenario-chip" data-cmd="ggate vault protect ./secrets">ggate vault protect</button>
-            <button type="button" class="scenario-chip" data-cmd="ggate token mcp">ggate token mcp</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="capabilities" class="sec" aria-labelledby="cap-title">
+    <!-- SCREENSHOTS: the real UI, one caption each -->
+    <section id="screenshots" class="sec sec-alt" aria-labelledby="shots-title">
       <div class="shell">
         <div class="sec-head">
-          <p class="sec-kicker">Core capabilities</p>
-          <h2 id="cap-title" class="sec-title">Built for real browsers, coding agents, and strict boundaries.</h2>
-          <p class="sec-lead">Modern apps and coding tools try HTTP/3 over UDP, parallel IPv6 connections, custom request encodings, and multi-CA trust stores. Support depends on your platform, traffic, and selected mode.</p>
+          <p class="sec-kicker">The product</p>
+          <h2 id="shots-title" class="sec-title">What you get after <code>gtap start</code>.</h2>
+          <p class="sec-lead">Screenshots from the current release. Click any image to open it at full size.</p>
+        </div>
+
+        <div class="shots-grid">
+          <figure class="shot">
+            <a href="assets/screenshots/02-policy-templates.png" target="_blank" rel="noopener"><img loading="lazy" src="assets/screenshots/02-policy-templates.png" width="1760" height="980" alt="Policy and Guard view with an egress policy YAML editor, a rule tester, and a list of recent violations"></a>
+            <figcaption><strong>Policy &amp; Guard</strong> Edit allow/block/sinkhole rules as YAML, test a host against them, and see recent violations.</figcaption>
+          </figure>
+          <figure class="shot">
+            <a href="assets/screenshots/03-dissectors.png" target="_blank" rel="noopener"><img loading="lazy" src="assets/screenshots/03-dissectors.png" width="1760" height="980" alt="Dissectors view listing protocol decoders such as Protobuf, OpenTelemetry, gRPC and LLM API with enable toggles"></a>
+            <figcaption><strong>Dissectors</strong> Decoders for Protobuf, gRPC, OpenTelemetry, LLM APIs, WebSockets and more. Toggle them per protocol.</figcaption>
+          </figure>
+          <figure class="shot">
+            <a href="assets/screenshots/04-pcap-recorder.png" target="_blank" rel="noopener"><img loading="lazy" src="assets/screenshots/04-pcap-recorder.png" width="1760" height="980" alt="PCAP Captures view with a session recorder, a packet list and a protocol tree for a selected frame"></a>
+            <figcaption><strong>PCAP Captures</strong> Record a session to a Wireshark-compatible file and browse packets without leaving the browser.</figcaption>
+          </figure>
+          <figure class="shot">
+            <a href="assets/screenshots/05-ai-decisions.png" target="_blank" rel="noopener"><img loading="lazy" src="assets/screenshots/05-ai-decisions.png" width="1760" height="980" alt="AI Decisions view with a semantic decision rule and an empty decision queue"></a>
+            <figcaption><strong>AI Decisions</strong> Optional. Ask a model to triage suspicious flows in the background. Live traffic never waits on it.</figcaption>
+          </figure>
+          <figure class="shot">
+            <a href="assets/screenshots/06-file-vault.png" target="_blank" rel="noopener"><img loading="lazy" src="assets/screenshots/06-file-vault.png" width="1440" height="900" alt="File Vault view in dark mode listing a protected secrets folder and an audit trail entry for a read by cat"></a>
+            <figcaption><strong>File Vault</strong> Protect a folder or file. Every read, write and denial is logged with the calling process.</figcaption>
+          </figure>
+          <figure class="shot">
+            <a href="assets/screenshots/07-vault-approval.png" target="_blank" rel="noopener"><img loading="lazy" src="assets/screenshots/07-vault-approval.png" width="1440" height="1239" alt="File Vault approval console showing a pending read request for secrets/.env from cat, with Allow Once, Allow 5 min Lease, Deny Once, Always Allow and Always Deny buttons"></a>
+            <figcaption><strong>Approval console</strong> A process wants <code>secrets/.env</code>. You decide: once, for five minutes, always, or never.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- HOW IT WORKS: three plain steps -->
+    <section id="how" class="sec" aria-labelledby="how-title">
+      <div class="shell">
+        <div class="sec-head">
+          <p class="sec-kicker">How it works</p>
+          <h2 id="how-title" class="sec-title">Three steps from install to your first blocked secret.</h2>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="step-num" aria-hidden="true">1</span>
+            <h3>Start the proxy</h3>
+            <p>Run <code>gtap start -d</code>. It starts unprivileged on your machine and opens a local web inspector. No root needed for this.</p>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">2</span>
+            <h3>Route traffic through it</h3>
+            <p>Point an app at the proxy with the usual <code>HTTPS_PROXY</code> variable, or on Linux switch to transparent mode and capture everything on the host or in a container network.</p>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">3</span>
+            <h3>Inspect, then act</h3>
+            <p>Watch requests arrive, open one to see the decoded body, and turn what you find into a rule: block it, redact the secret, or answer locally so the app stops retrying.</p>
+          </li>
+        </ol>
+        <p class="how-note">Want the full picture of modes, privileges and HTTPS inspection? It is in the <a href="https://github.com/Correlens/glasstap#readme" rel="noopener">README</a>.</p>
+      </div>
+    </section>
+
+    <!-- CAPABILITIES: shorter, plainer, no port numbers -->
+    <section id="capabilities" class="sec sec-alt" aria-labelledby="cap-title">
+      <div class="shell">
+        <div class="sec-head">
+          <p class="sec-kicker">Capabilities</p>
+          <h2 id="cap-title" class="sec-title">Built for the traffic modern tools actually produce.</h2>
+          <p class="sec-lead">Browsers try HTTP/3 and IPv6 first. Agents stream over gRPC and SSE. SDKs ship telemetry in Protobuf. Glasstap is designed around that, not around classic HTTP/1.1.</p>
         </div>
 
         <div class="cap-grid">
-          <article class="cap-card is-wide">
-            <span class="cap-label">Transparent Linux mode</span>
-            <h3>Isolated redirection that apps do not quietly bypass</h3>
-            <p>Transparent mode creates its own <code>glassgate</code> firewall table without altering UFW or firewalld, prevents self-redirect loops, blocks outbound <code>UDP:443</code> (QUIC/HTTP3), resets IPv6 TCP on intercepted ports so clients fall back to IPv4, and strips <code>Alt-Svc</code> headers. Generated leaf certificates include proper authority identifiers so multi-CA trust stores verify cleanly.</p>
-            <p class="cap-detail">ggate mode transparent --containers · clean rule removal on exit</p>
+          <article class="cap-card">
+            <span class="cap-label">Transparent mode · Linux</span>
+            <h3>Capture apps that do not honour proxy settings</h3>
+            <p>Glasstap adds its own firewall table and removes it cleanly on exit, so your UFW or firewalld rules are untouched. It closes the usual escape hatches: HTTP/3 over UDP, parallel IPv6 connections, and <code>Alt-Svc</code> upgrades.</p>
+            <p class="cap-detail">gtap mode transparent</p>
           </article>
 
           <article class="cap-card">
-            <span class="cap-label">Ready-made &amp; custom rule packs</span>
-            <h3>Quiet noisy telemetry without retry loops</h3>
-            <p>Drop YAML rule files into <code>templates/egress/</code> or <code>~/.config/glassgate/templates/egress/</code> and manage them from the CLI, Web Inspector, or <code>/mcp</code>. Telemetry sinkholes reply locally with <code>200 OK</code> so agent CLIs and IDEs stop hammering retries.</p>
-            <p class="cap-detail">ggate templates list · ggate templates apply all-learned-telemetry</p>
+            <span class="cap-label">Rule packs</span>
+            <h3>Silence telemetry without breaking the app</h3>
+            <p>Apply a ready-made template or write your own YAML. Sinkholed endpoints get a local <code>200 OK</code>, so IDEs and agent CLIs stop hammering retries instead of hanging.</p>
+            <p class="cap-detail">gtap templates apply all-learned-telemetry</p>
           </article>
 
           <article class="cap-card">
             <span class="cap-label">Match &amp; Act</span>
-            <h3>Redact, block, or respond locally in flight</h3>
-            <p>Write plain, regex, hex, or base64 rules in <code>rewrites.yaml</code> to replace secrets, block requests (<code>403</code>), or answer locally with a custom status, headers, and body. Live SSE and gRPC streams stay responsive with chunk-level block checks across URLs, headers, and decoded bodies.</p>
-            <p class="cap-detail">ggate rewrites add --block --part uri,body</p>
+            <h3>Redact, block, or respond in flight</h3>
+            <p>Match on plain text, regex, hex or base64 anywhere in the URL, headers or decoded body. Replace the secret, return <code>403</code>, or send a custom response. Streams are checked chunk by chunk, so SSE and gRPC stay responsive.</p>
+            <p class="cap-detail">gtap rewrites add --block</p>
           </article>
 
-          <article class="cap-card is-wide">
-            <span class="cap-label">Fail-Closed File Vault (Linux, macOS &amp; Windows)</span>
-            <h3>Dual-plane file approvals with zero C or kext dependencies</h3>
-            <p>Protect recursive folders and single files behind an elevated <code>_vault-daemon</code> (<code>:8091</code>) using pure-Rust Linux <code>/dev/fuse</code>, macOS loopback NFSv3 (<code>resvport</code>), or built-in Windows <code>cldapi.dll</code> Cloud Filter placeholders. External USB, <code>FAT32</code>, and <code>exFAT</code> drives automatically use 64 KiB chunked <code>ChaCha20-Poly1305</code> on-volume encryption with root or SYSTEM-only keys. Outbound flows from approved readers are flagged <code>VAULT TAINTED</code> on <code>:8090</code>, and the opaque-UID picker protects folders without sending raw paths over HTTP.</p>
-            <p class="cap-detail">ggate vault protect ./secrets · ggate vault panel · ggate vault watch (headless)</p>
+          <article class="cap-card">
+            <span class="cap-label">File Vault · Linux, macOS, Windows</span>
+            <h3>Put sensitive files behind a human approval</h3>
+            <p>Protect a folder or a single file. When a process tries to read it, you get a prompt and decide. Access fails closed: if the vault service stops or times out, nothing is readable. Pure Rust on every platform, no kernel extension.</p>
+            <p class="cap-detail">gtap vault protect ./secrets</p>
           </article>
 
-          <article class="cap-card is-wide">
-            <span class="cap-label">Protocol decoders &amp; background AI review</span>
-            <h3>Decode structured traffic without stalling requests</h3>
-            <p>Built-in decoders under <code>dissectors/&lt;id&gt;/</code> unpack Protobuf, gRPC, LLM streams, OTLP telemetry, OAuth/JWT, WebSockets, MQTT, and Yamux, alongside optional plugins in <code>plugins/dissectors/</code> that you can toggle from the CLI, Web Inspector, or <code>/mcp</code>. Optional AI review runs in a separate background queue so live traffic never waits.</p>
-            <p class="cap-detail">ggate dissectors list · dissectors/&lt;id&gt;/manifest.json · rootless .pcap recorder</p>
+          <article class="cap-card">
+            <span class="cap-label">Protocol decoders</span>
+            <h3>Read the body, not just the bytes</h3>
+            <p>Built-in decoders for Protobuf, gRPC, LLM API streams, OpenTelemetry, OAuth/JWT, WebSockets and MQTT. Add your own as a plugin and toggle any of them from the CLI or the inspector.</p>
+            <p class="cap-detail">gtap dissectors list</p>
+          </article>
+
+          <article class="cap-card">
+            <span class="cap-label">Coding agents</span>
+            <h3>Let your agent use Glasstap, within limits</h3>
+            <p>A local, token-protected MCP endpoint lets a coding agent look at captured flows, apply templates and toggle decoders. Firewall changes, certificate installation and all vault approvals stay out of its reach.</p>
+            <p class="cap-detail">gtap token mcp</p>
           </article>
         </div>
       </div>
     </section>
 
-    <section id="modes" class="sec sec-alt" aria-labelledby="modes-title">
+    <!-- MODES -->
+    <section id="modes" class="sec" aria-labelledby="modes-title">
       <div class="shell">
         <div class="sec-head">
-          <p class="sec-kicker">Three ways to run</p>
-          <h2 id="modes-title" class="sec-title">Same single binary on your host, inside containers, or behind an agent.</h2>
+          <p class="sec-kicker">Where it runs</p>
+          <h2 id="modes-title" class="sec-title">Same binary on your laptop, in a container network, or next to an agent.</h2>
         </div>
         <div class="modes-grid">
           <article class="mode-card">
-            <span class="cap-label">01 · Host workstation</span>
-            <h3>Explicit proxy and Web Inspector</h3>
-            <p>Start with the unprivileged explicit proxy. The workstation proxy and Inspector listen on loopback by default. Linux transparent mode and HTTPS inspection are separate setup choices.</p>
-            <pre class="mode-cmd">ggate start -d &amp;&amp; ggate doctor</pre>
+            <span class="cap-label">Workstation</span>
+            <h3>Explicit proxy and web inspector</h3>
+            <p>The default. Starts unprivileged, listens on loopback only. Transparent mode and HTTPS inspection are opt-in steps you take afterwards.</p>
+            <pre class="mode-cmd">gtap start -d &amp;&amp; gtap doctor</pre>
           </article>
           <article class="mode-card">
-            <span class="cap-label">02 · Headless router</span>
-            <h3>Isolated container network gateway</h3>
-            <p>Run headless in a dedicated container network with JSONL flow logs, built-in local DNS (<code>:53</code>), and automatic bypass for pinned-TLS apps.</p>
-            <pre class="mode-cmd">glassgate router --listen-transparent 0.0.0.0:8080</pre>
+            <span class="cap-label">Container gateway</span>
+            <h3>Headless router for a sandbox network</h3>
+            <p>Run it as the gateway of a dedicated container network. Flows are written as JSONL, a built-in DNS resolver is included, and pinned-TLS apps are passed through automatically.</p>
+            <pre class="mode-cmd">glasstap router --help</pre>
           </article>
           <article class="mode-card">
-            <span class="cap-label">03 · Coding agent integration</span>
-            <h3>Scoped /mcp access for coding agents</h3>
-            <p>Let coding agents inspect captured flows, apply rule templates, toggle decoders, and manage secret detectors over local Bearer-auth <code>/mcp</code>, while firewall, CA, and token rotation stay CLI-only.</p>
-            <pre class="mode-cmd">ggate token mcp</pre>
+            <span class="cap-label">Agent sandbox</span>
+            <h3>Scoped access for coding agents</h3>
+            <p>Give an agent a token so it can inspect its own traffic and apply rules, while privileged operations stay with you on the CLI.</p>
+            <pre class="mode-cmd">gtap token mcp</pre>
           </article>
         </div>
       </div>
     </section>
 
-    <section id="correlens" class="sec" aria-labelledby="correlens-title">
-      <div class="shell correlens-grid">
-        <div>
-          <p class="sec-kicker">Built by Correlens</p>
-          <h2 id="correlens-title" class="sec-title">Wire-level ground truth from the team building continuous product cyber security.</h2>
-          <p class="correlens-lead">Software-defined vehicles, ITS, drones, e-mobility infrastructure, and connected fleets depend on living SBOMs, vulnerability triage, threat intelligence, and supply-chain governance across ISO/SAE 21434, UNECE R155/R156, EU CRA, and NIS2. That is what <a href="https://correlens.com" rel="noopener">Correlens</a> runs in production.</p>
-          <p class="correlens-lead">We built and open-sourced Glassgate because engineering teams also need wire-level verification inside their own workstations and sandboxes: seeing what SDKs, build tools, and coding agents actually transmit before artifacts ever reach a product release.</p>
-          <div class="hero-actions">
-            <a class="btn btn-solid" href="https://correlens.com" rel="noopener">Explore Correlens</a>
-            <a class="btn btn-line" href="https://github.com/Correlens/glassgate" rel="noopener">Star on GitHub</a>
-          </div>
-        </div>
-
-        <aside class="correlens-panel" aria-label="From dev workstation to product CSMS">
-          <div class="correlens-row">
-            <span class="cap-label">Build &amp; Agent Layer (Glassgate · OSS)</span>
-            <strong>Local L7 egress inspection &amp; policy guard</strong>
-            <p>Inspect supported traffic and enforce configured policies while Glassgate is active. Transparent-mode cleanup removes routing rules on normal shutdown, so traffic can then take its usual path.</p>
-          </div>
-          <div class="correlens-row">
-            <span class="cap-label">Product Security &amp; CSMS Layer (Correlens)</span>
-            <strong>One source of truth for product cyber security</strong>
-            <p>Connects SBOMs, exploit-aware vulnerability management, curated threat intelligence, and supplier risk across automotive, ITS, UAS, e-mobility, and fleets.</p>
-          </div>
-        </aside>
-      </div>
-    </section>
-
+    <!-- INSTALL -->
     <section id="install" class="sec sec-alt" aria-labelledby="install-title">
       <div class="shell install-grid">
         <div class="install-intro">
           <p class="sec-kicker">Get started</p>
-          <h2 id="install-title" class="sec-title">Install Glassgate in one line.</h2>
+          <h2 id="install-title" class="sec-title">Install in one line.</h2>
         </div>
 
         <div class="install-box">
@@ -266,92 +256,149 @@
           <div class="pane" role="tabpanel" id="pane-linux" aria-labelledby="tab-linux">
             <div class="cmd">
               <div class="cmd-bar"><span>Linux terminal</span><button type="button" class="copy" data-copy="cmd-linux" aria-label="Copy Linux install command">Copy</button></div>
-              <pre><code id="cmd-linux">curl -fsSL https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glassgate/<wbr>main/<wbr>install.sh | bash</code></pre>
+              <pre><code id="cmd-linux">curl -fsSL https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glasstap/<wbr>main/<wbr>install.sh | bash</code></pre>
             </div>
-            <p class="install-fine">On x86-64 and ARM64, the installer tries the latest release first. If no binary is available, it builds from source.</p>
+            <p class="install-fine">x86-64 and ARM64. The installer downloads the latest release and verifies its SHA-256 checksum, or builds from source if no binary matches.</p>
           </div>
 
           <div class="pane" role="tabpanel" id="pane-mac" aria-labelledby="tab-mac" hidden>
             <div class="cmd">
               <div class="cmd-bar"><span>macOS Terminal</span><button type="button" class="copy" data-copy="cmd-mac" aria-label="Copy macOS install command">Copy</button></div>
-              <pre><code id="cmd-mac">curl -fsSL https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glassgate/<wbr>main/<wbr>install.sh | bash</code></pre>
+              <pre><code id="cmd-mac">curl -fsSL https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glasstap/<wbr>main/<wbr>install.sh | bash</code></pre>
             </div>
-            <p class="install-fine">On Apple silicon and Intel Macs, the installer downloads the latest release and verifies its SHA-256 checksum. Need a source build? Use the <strong>From source</strong> tab.</p>
+            <p class="install-fine">Apple silicon and Intel. The installer downloads the latest release and verifies its SHA-256 checksum. Prefer to compile? Use the <strong>From source</strong> tab.</p>
           </div>
 
           <div class="pane" role="tabpanel" id="pane-win" aria-labelledby="tab-win" hidden>
             <div class="cmd">
-              <div class="cmd-bar"><span>PowerShell · WSL2</span><button type="button" class="copy" data-copy="cmd-win" aria-label="Copy Windows install command">Copy</button></div>
-              <pre><code id="cmd-win">irm https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glassgate/<wbr>main/<wbr>install.ps1 | iex</code></pre>
+              <div class="cmd-bar"><span>PowerShell</span><button type="button" class="copy" data-copy="cmd-win" aria-label="Copy Windows install command">Copy</button></div>
+              <pre><code id="cmd-win">irm https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glasstap/<wbr>main/<wbr>install.ps1 | iex</code></pre>
             </div>
-            <p class="install-fine">Supports WSL2 source builds via PowerShell, or native Windows 10/11 <code>glassgate.exe</code> (with built-in <code>cldapi.dll</code> Cloud Filter File Vault) from releases.</p>
+            <p class="install-fine">Native Windows 10/11 binary from releases, File Vault included. Also works inside WSL2 as a source build.</p>
           </div>
 
           <div class="pane" role="tabpanel" id="pane-src" aria-labelledby="tab-src" hidden>
             <div class="cmd">
               <div class="cmd-bar"><span>Linux, macOS or WSL2</span><button type="button" class="copy" data-copy="cmd-src" aria-label="Copy source build command">Copy</button></div>
-              <pre><code id="cmd-src">curl -fsSL https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glassgate/<wbr>main/<wbr>install.sh | bash -s -- --source</code></pre>
+              <pre><code id="cmd-src">curl -fsSL https://raw.<wbr>githubusercontent.com/<wbr>Correlens/<wbr>glasstap/<wbr>main/<wbr>install.sh | bash -s -- --source</code></pre>
             </div>
-            <p class="install-fine">Builds from <code>main</code> even when a binary is available. You’ll need Git, Rust 1.91+ with Cargo, and a C compiler and linker.</p>
+            <p class="install-fine">Builds from <code>main</code>. Needs Git, Rust 1.91+ with Cargo, and a C compiler and linker.</p>
           </div>
 
           <div class="pane" role="tabpanel" id="pane-agent" aria-labelledby="tab-agent" hidden>
             <div class="cmd">
               <div class="cmd-bar"><span>Paste into your coding agent</span><button type="button" class="copy" data-copy="cmd-agent" aria-label="Copy agent prompt">Copy</button></div>
-              <pre><code id="cmd-agent">Install the latest Glassgate from https://github.com/Correlens/glassgate on this machine.
+              <pre><code id="cmd-agent">Install the latest Glasstap from https://github.com/Correlens/glasstap on this machine.
 1. Detect the OS and architecture. Check the prerequisites for the official installer.
-2. Install missing prerequisites with the system package manager, asking me for approval when needed. If a step needs my input, prompt me and resume once it’s done.
+2. Install missing prerequisites with the system package manager, asking me for approval when needed. If a step needs my input, prompt me and resume once it's done.
 3. Run the official installer. Use the latest release when available, otherwise build the current source.
-4. Verify with ggate --version and ggate doctor. Report the installed version, path, and any issues.</code></pre>
+4. Verify with gtap --version and gtap doctor. Report the installed version, path, and any issues.</code></pre>
             </div>
-            <p class="install-fine">The agent checks for missing tools, installs Glassgate and verifies the result.</p>
+            <p class="install-fine">The agent installs missing tools, runs the installer and verifies the result.</p>
           </div>
           <span class="sr-only" id="copy-status" role="status" aria-live="polite"></span>
         </div>
 
         <div class="install-help">
-          <p>Copy the command into your terminal. For help installing missing tools, use the <strong>Agent prompt</strong> tab.</p>
-          <p>After setup, run <code>ggate --version</code> to check your install.</p>
-          <p class="install-links"><a href="https://github.com/Correlens/glassgate/blob/main/install.sh">View installer</a> <a href="https://github.com/Correlens/glassgate#prerequisites">Prerequisites</a> <a href="https://github.com/Correlens/glassgate/releases/latest">Latest release</a></p>
+          <p>Then run <code>gtap --version</code> and <code>gtap doctor</code>. Everything the installer touches is tracked, and <code>gtap uninstall --purge</code> removes it again.</p>
+          <p class="install-links"><a href="https://github.com/Correlens/glasstap/blob/main/install.sh">Read the installer</a> <a href="https://github.com/Correlens/glasstap#prerequisites">Prerequisites</a> <a href="https://github.com/Correlens/glasstap/releases/latest">Latest release</a></p>
         </div>
       </div>
     </section>
 
-    <section id="faq" class="sec" aria-labelledby="faq-title">
-      <div class="shell shell-narrow">
-        <div class="disclaimer-box">
-          <strong>Educational &amp; Authorized Use Disclaimer:</strong> Glassgate is intended strictly for educational use, defensive network engineering, and authorized inspection on systems and networks you own or have explicit permission to test. <strong>Correlens and Glassgate contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.</strong>
+    <!-- DEMO: kept, but clearly labelled once and placed after the real thing -->
+    <section id="demo" class="sec" aria-labelledby="demo-title">
+      <div class="shell">
+        <div class="play-bar">
+          <div class="sec-head">
+            <p class="sec-kicker">Interactive demo</p>
+            <h2 id="demo-title" class="sec-title">Try the CLI and inspector in your browser.</h2>
+            <p class="sec-lead">A scripted walkthrough of the main commands. It runs entirely in this page and does not touch your network. For the real interface, see the <a href="#screenshots">screenshots</a> above or install it.</p>
+          </div>
+          <button type="button" class="btn btn-line" data-open-panel>Open inspector demo</button>
         </div>
 
+        <div class="win" id="term-window">
+          <div class="win-bar">
+            <div class="win-id">
+              <span class="win-dot" id="term-dot" aria-hidden="true"></span>
+              <span class="win-title">gtap</span>
+              <span class="win-sub">demo</span>
+            </div>
+            <div class="win-tools">
+              <span class="term-status" id="term-status">running · TRANSPARENT</span>
+              <button type="button" class="win-btn win-btn-accent" data-open-panel>Open inspector</button>
+              <button type="button" class="win-btn" id="term-clear">Clear</button>
+            </div>
+          </div>
+          <div class="win-body">
+            <div class="term-log" id="term-log" role="log" aria-live="polite" tabindex="0"></div>
+            <div class="term-prompt">
+              <div class="term-prompt-bar">
+                <label class="sr-only" for="term-cmd">Command</label>
+                <span class="term-ps1" aria-hidden="true">$</span>
+                <input id="term-cmd" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a command or pick one below. Try: help">
+                <button type="button" class="term-send" id="term-run" aria-label="Run">↵</button>
+              </div>
+            </div>
+          </div>
+          <div class="term-tray" role="toolbar" aria-label="Example commands">
+            <button type="button" class="scenario-chip is-panel" data-cmd="gtap panel">gtap panel</button>
+            <button type="button" class="scenario-chip" data-cmd="gtap mode transparent">gtap mode transparent</button>
+            <button type="button" class="scenario-chip" data-cmd="gtap templates apply all-learned-telemetry">gtap templates apply</button>
+            <button type="button" class="scenario-chip" data-cmd="gtap dissectors list">gtap dissectors list</button>
+            <button type="button" class="scenario-chip" data-cmd="gtap rewrites add --block">gtap rewrites add --block</button>
+            <button type="button" class="scenario-chip" data-cmd="gtap vault protect ./secrets">gtap vault protect</button>
+            <button type="button" class="scenario-chip" data-cmd="gtap token mcp">gtap token mcp</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ: plain answers, no port numbers -->
+    <section id="faq" class="sec sec-alt" aria-labelledby="faq-title">
+      <div class="shell shell-narrow">
         <div class="sec-head">
           <p class="sec-kicker">Questions</p>
-          <h2 id="faq-title" class="sec-title">Quick answers</h2>
+          <h2 id="faq-title" class="sec-title">Before you install</h2>
         </div>
 
         <div class="faq">
           <details>
-            <summary>Does explicit proxy mode require root or sudo?</summary>
-            <p>No. Running <code>ggate start -d</code> starts unprivileged in explicit HTTP/SOCKS5 mode on <code>127.0.0.1</code>. Elevated privileges (<code>CAP_NET_ADMIN</code> via <code>setcap</code>, desktop Polkit, or a hardened systemd system unit) are only needed for kernel transparent redirection and system-wide CA installation.</p>
+            <summary>Do I need root or sudo?</summary>
+            <p>Not to get started. <code>gtap start -d</code> runs as your user as an explicit HTTP and SOCKS5 proxy on loopback. You only need elevated rights for two optional things: transparent redirection at the kernel level, and installing the local CA system-wide for HTTPS inspection. <code>gtap doctor</code> tells you which you have.</p>
           </details>
           <details>
-            <summary>How do rule templates and protocol decoders stay extensible?</summary>
-            <p>Built-in rule templates live in <code>templates/egress/*.yaml</code> and core decoders live in <code>dissectors/&lt;id&gt;/manifest.json</code>, with optional plugins in <code>plugins/</code>. You can install, edit, apply, or toggle them at runtime from the <code>ggate</code> CLI, the Web Inspector, or <code>/mcp</code>, keeping local overrides under <code>~/.config/glassgate/</code>.</p>
+            <summary>Does any data leave my machine?</summary>
+            <p>No. Glasstap has no cloud component and no telemetry of its own. The optional AI review feature calls whichever model endpoint you configure, and only for the flows you send to it.</p>
           </details>
           <details>
-            <summary>Why do browsers sometimes skip transparent proxies, and how does Glassgate stop it?</summary>
-            <p>Browsers try HTTP/3 over UDP port 443 and IPv6 connections in parallel with IPv4 TCP. In transparent mode, Glassgate rejects outbound <code>UDP:443</code>, resets IPv6 TCP on intercepted ports so browsers fall back to IPv4, and strips <code>Alt-Svc</code> headers from HTTPS responses.</p>
+            <summary>Can it see HTTPS traffic?</summary>
+            <p>Yes, once you trust the local CA it generates. Until then you see hostnames and connection metadata but not request bodies. Apps that pin their certificates are detected and passed through untouched.</p>
           </details>
           <details>
-            <summary>What can external coding agents access on /mcp?</summary>
-            <p>The Bearer-authenticated <code>/mcp</code> endpoint exposes traffic inspection (including read-only <code>vault_tainted</code> flags), Match &amp; Act rules, egress templates, decoder toggles, secret detectors, PCAP queries, and replay. Host firewall changes, Root CA installation, systemd service control, token rotation, and all File Vault approval and mutation operations (<code>vault_*</code>) are blocked over MCP and restricted to the elevated CLI or <code>:8091</code> console.</p>
+            <summary>Why do browsers sometimes bypass transparent proxies?</summary>
+            <p>They race HTTP/3 over UDP and IPv6 against plain IPv4 TCP and take whichever wins. In transparent mode Glasstap blocks the UDP path, resets the IPv6 attempt so the browser falls back to IPv4, and strips <code>Alt-Svc</code> headers so it does not try again.</p>
           </details>
           <details>
-            <summary>How does the File Vault stay fail-closed and protect against agents holding the :8090 token?</summary>
-            <p>Plane 1 (<code>:8090</code>) keeps <code>ui.token</code> for L7 inspection and read-only vault audit telemetry. Plane 2 (<code>:8091</code>, elevated <code>_vault-daemon</code>) owns <code>0700</code> / SYSTEM-ACL backing stores and root-only IPC, mints 60-second single-use <code>#vault_token</code> links kept strictly in JS closure memory, and denies access on timeout, denial, or daemon crash. Use <code>ggate vault watch</code> for headless terminal approvals.</p>
+            <summary>What can a coding agent do through MCP, and what can it not?</summary>
+            <p>It can read captured flows, manage Match &amp; Act rules and templates, toggle decoders and secret detectors, query PCAP recordings and replay requests. It cannot change the firewall, install certificates, rotate tokens, or approve, protect or unprotect anything in the File Vault. Those stay on the CLI and the separate approval console.</p>
           </details>
           <details>
-            <summary>How is everything removed cleanly if I stop using it?</summary>
-            <p>Glassgate tracks installed files, shell blocks, CA entries, runtime firewall rules, and vault backing stores in <code>manifest.json</code>. Run <code>sudo ggate rollback</code> to revert active firewall/DNS changes, or <code>ggate uninstall --purge</code> (refuses while vaults remain protected unless you pass <code>--unprotect-vaults</code>).</p>
+            <summary>How does the File Vault stay safe if an agent controls my browser?</summary>
+            <p>Approvals live in a separate, elevated service with its own console, and the links to it are single-use and expire after a minute. The inspector an agent might reach can only read the vault's audit log, not grant access. If the vault service stops, crashes or times out, access is denied. For terminals and servers, <code>gtap vault watch</code> gives you the same prompt without a browser.</p>
+          </details>
+          <details>
+            <summary>Which ports does it use, and can I change them?</summary>
+            <p>Every listener has a default and every default is configurable. Run <code>gtap doctor</code> to see what your install is using, and see the <a href="https://github.com/Correlens/glasstap#readme" rel="noopener">README</a> for the configuration keys.</p>
+          </details>
+          <details>
+            <summary>How do I remove it completely?</summary>
+            <p>Glasstap keeps a manifest of every file, shell snippet, CA entry, firewall rule and vault store it created. <code>sudo gtap rollback</code> undoes active firewall and DNS changes; <code>gtap uninstall --purge</code> removes everything. It refuses to run while vaults are still protected, unless you pass <code>--unprotect-vaults</code>.</p>
+          </details>
+          <details>
+            <summary>Wasn&#8217;t this called Glassgate?</summary>
+            <p>Yes. The project was renamed to Glasstap in January 2027 to avoid confusion with an unrelated project that uses the Glassgate name. Nothing else changed: the repository redirects, <code>gtap</code> replaces <code>ggate</code> (the old command keeps working and prints a notice), and an existing install moves its configuration and CA to the new location on first run.</p>
           </details>
         </div>
       </div>
@@ -359,15 +406,18 @@
   </main>
 
   <footer class="foot">
-    <div class="shell foot-row">
-      <p>Glassgate · Apache-2.0 · Open-sourced by <a href="https://correlens.com" rel="noopener">Correlens</a> for authorized defensive inspection.</p>
-      <nav aria-label="Project links">
-        <a href="https://correlens.com" rel="noopener">Correlens</a>
-        <a href="https://github.com/Correlens/glassgate#readme" rel="noopener">README</a>
-        <a href="https://github.com/Correlens/glassgate/blob/main/SECURITY.md" rel="noopener">Security</a>
-        <a href="https://github.com/Correlens/glassgate/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a>
-        <a href="https://github.com/Correlens/glassgate" rel="noopener">GitHub</a>
-      </nav>
+    <div class="shell foot-col">
+      <div class="foot-row">
+        <p>Glasstap · Apache-2.0 · Built and maintained by <a href="https://correlens.com" rel="noopener">Correlens</a>.</p>
+        <nav aria-label="Project links">
+          <a href="https://github.com/Correlens/glasstap#readme" rel="noopener">README</a>
+          <a href="https://github.com/Correlens/glasstap/releases/latest" rel="noopener">Releases</a>
+          <a href="https://github.com/Correlens/glasstap/blob/main/SECURITY.md" rel="noopener">Security</a>
+          <a href="https://github.com/Correlens/glasstap/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a>
+          <a href="https://github.com/Correlens/glasstap" rel="noopener">GitHub</a>
+        </nav>
+      </div>
+      <p class="foot-note">Use Glasstap only on systems and networks you own or are authorised to inspect. Provided as-is under the Apache-2.0 licence.</p>
     </div>
   </footer>
 

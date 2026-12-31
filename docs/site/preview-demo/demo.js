@@ -1,9 +1,9 @@
-/* Glassgate modal Web Inspector preview synced with parent tui.js via localStorage + postMessage. */
+/* Glasstap modal Web Inspector preview synced with parent tui.js via localStorage + postMessage. */
 (function () {
   "use strict";
 
-  var STORAGE_KEY = "glassgate-demo-state-v1";
-  var THEME_KEY = "glassgate-theme";
+  var STORAGE_KEY = "glasstap-demo-state-v1";
+  var THEME_KEY = "glasstap-theme";
 
   function defaultState() {
     return {
@@ -18,7 +18,7 @@
         { id: "f-103", proc: "cli-app", host: "play.googleapis.com", method: "POST", path: "/log?format=raw", verdict: "SINKHOLED", proto: "Protobuf" },
         { id: "f-102", proc: "curl", host: "example.com", method: "POST", path: "/upload?k=SECRET_TOKEN_99", verdict: "BLOCKED", proto: "HTTP/1.1" }
       ],
-      logs: ["[ggate] Ready on 127.0.0.1:8090"]
+      logs: ["[gtap] Web Inspector ready on loopback"]
     };
   }
 
@@ -97,8 +97,8 @@
     var top = el("section", "card");
     var head = el("div", "head");
     var titleBox = el("div");
-    titleBox.appendChild(el("h1", "", "Glassgate Web Inspector (Simulated)"));
-    titleBox.appendChild(el("div", "sub", "Bound 127.0.0.1:8090 · Status: " + (state.running ? "Running" : "Stopped") + " · Mode: " + state.mode.toUpperCase()));
+    titleBox.appendChild(el("h1", "", "Glasstap Web Inspector · demo"));
+    titleBox.appendChild(el("div", "sub", "Loopback only · Status: " + (state.running ? "Running" : "Stopped") + " · Mode: " + state.mode.toUpperCase()));
     head.appendChild(titleBox);
 
     var controls = el("div", "row");
