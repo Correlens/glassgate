@@ -19,7 +19,7 @@
     },
     decisions: {
       title: 'AI Decisions',
-      sub: 'Async semantic decision rules (convient.decision v1) & triage queue',
+      sub: 'Async semantic decision rules (glasstap.decision v1) & triage queue',
       key: '3',
     },
     pcap: {
@@ -3564,7 +3564,7 @@
     const form = el('div', 'form-grid');
     const makeField = (label, inputEl) => { const l = el('label', '', label); l.appendChild(inputEl); return l; };
     const fName = el('input'); fName.type = 'text'; fName.value = d.name || ''; fName.placeholder = 'e.g. Detect Stealthy PII Exfiltration';
-    const fPrompt = el('textarea'); fPrompt.rows = 3; fPrompt.value = d.prompt || ''; fPrompt.placeholder = 'Yes/no semantic question evaluated by convient.decision v1...';
+    const fPrompt = el('textarea'); fPrompt.rows = 3; fPrompt.value = d.prompt || ''; fPrompt.placeholder = 'Yes/no semantic question evaluated by glasstap.decision v1...';
     const fProc = el('input'); fProc.type = 'text'; fProc.value = d.scope_process || ''; fProc.placeholder = 'optional process substring';
     const fHost = el('input'); fHost.type = 'text'; fHost.value = d.scope_host || ''; fHost.placeholder = 'optional host substring';
     const fPath = el('input'); fPath.type = 'text'; fPath.value = d.scope_path || ''; fPath.placeholder = 'optional path substring';

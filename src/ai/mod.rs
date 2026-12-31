@@ -137,7 +137,7 @@ impl Default for AiModelInfo {
     }
 }
 
-/// Versioned AI Decision engine configuration (`convient.decision` v1 seam).
+/// Versioned AI Decision engine configuration (`glasstap.decision` v1 seam).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DecisionConfig {

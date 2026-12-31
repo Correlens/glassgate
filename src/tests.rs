@@ -3450,7 +3450,7 @@ async fn test_ai_decision_queue_and_rewrite_suggester_redact_all_secrets() {
                         cap.lock().unwrap().push(body_str.clone());
 
                         let resp_json = if path.contains("/v1/decisions")
-                            || body_str.contains("convient.decision")
+                            || body_str.contains("glasstap.decision")
                         {
                             let inner = serde_json::json!({
                                 "schema_version": 1,
@@ -3471,7 +3471,7 @@ async fn test_ai_decision_queue_and_rewrite_suggester_redact_all_secrets() {
                             });
                             if path.contains("/v1/decisions") {
                                 serde_json::json!({
-                                    "schema_name": "convient.decision",
+                                    "schema_name": "glasstap.decision",
                                     "schema_version": 1,
                                     "id": "dec-mock-1",
                                     "model": "mock-dec-1",
