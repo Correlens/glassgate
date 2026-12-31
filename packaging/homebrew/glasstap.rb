@@ -3,7 +3,7 @@
 class Glasstap < Formula
   desc "Per-process L7 egress inspector, secret-redacting proxy, and AI/MCP decoder"
   homepage "https://correlens.github.io/glasstap/"
-  version "0.5.9"
+  version "0.6.0"
   license "Apache-2.0"
 
   on_macos do

@@ -3,7 +3,7 @@
   "name": "com.correlens/glasstap",
   "title": "Glasstap",
   "description": "Local L7 egress inspector that decodes AI/MCP traffic, redacts secrets in flight, and exposes boundary-isolated inspection tools over Streamable HTTP.",
-  "version": "0.5.9",
+  "version": "0.6.0",
   "websiteUrl": "https://correlens.github.io/glasstap/",
   "repository": {
     "url": "https://github.com/Correlens/glasstap",

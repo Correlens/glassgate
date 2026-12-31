@@ -3,7 +3,12 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
+
+### Added
+
+- **Signed releases & build provenance**: Added `.github/workflows/release.yml` (SHA-pinned Linux/macOS/Windows builds, `SHA256SUMS`, keyless Sigstore `cosign` signing, `actions/attest-build-provenance`, and `verify-release` job), `docs/VERIFY.md`, verifying `install.sh`/`install.ps1`/`gtap update` with Web UI version-diff confirmation and atomic `CAP_NET_ADMIN` preservation, `gtap ca rotate`, and packaging manifests (`flake.nix`, `packaging/`).
+- **File Vault CLI & service polish**: Integrated File Vault into top-level CLI help/tagline, `gtap status`/`service`/`restart`, `install.sh --vault-service`, `install.ps1` vault hints, and the Web UI offline service banner.
 
 ### Fixed
 
@@ -11,7 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 - **Windows `vault unprotect` deadlock (P0-2)**: Added `AdminRequest::DetachVault` with bounded timeouts over the admin pipe/socket so `vault unprotect` disconnects and unregisters the active Cloud Filter sync root via the daemon before restoring plaintext.
 - **`vault start -d` silent false-positive exit (P1-1)**: Added `vault_start_preflight` before spawning `_vault-daemon` and a 3s readiness/liveness poll on `observe.sock` matching the child PID; exits non-zero on failure.
 - **CLI rewrite/template hot-reload enforcement (P1-2)**: `rewrites add/remove/enable/disable` and `templates apply/unapply` now return a non-zero error if a daemon is running and live-reload fails.
-- **Native Windows `install.ps1` (P1-3)**: Default `install.ps1` downloads `glassgate-<tag>-windows-x86_64.exe` + `.sha256`, verifies SHA-256, and installs `glassgate.exe`/`ggate.exe` to `%LOCALAPPDATA%\glassgate\bin`. WSL2 is now opt-in via `-Wsl`. Updated `README.md`.
+- **Native Windows `install.ps1` (P1-3)**: Default `install.ps1` downloads `glasstap-<tag>-windows-x86_64.exe` + `.sha256`, verifies SHA-256 (and cosign when installed), and installs `glasstap.exe`/`gtap.exe` to `%LOCALAPPDATA%\glasstap\bin`. WSL2 is now opt-in via `-Wsl`. Updated `README.md`.
 - **Windows background daemon detach & PID liveness (P1-4)**: Spawn with `DETACHED_PROCESS | CREATE_NO_WINDOW` and null stdio; `pid_is_alive` uses `OpenProcess` + `GetExitCodeProcess == STILL_ACTIVE`; `stop_running_instance` terminates cleanly on Windows.
 - **`sudo` config ownership & read-only vault commands (P2-2)**: `chown_to_effective_user` hands back files created in a parent directory owned by the invoking `SUDO_UID`; `vault status/audit/list/rules` no longer initialize `config.yaml`.
 - **macOS elevation hint (P2-3)**: Uses `sudo mkdir -p /usr/local/bin && sudo install -o root -g wheel -m 0755 ...` on macOS.

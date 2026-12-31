@@ -5,7 +5,7 @@ Activate after the P1 rename to `Correlens/glasstap` and a tagged Windows releas
 1. Create a GitHub PAT with `public_repo` scope for opening PRs to `microsoft/winget-pkgs`, and store it as repository secret `WINGET_TOKEN`.
 2. Generate or update manifests with `wingetcreate`:
    ```powershell
-   wingetcreate new https://github.com/Correlens/glasstap/releases/download/v0.5.9/glasstap-v0.5.9-windows-x86_64.zip
+   wingetcreate new https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-v0.6.0-windows-x86_64.zip
    # Subsequent releases:
    wingetcreate update Correlens.Glasstap `
      --version <VER> `

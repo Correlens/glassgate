@@ -3,7 +3,7 @@
 # Regenerate .SRCINFO with: makepkg --printsrcinfo > .SRCINFO
 
 pkgname=glasstap-bin
-pkgver=0.5.9
+pkgver=0.6.0
 pkgrel=1
 pkgdesc='Per-process L7 egress inspector, secret-redacting proxy, AI/MCP decoder, and File Vault'
 arch=('x86_64' 'aarch64')
