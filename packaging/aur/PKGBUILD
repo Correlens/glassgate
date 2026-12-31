@@ -1,6 +1,7 @@
-# Template for AUR package `glasstap-bin` (activate after P1 rename to Correlens/glasstap).
+# AUR package `glasstap-bin` for Correlens/glasstap.
 # Validate locally on Arch with: namcap PKGBUILD
 # Regenerate .SRCINFO with: makepkg --printsrcinfo > .SRCINFO
+# Refresh SHA-256 values from the GitHub Release `SHA256SUMS` asset on each release.
 
 pkgname=glasstap-bin
 pkgver=0.6.0
@@ -14,9 +15,8 @@ conflicts=('glasstap')
 optdepends=('fuse3: File Vault mount support')
 source_x86_64=("${url}/releases/download/v${pkgver}/glasstap-v${pkgver}-linux-x86_64.tar.gz")
 source_aarch64=("${url}/releases/download/v${pkgver}/glasstap-v${pkgver}-linux-arm64.tar.gz")
-# Replace SKIP with release SHA-256 checksums before pushing to aur.archlinux.org
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
+sha256sums_x86_64=('40762d0994b967cd7b6cb64696ba91c3c57648c86e2dadb277aa1a7f07eaed51')
+sha256sums_aarch64=('d6a929a5ef6aecf4f34a134ebb16f3975750c3a4f9e36f788d93c37a9ab65670')
 
 package() {
   install -Dm755 "${srcdir}/glasstap" "${pkgdir}/usr/bin/glasstap"

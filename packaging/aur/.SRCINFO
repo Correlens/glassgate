@@ -11,8 +11,8 @@ pkgbase = glasstap-bin
 	provides = gtap
 	conflicts = glasstap
 	source_x86_64 = https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-v0.6.0-linux-x86_64.tar.gz
-	sha256sums_x86_64 = SKIP
+	sha256sums_x86_64 = 40762d0994b967cd7b6cb64696ba91c3c57648c86e2dadb277aa1a7f07eaed51
 	source_aarch64 = https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-v0.6.0-linux-arm64.tar.gz
-	sha256sums_aarch64 = SKIP
+	sha256sums_aarch64 = d6a929a5ef6aecf4f34a134ebb16f3975750c3a4f9e36f788d93c37a9ab65670
 
 pkgname = glasstap-bin

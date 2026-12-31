@@ -1,6 +1,6 @@
 # Distribution & Registry Onboarding
 
-Recommended order: complete the **P1 rename (`glasstap` -> `glasstap`)** and **P2 signed releases** *before* publishing to permanent registries (`crates.io` crate names are immutable and first-come).
+Repository rename (`Correlens/glasstap`) and signed release pipeline (`.github/workflows/release.yml`, `docs/VERIFY.md`) are in place. Publish to `crates.io` first once `v0.6.0` is pushed, as crate names are immutable and first-come.
 
 ## Channel readiness
 

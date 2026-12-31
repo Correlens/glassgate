@@ -5,18 +5,21 @@
 <h1 align="center">Glasstap</h1>
 
 <p align="center">
-  <strong>A standalone Rust L7 egress inspector, policy guard, and match-replace proxy by <a href="https://correlens.com">Correlens</a>.</strong>
+  <strong>See every byte a coding agent sends, redact secrets before they leave, and gate sensitive files behind a fail-closed File Vault — per process, one Rust binary by <a href="https://correlens.com">Correlens</a>.</strong>
 </p>
 
 <p align="center">
+  <a href="https://github.com/Correlens/glasstap/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Correlens/glasstap?color=0f6b3f" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0f6b3f.svg" /></a>
   <a href="https://github.com/Correlens/glasstap/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/badge/CI-Rust%20%2B%20Hygiene-15171c.svg" /></a>
+  <a href="docs/VERIFY.md"><img alt="Signed Releases: Cosign + SLSA" src="https://img.shields.io/badge/releases-Cosign%20%2B%20SLSA-15171c.svg" /></a>
   <a href="SECURITY.md"><img alt="Exposure: 127.0.0.1 only" src="https://img.shields.io/badge/exposure-127.0.0.1%20only-15171c.svg" /></a>
 </p>
 
-Glasstap is a single native Rust binary (`glasstap`, short alias `gtap`) for inspecting, gating, rewriting, and recording outbound network traffic on Linux hosts and container sandboxes. It combines an explicit HTTP/SOCKS5 proxy, an isolated `nftables` transparent redirector, `/proc` process attribution, fail-closed domain and URI policies, folder-based AI-era egress templates, modular enable/disable protocol dissectors, in-flight Match & Replace and Find & Block rules, a hot-reloadable DLP scanner, a local Web Inspector, and a boundary-isolated `/mcp` server for coding agents.
+Glasstap is a single native Rust binary (`glasstap`, short alias `gtap`) for inspecting, gating, rewriting, and recording outbound network traffic and protecting sensitive local files. It combines an explicit HTTP/SOCKS5 proxy, an isolated `nftables` transparent redirector, `/proc` process attribution, fail-closed domain and URI policies, folder-based AI-era egress templates, modular enable/disable protocol dissectors, in-flight Match & Replace and Find & Block rules, a hot-reloadable DLP scanner, a cross-platform fail-closed File Vault (`fuse3` / loopback NFSv3 / Windows Cloud Filters), a local Web Inspector, and a boundary-isolated `/mcp` server for coding agents.
 
 - **Interactive Web Demo & Docs**: [correlens.github.io/glasstap](https://correlens.github.io/glasstap/)
+- **Release Verification (SHA-256, Cosign, SLSA)**: [`docs/VERIFY.md`](docs/VERIFY.md)
 - **Built by Correlens**: [correlens.com](https://correlens.com) (Product cyber security & CSMS platform for software-defined vehicles, ITS, drones, e-mobility, and fleets)
 - **Threat Model & Security**: [`SECURITY.md`](SECURITY.md)
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md)
@@ -25,6 +28,8 @@ Glasstap is a single native Rust binary (`glasstap`, short alias `gtap`) for ins
 - **Dissector Folders**: [`dissectors/README.md`](dissectors/README.md)
 - **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - **License & Notice**: [`LICENSE`](LICENSE) (Apache-2.0) · [`NOTICE`](NOTICE)
+
+> **What Glasstap does not do:** Certificate-pinned clients cannot be decrypted and automatically pass through after repeated TLS handshake failures (logged visibly with process attribution); Linux transparent mode and the File Vault daemon require root / `CAP_NET_ADMIN`; macOS and Windows support is younger than Linux; and Glasstap is an egress tap & file gate, not an OS sandbox (pair it with a container sandbox for full process isolation).
 
 > **Educational & Authorized Use Disclaimer**: Glasstap is provided strictly for educational purposes, defensive engineering, local observability, and authorized security testing on systems and networks you own or have explicit written permission to inspect. **Correlens and Glasstap contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.**
 

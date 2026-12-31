@@ -1,8 +1,7 @@
 # Ready-to-enable workflow template.
 # Move to .github/workflows/publish-packages.yml AFTER:
-#   1. Completing P1 rename to Correlens/glasstap (or adjust names below for glasstap).
-#   2. Creating required GitHub secrets: CARGO_REGISTRY_TOKEN, AUR_SSH_PRIVATE_KEY, WINGET_TOKEN, HOMEBREW_TAP_TOKEN.
-#   3. Creating Correlens/homebrew-tap and pushing the AUR package repo once.
+#   1. Creating required GitHub secrets: CARGO_REGISTRY_TOKEN, AUR_SSH_PRIVATE_KEY, WINGET_TOKEN, HOMEBREW_TAP_TOKEN.
+#   2. Publishing the initial `glasstap` release on crates.io, creating `Correlens/homebrew-tap`, and pushing the initial AUR package once.
 
 name: Publish packages
 
