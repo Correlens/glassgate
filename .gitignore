@@ -16,4 +16,5 @@
 .DS_Store
 .agents/
 docs/qa/
+docs/tasks/
 pi-session-*.html
