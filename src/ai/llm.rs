@@ -995,7 +995,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     let raw_args = func.and_then(|f| f.get("arguments"));
                     let arguments = match raw_args {
                         Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
-                        Some(Value::Object(_)) => raw_args.unwrap().clone(),
+                        Some(v @ Value::Object(_)) => v.clone(),
                         _ => json!({}),
                     };
                     tool_calls.push(LlmToolCall {

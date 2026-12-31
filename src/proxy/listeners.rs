@@ -57,7 +57,7 @@ pub(super) async fn handle_socks5_conn(
     {
         let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
         if is_self_control_or_proxy_target(&cfg_snap, &host, port) {
-            warn!("Refused SOCKS5 targeting own Glassgate listener {host}:{port} from {peer}");
+            warn!("Refused SOCKS5 targeting own Glasstap listener {host}:{port} from {peer}");
             stream
                 .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await?;

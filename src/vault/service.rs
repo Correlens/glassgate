@@ -12,7 +12,7 @@ pub fn system_binary_path(slug: &str) -> PathBuf {
     #[cfg(windows)]
     {
         let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
-        PathBuf::from(pf).join("Glassgate").join(format!("{slug}.exe"))
+        PathBuf::from(pf).join("Glasstap").join(format!("{slug}.exe"))
     }
     #[cfg(not(windows))]
     {
@@ -42,28 +42,46 @@ pub fn ensure_root_system_binary(slug: &str) -> Result<PathBuf> {
         fs::create_dir_all(parent)?;
     }
     if src != dst {
-        let tmp = dst.with_extension("install-tmp");
-        fs::copy(&src, &tmp)
-            .with_context(|| format!("copy {} -> {}", src.display(), tmp.display()))?;
+        let tmp = dst.with_extension(format!("install-tmp-{}", uuid::Uuid::new_v4().simple()));
         #[cfg(unix)]
         {
-            use std::os::unix::ffi::OsStrExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
-            if let Ok(c_tmp) = std::ffi::CString::new(tmp.as_os_str().as_bytes()) {
-                unsafe {
-                    libc::chown(c_tmp.as_ptr(), 0, 0);
-                }
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut src_f = fs::File::open(&src)
+                .with_context(|| format!("open {}", src.display()))?;
+            let mut dst_f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o755)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&tmp)
+                .with_context(|| format!("create {}", tmp.display()))?;
+            if let Err(e) = std::io::copy(&mut src_f, &mut dst_f) {
+                drop(dst_f);
+                let _ = fs::remove_file(&tmp);
+                return Err(e).with_context(|| format!("copy {} -> {}", src.display(), tmp.display()));
             }
+            dst_f.set_permissions(fs::Permissions::from_mode(0o755))?;
+            let _ = crate::config::fchown_no_follow(&dst_f, 0, 0);
+            drop(dst_f);
+        }
+        #[cfg(not(unix))]
+        {
+            fs::copy(&src, &tmp)
+                .with_context(|| format!("copy {} -> {}", src.display(), tmp.display()))?;
         }
         #[cfg(windows)]
         if dst.exists() {
             let _ = fs::remove_file(&dst);
         }
-        fs::rename(&tmp, &dst)
-            .with_context(|| format!("atomically install {}", dst.display()))?;
+        if let Err(e) = fs::rename(&tmp, &dst) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("atomically install {}", dst.display()));
+        }
     } else {
         #[cfg(unix)]
-        fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
+        if !crate::config::chmod_no_follow(&dst, 0o755, false) {
+            anyhow::bail!("refusing to chmod symlink or non-file {}", dst.display());
+        }
     }
     Ok(dst)
 }
@@ -179,9 +197,8 @@ pub fn install_vault_service(
         let unit_path = vault_systemd_unit_path(&cfg.brand.slug);
         let unit_name = format!("{}-vault.service", cfg.brand.slug);
         let content = render_vault_systemd_unit(cfg, &bin, observe_gid);
-        fs::write(&unit_path, content)
+        crate::vault::atomic_write_root_file(&unit_path, content.as_bytes(), 0o644)
             .with_context(|| format!("write {}", unit_path.display()))?;
-        fs::set_permissions(&unit_path, fs::Permissions::from_mode(0o644))?;
 
         if let Err(e) = run_service_cmd(
             Command::new("systemctl").arg("daemon-reload"),
@@ -222,9 +239,8 @@ pub fn install_vault_service(
         let label = format!("io.{}.vault", cfg.brand.slug);
         let plist_path = vault_launchd_plist_path(&cfg.brand.slug);
         let content = render_vault_launchd_plist(cfg, &bin, observe_gid);
-        fs::write(&plist_path, content)
+        crate::vault::atomic_write_root_file(&plist_path, content.as_bytes(), 0o644)
             .with_context(|| format!("write {}", plist_path.display()))?;
-        fs::set_permissions(&plist_path, fs::Permissions::from_mode(0o644))?;
 
         // Ensure idempotent reinstall if already loaded.
         let _ = Command::new("launchctl")
@@ -317,5 +333,84 @@ pub fn uninstall_vault_service(cfg: &AppConfig, paths: &AppPaths) -> Result<Stri
     {
         let _ = manifest;
         anyhow::bail!("vault service removal is supported on Linux and macOS only")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VaultServiceStatus {
+    pub installed: bool,
+    #[allow(dead_code)]
+    pub active: bool,
+    pub unit_name: String,
+    #[allow(dead_code)]
+    pub unit_path: Option<String>,
+    pub summary: String,
+}
+
+pub fn probe_vault_service_status(slug: &str) -> VaultServiceStatus {
+    #[cfg(target_os = "linux")]
+    {
+        let unit_name = format!("{slug}-vault.service");
+        let unit_path = vault_systemd_unit_path(slug);
+        if !unit_path.exists() {
+            return VaultServiceStatus {
+                installed: false,
+                active: false,
+                unit_name,
+                unit_path: None,
+                summary: "not installed".to_string(),
+            };
+        }
+        let active = Command::new("systemctl")
+            .args(["is-active", &unit_name])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let state = if active { "active" } else { "inactive" };
+        VaultServiceStatus {
+            installed: true,
+            active,
+            unit_name: unit_name.clone(),
+            unit_path: Some(unit_path.display().to_string()),
+            summary: format!("system ({unit_name}): {state}"),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let label = format!("io.{slug}.vault");
+        let plist_path = vault_launchd_plist_path(slug);
+        if !plist_path.exists() {
+            return VaultServiceStatus {
+                installed: false,
+                active: false,
+                unit_name: label,
+                unit_path: None,
+                summary: "not installed".to_string(),
+            };
+        }
+        let active = Command::new("launchctl")
+            .args(["list", &label])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let state = if active { "loaded" } else { "inactive" };
+        VaultServiceStatus {
+            installed: true,
+            active,
+            unit_name: label.clone(),
+            unit_path: Some(plist_path.display().to_string()),
+            summary: format!("LaunchDaemon ({label}): {state}"),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = slug;
+        VaultServiceStatus {
+            installed: false,
+            active: false,
+            unit_name: String::new(),
+            unit_path: None,
+            summary: "not supported on this OS (run interactively or elevated)".to_string(),
+        }
     }
 }

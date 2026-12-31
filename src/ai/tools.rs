@@ -119,7 +119,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
     vec![
         LlmToolDef {
             name: "query_flows".into(),
-            description: "Search captured live/recent HTTP/HTTPS/WS/gRPC flows in Glassgate's ring buffer without changing the UI filter.".into(),
+            description: "Search captured live/recent HTTP/HTTPS/WS/gRPC flows in Glasstap's ring buffer without changing the UI filter.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -290,7 +290,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "list_all_rules".into(),
-            description: "Read active rules across all Glassgate rule layers: Access Policy (egress.yaml), TLS Bypass (ignore_hosts), Match & Replace (rewrites.yaml), Fingerprints (fingerprints.json), Dissectors (dissector_rules.json), and Semantic AI Rules (semantic_rules.yaml).".into(),
+            description: "Read active rules across all Glasstap rule layers: Access Policy (egress.yaml), TLS Bypass (ignore_hosts), Match & Replace (rewrites.yaml), Fingerprints (fingerprints.json), Dissectors (dissector_rules.json), and Semantic AI Rules (semantic_rules.yaml).".into(),
             parameters: json!({ "type": "object", "properties": {} }),
         },
         LlmToolDef {
@@ -461,7 +461,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "manage_egress_templates".into(),
-            description: "Import an optional egress template plugin, unapply a template from egress.yaml, or add/edit/delete custom egress templates in ~/.config/glassgate/templates/egress/.".into(),
+            description: "Import an optional egress template plugin, unapply a template from egress.yaml, or add/edit/delete custom egress templates in ~/.config/glasstap/templates/egress/.".into(),
             parameters: json!({
                 "type": "object",
                 "required": ["operation", "id"],
@@ -486,7 +486,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "toggle_dissector".into(),
-            description: "Enable or disable a built-in or installed plugin L7 protocol dissector at runtime (persists to ~/.config/glassgate/dissectors/<id>/manifest.json).".into(),
+            description: "Enable or disable a built-in or installed plugin L7 protocol dissector at runtime (persists to ~/.config/glasstap/dissectors/<id>/manifest.json).".into(),
             parameters: json!({
                 "type": "object",
                 "required": ["id", "enabled"],
@@ -498,7 +498,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
         },
         LlmToolDef {
             name: "manage_dissector_plugins".into(),
-            description: "List, install (load), or remove optional L7 dissector plugins (from plugins/dissectors/<id> or a local plugin directory) into ~/.config/glassgate/dissectors/.".into(),
+            description: "List, install (load), or remove optional L7 dissector plugins (from plugins/dissectors/<id> or a local plugin directory) into ~/.config/glasstap/dissectors/.".into(),
             parameters: json!({
                 "type": "object",
                 "required": ["operation"],
@@ -1987,10 +1987,10 @@ pub async fn run_agent_chat_with_events(
         }
 
     let sys_prompt = format!(
-        "You are the Glassgate AI Analyst & Harness Controller.\n\
+        "You are the Glasstap AI Analyst & Harness Controller.\n\
 {PROMPT_INJECTION_GUARD_SYSTEM}\n\
 {ctx_summary}\n\n\
-You control Glassgate through its published tools:\n\
+You control Glasstap through its published tools:\n\
 - Use `set_live_filter` / `clear_live_filter` when the user asks to filter or show specific Live Traffic (this filters both existing and newly streaming packets in the UI).\n\
 - Use `highlight_flows` / `pcap_highlight_frames` to visually mark interesting, anomalous, or matching packets for analysis.\n\
 - Use `get_flow_detail` / `pcap_query_frames` / `pcap_get_frame` when inspecting packets or PCAP frames.\n\

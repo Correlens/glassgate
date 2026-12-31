@@ -30,49 +30,49 @@ pub struct RouterArgs {
     /// Transparent proxy listen address (e.g. 0.0.0.0:8080)
     #[arg(
         long,
-        env = "GLASSGATE_LISTEN_TRANSPARENT",
+        env = "GLASSTAP_LISTEN_TRANSPARENT",
         default_value = DEFAULT_LISTEN_TRANSPARENT
     )]
     pub listen_transparent: String,
 
     /// Directory holding Root CA cert/key (`mitmproxy-ca-cert.pem`, `ca.crt`, `ca.key`)
-    #[arg(long, env = "GLASSGATE_CA_DIR", default_value = "/glassgate-ca")]
+    #[arg(long, env = "GLASSTAP_CA_DIR", default_value = "/glasstap-ca")]
     pub ca_dir: PathBuf,
 
     /// Append-only NDJSON flow output path
     #[arg(
         long,
-        env = "GLASSGATE_FLOWS_JSONL",
+        env = "GLASSTAP_FLOWS_JSONL",
         default_value = "/captures/flows.jsonl"
     )]
     pub flows_jsonl: PathBuf,
 
     /// Comma-separated hostnames/patterns to splice without TLS termination (SNI passthrough)
-    #[arg(long, env = "GLASSGATE_IGNORE_HOSTS")]
+    #[arg(long, env = "GLASSTAP_IGNORE_HOSTS")]
     pub ignore_hosts: Option<String>,
 
     /// Per-host upstream mTLS client identity: HOST=CERT_PEM:KEY_PEM. Repeatable;
     /// env var accepts `;`-separated specs.
     #[arg(
         long = "upstream-client-cert",
-        env = "GLASSGATE_UPSTREAM_CLIENT_CERTS",
+        env = "GLASSTAP_UPSTREAM_CLIENT_CERTS",
         value_delimiter = ';',
         action = clap::ArgAction::Append
     )]
     pub upstream_client_certs: Vec<String>,
 
     /// Number of TLS interception failures before auto-promoting host to session_passthrough
-    #[arg(long, env = "GLASSGATE_TLS_FAIL_THRESHOLD", default_value_t = 3)]
+    #[arg(long, env = "GLASSTAP_TLS_FAIL_THRESHOLD", default_value_t = 3)]
     pub tls_fail_threshold: u32,
 
     /// Optional UDP+TCP DNS forwarder listen address (e.g. 0.0.0.0:53)
-    #[arg(long, env = "GLASSGATE_DNS_LISTEN")]
+    #[arg(long, env = "GLASSTAP_DNS_LISTEN")]
     pub dns_listen: Option<String>,
 
     /// Accept self-signed upstream TLS certs (ONLY for netsim/INetSim mode)
     #[arg(
         long,
-        env = "GLASSGATE_UPSTREAM_INSECURE",
+        env = "GLASSTAP_UPSTREAM_INSECURE",
         action = clap::ArgAction::SetTrue,
         default_value_t = false,
         value_parser = clap::builder::BoolishValueParser::new()
@@ -82,7 +82,7 @@ pub struct RouterArgs {
     /// Splice all TCP/TLS connections raw without MITM
     #[arg(
         long,
-        env = "GLASSGATE_RAW_TCP",
+        env = "GLASSTAP_RAW_TCP",
         action = clap::ArgAction::SetTrue,
         default_value_t = false,
         value_parser = clap::builder::BoolishValueParser::new()
@@ -92,7 +92,7 @@ pub struct RouterArgs {
     /// Inspect plain HTTP and splice TLS with tls_passthrough=true
     #[arg(
         long,
-        env = "GLASSGATE_HTTP_ONLY",
+        env = "GLASSTAP_HTTP_ONLY",
         action = clap::ArgAction::SetTrue,
         default_value_t = false,
         value_parser = clap::builder::BoolishValueParser::new()
@@ -618,6 +618,7 @@ pub async fn run_router(args: RouterArgs) -> Result<()> {
         upstream_client_certs: rcfg.upstream_client_certs.clone(),
         upstream_insecure: rcfg.upstream_insecure,
         auto_passthrough_on_tls_error: rcfg.tls_fail_threshold > 0,
+        tls_fail_threshold: rcfg.tls_fail_threshold,
         logging_mode: LoggingMode::Memory,
         socket_mark: 0,
         ..Default::default()
@@ -675,7 +676,7 @@ pub async fn run_router(args: RouterArgs) -> Result<()> {
     ));
 
     info!(
-        "glassgate router listening on {} (ca_dir={}, flows_jsonl={}, mode={:?}, tls_fail_threshold={}, upstream_insecure={})",
+        "glasstap router listening on {} (ca_dir={}, flows_jsonl={}, mode={:?}, tls_fail_threshold={}, upstream_insecure={})",
         rcfg.listen_transparent,
         rcfg.ca_dir.display(),
         flows_writer.path().display(),

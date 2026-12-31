@@ -1,13 +1,38 @@
 [package]
-name = "glassgate"
+name = "glasstap"
 version = "0.5.9"
 rust-version = "1.91"
 edition = "2024"
-description = "High-throughput standalone L7 egress inspector, policy guard, and match-replace proxy"
+description = "L7 egress inspector, policy/rewrite proxy, AI & DNS guard, and fail-closed File Vault"
 license = "Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/Correlens/glasstap"
+homepage = "https://correlens.github.io/glasstap/"
+keywords = ["proxy", "egress", "mitm", "ai-agents", "firewall"]
+categories = ["command-line-utilities", "network-programming"]
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/build.rs",
+    "/brand.toml",
+    "/VERSION",
+    "/CHANGELOG.md",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE",
+    "/install.sh",
+    "src/**",
+    "skills/**",
+    "assets/static/**",
+    "assets/schemas/**",
+    "templates/egress/**",
+    "dissectors/**",
+    "plugins/dissectors/**",
+    "plugins/templates/egress/**",
+]
 
 [[bin]]
-name = "glassgate"
+name = "glasstap"
 path = "src/main.rs"
 
 [dependencies]

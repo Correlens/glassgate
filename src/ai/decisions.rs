@@ -1024,7 +1024,7 @@ impl DecisionProvider for OpenAiDecisionProvider {
         let parsed: Value = match msg.get("content") {
             Some(Value::String(s)) => serde_json::from_str(s)
                 .map_err(|e| err(format!("OpenAI message content is not valid JSON: {e}")))?,
-            Some(Value::Object(_)) => msg.get("content").unwrap().clone(),
+            Some(v @ Value::Object(_)) => v.clone(),
             _ => return Err(err("OpenAI message content is missing".into())),
         };
         let answers = validate_batch_reply(self.id(), &parsed, &req.questions, true)?;
@@ -1121,7 +1121,7 @@ impl DecisionProvider for CloudflareDecisionProvider {
             .and_then(|v| v.as_object())
             .ok_or_else(|| err("Cloudflare response missing 'result' object".into()))?;
         let parsed: Value = match result.get("response") {
-            Some(Value::Object(_)) => result.get("response").unwrap().clone(),
+            Some(v @ Value::Object(_)) => v.clone(),
             Some(Value::String(s)) => serde_json::from_str(s)
                 .map_err(|e| err(format!("Cloudflare result.response is not valid JSON: {e}")))?,
             _ => return Err(err("Cloudflare result.response missing or invalid".into())),
@@ -1695,7 +1695,7 @@ pub async fn probe_decision_eval(
 ) -> DecisionProbeResult {
     let state = custom_state.unwrap_or_else(|| {
         json!({
-            "probe": "glassgate_healthcheck",
+            "probe": "glasstap_healthcheck",
             "request": {
                 "method": "GET",
                 "host": "api.github.com",

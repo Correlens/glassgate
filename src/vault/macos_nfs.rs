@@ -552,7 +552,7 @@ pub async fn mount_macos_vault(
         .args(["-o", &opts, "127.0.0.1:/"])
         .arg(&vault.mount_path)
         .output()
-        .context("invoke /sbin/mount_nfs for Glassgate File Vault")?;
+        .context("invoke /sbin/mount_nfs for Glasstap File Vault")?;
     if !out.status.success() {
         handle.abort();
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();

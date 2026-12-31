@@ -14,7 +14,7 @@ pub const APP_GIT_HASH: &str = env!("APP_GIT_HASH");
 pub const APP_BUILD_DATE: &str = env!("APP_BUILD_DATE");
 pub const CHANGELOG_MD: &str = include_str!("../CHANGELOG.md");
 pub const README_MD: &str = include_str!("../README.md");
-pub const SKILL_MD: &str = include_str!("../skills/glassgate.md");
+pub const SKILL_MD: &str = include_str!("../skills/glasstap.md");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Brand {
@@ -32,10 +32,7 @@ impl Default for Brand {
     fn default() -> Self {
         let prefix = DEFAULT_ENV_PREFIX;
         let env_or = |suffix: &str, fallback: &str| {
-            std::env::var(format!("{prefix}_{suffix}"))
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| fallback.to_string())
+            env_var_with_prefix(prefix, suffix).unwrap_or_else(|| fallback.to_string())
         };
         Self {
             app_name: env_or("APP_NAME", DEFAULT_APP_NAME),
@@ -104,4 +101,15 @@ fn pad_right(s: &str, width: usize) -> String {
         chars.push(' ');
     }
     chars.into_iter().collect()
+}
+
+pub fn env_var_with_prefix(prefix: &str, suffix: &str) -> Option<String> {
+    let key = format!("{prefix}_{suffix}");
+    std::env::var(&key)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+}
+
+pub fn env_var(suffix: &str) -> Option<String> {
+    env_var_with_prefix(DEFAULT_ENV_PREFIX, suffix)
 }

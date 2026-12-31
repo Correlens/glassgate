@@ -60,7 +60,24 @@ pub fn pid_is_alive(pid: u32) -> bool {
         }
         !is_zombie_process(pid)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok != 0 && code == (STILL_ACTIVE as u32)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }
@@ -93,29 +110,41 @@ fn is_zombie_process(pid: u32) -> bool {
 
 /// Verify `/proc/<pid>` looks like our binary (guards against recycled OS PIDs).
 fn pid_matches_instance(pid: u32, expected_exe: &str, slug: &str, alias: &str) -> bool {
-    if let Ok(exe_path) = fs::read_link(format!("/proc/{pid}/exe")) {
-        let exe_s = exe_path.display().to_string();
-        if !expected_exe.is_empty() && (exe_s == expected_exe || exe_s.starts_with(expected_exe)) {
-            return true;
+    #[cfg(windows)]
+    {
+        let _ = (expected_exe, slug, alias);
+        pid_is_alive(pid)
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(exe_path) = fs::read_link(format!("/proc/{pid}/exe")) {
+            let exe_s = exe_path.display().to_string();
+            if !expected_exe.is_empty() && (exe_s == expected_exe || exe_s.starts_with(expected_exe))
+            {
+                return true;
+            }
+            let lower = exe_s.to_ascii_lowercase();
+            if lower.contains(&slug.to_ascii_lowercase())
+                || lower.contains(&alias.to_ascii_lowercase())
+            {
+                return true;
+            }
+            return false;
         }
-        let lower = exe_s.to_ascii_lowercase();
-        if lower.contains(&slug.to_ascii_lowercase()) || lower.contains(&alias.to_ascii_lowercase())
+        if let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) {
+            let text = String::from_utf8_lossy(&cmdline).to_ascii_lowercase();
+            if text.contains(&slug.to_ascii_lowercase())
+                || text.contains(&alias.to_ascii_lowercase())
+            {
+                return true;
+            }
+        }
+        // On macOS or when /proc/<pid>/exe isn't readable, fall back to `ps` or pid_is_alive.
+        if let Ok(out) = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            && out.status.success()
         {
-            return true;
-        }
-        return false;
-    }
-    if let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) {
-        let text = String::from_utf8_lossy(&cmdline).to_ascii_lowercase();
-        if text.contains(&slug.to_ascii_lowercase()) || text.contains(&alias.to_ascii_lowercase()) {
-            return true;
-        }
-    }
-    // On macOS or when /proc/<pid>/exe isn't readable, fall back to `ps` or pid_is_alive.
-    if let Ok(out) = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output()
-        && out.status.success() {
             let comm = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
             if !comm.trim().is_empty() {
                 return comm.contains(&slug.to_ascii_lowercase())
@@ -123,7 +152,8 @@ fn pid_matches_instance(pid: u32, expected_exe: &str, slug: &str, alias: &str) -
                     || expected_exe.to_ascii_lowercase().contains(comm.trim());
             }
         }
-    pid_is_alive(pid)
+        pid_is_alive(pid)
+    }
 }
 
 pub fn read_running_instance(paths: &AppPaths, cfg: &AppConfig) -> Option<InstanceInfo> {
@@ -458,7 +488,7 @@ pub fn probe_service_status(cfg: &AppConfig) -> ServiceStatus {
     }
 }
 
-/// Guards `start` against duplicate Glassgate instances (PID lock or active systemd service),
+/// Guards `start` against duplicate Glasstap instances (PID lock or active systemd service),
 /// and optionally fails on an occupied UI port when `strict_ports` is requested.
 pub fn check_start_conflict(cfg: &AppConfig, paths: &AppPaths, strict_ports: bool) -> Result<()> {
     let alias = &cfg.brand.cli_alias;
@@ -590,6 +620,37 @@ pub fn stop_running_instance(cfg: &AppConfig, paths: &AppPaths) -> Result<String
             }
             if pid_is_alive(inst.pid) {
                 anyhow::bail!("Process {} did not exit after SIGTERM + SIGKILL.", inst.pid);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if pid_is_alive(inst.pid) {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+            unsafe {
+                let handle = OpenProcess(PROCESS_TERMINATE, 0, inst.pid);
+                if handle.is_null() {
+                    anyhow::bail!(
+                        "Failed to open PID {} ({}) to stop (run as Administrator if started elevated)",
+                        inst.pid,
+                        inst.exe
+                    );
+                }
+                let ok = TerminateProcess(handle, 0);
+                CloseHandle(handle);
+                if ok == 0 && pid_is_alive(inst.pid) {
+                    anyhow::bail!("TerminateProcess failed for PID {} ({}).", inst.pid, inst.exe);
+                }
+            }
+            for _ in 0..40 {
+                if !pid_is_alive(inst.pid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if pid_is_alive(inst.pid) {
+                anyhow::bail!("Process {} did not exit after TerminateProcess.", inst.pid);
             }
         }
     }
@@ -736,7 +797,7 @@ pub fn spawn_background_daemon(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        log_opts.mode(0o600);
+        log_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let log_file = log_opts
         .open(&paths.daemon_log)
@@ -759,18 +820,35 @@ pub fn spawn_background_daemon(
         .env(format!("{}_DAEMON_MODE", cfg.brand.env_prefix), "daemon")
         .env_remove("INVOCATION_ID")
         .env_remove("JOURNAL_STREAM")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(log_err));
+        .stdin(Stdio::null());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        cmd.stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err));
         unsafe {
             cmd.pre_exec(|| {
                 let _ = libc::setsid();
                 Ok(())
             });
         }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Daemon opens paths.daemon_log directly via TeeLogWriter when *_DAEMON_MODE=daemon;
+        // null stdio prevents inheriting parent PowerShell capture pipes.
+        let _ = (log_file, log_err);
+        cmd.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        cmd.stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err));
     }
     for a in extra_start_args {
         cmd.arg(a);
@@ -966,7 +1044,7 @@ impl TeeLogWriter {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            log_opts.mode(0o600);
+            log_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
         let opened = log_opts.open(log_path).ok();
         #[cfg(unix)]

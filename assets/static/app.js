@@ -1,10 +1,10 @@
 (() => {
   'use strict';
 
-  const TOKEN_KEY = 'glassgate_token';
-  const THEME_KEY = 'glassgate_theme';
-  const SCALE_KEY = 'glassgate_scale';
-  const SB_COLLAPSED_KEY = 'glassgate_sb_collapsed';
+  const TOKEN_KEY = 'glasstap_token';
+  const THEME_KEY = 'glasstap_theme';
+  const SCALE_KEY = 'glasstap_scale';
+  const SB_COLLAPSED_KEY = 'glasstap_sb_collapsed';
 
   const VIEW_META = {
     live: {
@@ -65,11 +65,11 @@
   const MANIFEST_KIND_TIPS = {
     system_ca: {
       title: 'System Root CA Trust (system_ca)',
-      body: 'This means Glassgate installed its local Root CA certificate into your host trust store (/usr/local/share/ca-certificates) so CLI tools and OS libraries trust inspected HTTPS connections. Completely reversible via "Untrust CA" or "ggate uninstall".',
+      body: 'This means Glasstap installed its local Root CA certificate into your host trust store (/usr/local/share/ca-certificates) so CLI tools and OS libraries trust inspected HTTPS connections. Completely reversible via "Untrust CA" or "gtap uninstall".',
     },
     browser_ca: {
       title: 'Browser NSS Root CA Trust (browser_ca)',
-      body: 'Glassgate imported its local Root CA into this browser NSS certificate database (cert9.db via certutil) so Chrome, Brave, Chromium, or Firefox trust inspected HTTPS traffic. Completely reversible via "Untrust CA" or "ggate uninstall".',
+      body: 'Glasstap imported its local Root CA into this browser NSS certificate database (cert9.db via certutil) so Chrome, Brave, Chromium, or Firefox trust inspected HTTPS traffic. Completely reversible via "Untrust CA" or "gtap uninstall".',
     },
     firewall: {
       title: 'Isolated Kernel Firewall Table (firewall)',
@@ -77,11 +77,11 @@
     },
     binary: {
       title: 'Installed Binary (binary)',
-      body: 'The compiled glassgate executable installed via "ggate install". Removed cleanly during "ggate uninstall".',
+      body: 'The compiled glasstap executable installed via "gtap install". Removed cleanly during "gtap uninstall".',
     },
     symlink: {
       title: 'CLI Alias Symlink (symlink)',
-      body: 'Short command alias symlink (e.g. "ggate" -> "glassgate") so you can run shorter commands in your terminal.',
+      body: 'Short command alias symlink (e.g. "gtap" -> "glasstap") so you can run shorter commands in your terminal.',
     },
     completion: {
       title: 'Shell Completion (completion)',
@@ -89,11 +89,11 @@
     },
     shell_block: {
       title: 'Shell Helper Block (shell_block)',
-      body: 'Guarded alias block (# >>> glassgate >>>) added to ~/.bash_aliases. Removed cleanly without touching your other aliases.',
+      body: 'Guarded alias block (# >>> glasstap >>>) added to ~/.bash_aliases. Removed cleanly without touching your other aliases.',
     },
     systemd_unit: {
       title: 'Systemd Service Unit (systemd_unit)',
-      body: 'Background service unit file so Glassgate can run automatically on login or boot.',
+      body: 'Background service unit file so Glasstap can run automatically on login or boot.',
     },
     polkit_policy: {
       title: 'Polkit Desktop Policy (polkit_policy)',
@@ -117,11 +117,11 @@
     },
     openrc_service: {
       title: 'OpenRC Service Script (openrc_service)',
-      body: 'Linux OpenRC init script (/etc/init.d/glassgate) for Alpine/Gentoo/Artix autostart. Removed cleanly via uninstall.',
+      body: 'Linux OpenRC init script (/etc/init.d/glasstap) for Alpine/Gentoo/Artix autostart. Removed cleanly via uninstall.',
     },
     runit_service: {
       title: 'runit Service Directory (runit_service)',
-      body: 'Linux runit supervision directory (/etc/sv/glassgate) for Void/Artix autostart. Removed cleanly via uninstall.',
+      body: 'Linux runit supervision directory (/etc/sv/glasstap) for Void/Artix autostart. Removed cleanly via uninstall.',
     },
     cron_job: {
       title: 'Cron @reboot Entry (cron_job)',
@@ -131,7 +131,7 @@
 
   const state = {
     token: '',
-    brand: { app_name: 'Glassgate', cli_alias: 'ggate', version: '0.1.0' },
+    brand: { app_name: 'Glasstap', cli_alias: 'gtap', version: '0.1.0' },
     meta: null,
     activeTab: 'live',
     policySubtab: 'access',
@@ -374,6 +374,8 @@
 
   function hideTip(force) {
     if (tipState.pinnedBtn && !force) return;
+    clearTimeout(tipState.hoverTimer);
+    tipState.hoverTimer = null;
     if (tipState.pinnedBtn) {
       tipState.pinnedBtn.classList.remove('tip-pinned');
       tipState.pinnedBtn = null;
@@ -1102,7 +1104,7 @@
   function openSecurityPostureModal() {
     const st = state.lastControlStatus;
     const meta = state.meta;
-    const cli = state.brand.cli_alias || 'ggate';
+    const cli = state.brand.cli_alias || 'gtap';
     const ca = st && st.ca_trust;
     const caLabel = ca
       ? `OS: ${ca.system_ca_installed ? 'Trusted' : 'Not installed'} · Browsers: ${(ca.trusted_nss_stores || []).length}/${(ca.trusted_nss_stores || []).length + (ca.untrusted_nss_stores || []).length}`
@@ -1246,7 +1248,7 @@
       if (meta.paths) {
         if ($('control-config-file-path')) $('control-config-file-path').textContent = meta.paths.config_file || 'config.yaml';
         if ($('cc-cmd-docker-ca') && meta.paths.ca_cert) {
-          const slug = state.brand?.slug || 'glassgate';
+          const slug = state.brand?.slug || 'glasstap';
           $('cc-cmd-docker-ca').textContent = `docker cp ${meta.paths.ca_cert} <container>:/usr/local/share/ca-certificates/${slug}-ca.crt && docker exec -u 0 <container> update-ca-certificates`;
         }
         $('policy-file-path').textContent = meta.paths.policy_file || 'egress.yaml';
@@ -1430,7 +1432,7 @@
     const cliHint = $('cc-dns-creds-cli');
     if (!startBtn || !stopBtn) return;
 
-    if (cliHint) cliHint.textContent = `${state.brand.cli_alias || 'ggate'} dns creds`;
+    if (cliHint) cliHint.textContent = `${state.brand.cli_alias || 'gtap'} dns creds`;
 
     if (state.dns.container_managed) {
       startBtn.disabled = true;
@@ -1697,6 +1699,9 @@
       if ($('cc-auto-passthrough')) {
         $('cc-auto-passthrough').checked = st.auto_passthrough_on_tls_error !== false;
       }
+      if ($('cc-tls-fail-threshold') && Number.isInteger(st.tls_fail_threshold)) {
+        $('cc-tls-fail-threshold').value = String(st.tls_fail_threshold);
+      }
       const spHosts = st.session_passthrough_hosts || (st.proxy && st.proxy.session_passthrough_hosts) || [];
       if ($('cc-session-bypass-row')) {
         $('cc-session-bypass-row').classList.toggle('hidden', spHosts.length === 0);
@@ -1733,7 +1738,7 @@
           }
           const tipInfo = MANIFEST_KIND_TIPS[e.kind] || {
             title: `Tracked Alteration (${e.kind})`,
-            body: `Recorded in manifest.json so ${state.brand?.app_name || 'Glassgate'} can revert or uninstall it cleanly.`,
+            body: `Recorded in manifest.json so ${state.brand?.app_name || 'Glasstap'} can revert or uninstall it cleanly.`,
           };
           wrap.appendChild(makeInfoTip(tipInfo.title, tipInfo.body));
           tdK.appendChild(wrap);
@@ -2070,7 +2075,7 @@
       deepBtn.style.marginLeft = 'auto';
       if (!sharkdAvail) {
         deepBtn.disabled = true;
-        deepBtn.title = 'Wireshark sharkd not installed on host. Glassgate remains 100% functional via Tier 1 Rust dissectors. Install via `sudo apt install tshark` (see System Doctor).';
+        deepBtn.title = 'Wireshark sharkd not installed on host. Glasstap remains 100% functional via Tier 1 Rust dissectors. Install via `sudo apt install tshark` (see System Doctor).';
       }
       const tier2Container = el('div', 'mt-12');
       deepBtn.onclick = () => withButtonLoading(deepBtn, 'Running sharkd...', async () => {
@@ -2548,7 +2553,7 @@
     const summaryBox = el('div', 'confirm-summary-box');
     const badgeRow = el('div', 'btn-row wrap');
     badgeRow.appendChild(el('span', 'badge badge-purple', actionType || 'STATE ALTERATION'));
-    badgeRow.appendChild(el('span', 'badge badge-primary', `Module: ${targetModule || (state.brand?.app_name || 'Glassgate')}`));
+    badgeRow.appendChild(el('span', 'badge badge-primary', `Module: ${targetModule || (state.brand?.app_name || 'Glasstap')}`));
     if (targetFile) badgeRow.appendChild(el('code', 'file-path-val', targetFile));
     summaryBox.appendChild(badgeRow);
     if (summaryText) summaryBox.appendChild(el('div', '', summaryText));
@@ -4529,7 +4534,7 @@
 
     const intro = el('div', 'confirm-summary-box');
     intro.appendChild(el('strong', '', 'Topic-Driven Match & Act Rule Generator (Secrets Redacted)'));
-    intro.appendChild(el('div', 'muted', 'Describe a security, privacy, or protocol-rewriting goal. Glassgate validates the AI response against the strict RewriteRule JSON schema and stages all generated rules in an INACTIVE state (grouped & highlighted together) so you can inspect and explicitly activate them.'));
+    intro.appendChild(el('div', 'muted', 'Describe a security, privacy, or protocol-rewriting goal. Glasstap validates the AI response against the strict RewriteRule JSON schema and stages all generated rules in an INACTIVE state (grouped & highlighted together) so you can inspect and explicitly activate them.'));
     mb.appendChild(intro);
 
     const form = el('div', 'form-grid');
@@ -5053,7 +5058,7 @@
     if (!state.aiChatMessages.length) {
       const empty = el('div', 'muted');
       empty.style.padding = '12px 4px';
-      empty.textContent = `Ask the AI Analyst anything about live traffic, selected flows, or PCAP captures. The model invokes ${state.brand?.app_name || 'Glassgate'} tools directly to filter, highlight, analyze patterns, replay requests, or create rules.`;
+      empty.textContent = `Ask the AI Analyst anything about live traffic, selected flows, or PCAP captures. The model invokes ${state.brand?.app_name || 'Glasstap'} tools directly to filter, highlight, analyze patterns, replay requests, or create rules.`;
       box.appendChild(empty);
       return;
     }
@@ -5947,6 +5952,35 @@
     });
   }
 
+  function showUpdateConfirmModal(res) {
+    return new Promise((resolve) => {
+      const existing = document.getElementById('update-confirm-modal');
+      if (existing) existing.remove();
+      const backdrop = el('div', 'modal-backdrop');
+      backdrop.id = 'update-confirm-modal';
+      const card = el('div', 'modal-card');
+      card.style.maxWidth = '460px';
+      card.appendChild(el('h2', 'modal-title', `Confirm Upgrade to v${res.latest_version}`));
+      card.appendChild(el('p', 'subtle', `Upgrade ${state.brand?.app_name || 'Glasstap'} from v${res.current_version} to v${res.latest_version}? Verifies SHA-256 (and cosign signature when cosign is installed) before replacing the binary.`));
+      const row = el('div', 'btn-row mt-12');
+      row.style.justifyContent = 'flex-end';
+      const cancelBtn = el('button', 'btn btn-sm', 'Cancel');
+      cancelBtn.type = 'button';
+      const okBtn = el('button', 'btn btn-sm btn-primary', `Install v${res.latest_version}`);
+      okBtn.type = 'button';
+      const done = (v) => { backdrop.remove(); resolve(v); };
+      cancelBtn.onclick = () => done(false);
+      okBtn.onclick = () => done(true);
+      backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) done(false); });
+      row.appendChild(cancelBtn);
+      row.appendChild(okBtn);
+      card.appendChild(row);
+      backdrop.appendChild(card);
+      document.body.appendChild(backdrop);
+      okBtn.focus();
+    });
+  }
+
   function renderUpdateResult(res) {
     const box = $('about-update-status');
     box.textContent = '';
@@ -5964,11 +5998,14 @@
     if (hasUpdate && !state.isContainerRuntime) {
       const upBtn = el('button', 'btn btn-xs btn-primary', `Upgrade to v${res.latest_version}`);
       upBtn.type = 'button';
-      upBtn.onclick = () => withButtonLoading(upBtn, 'Upgrading...', async () => {
+      upBtn.onclick = async () => {
+        const confirmed = await showUpdateConfirmModal(res);
+        if (!confirmed) return;
+        withButtonLoading(upBtn, 'Upgrading...', async () => {
         try {
           const out = await api('/api/update/apply', { method: 'POST', body: {} });
           box.className = 'status-banner ok';
-          box.textContent = `${out.message || `Upgraded to v${out.version}.`} Restart the daemon (ggate restart) to load v${out.version}.`;
+          box.textContent = `${out.message || `Upgraded to v${out.version}.`} Restart the daemon (gtap restart) to load v${out.version}.`;
           $('tab-about-update-dot').classList.add('hidden');
           toast(`Upgraded to v${out.version} (SHA-256 verified)`);
         } catch (e) {
@@ -5976,6 +6013,7 @@
           box.textContent = `Upgrade failed: ${e.message}`;
         }
       });
+      };
       box.appendChild(upBtn);
     }
     if (res.release_url) {
@@ -6086,6 +6124,7 @@
 
   function switchTab(name) {
     if (!VIEW_META[name]) name = 'live';
+    hideTip(true);
     state.activeTab = name;
     setMobileSidebar(false);
     document.querySelectorAll('.tab-btn').forEach((b) => {
@@ -6823,7 +6862,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${state.brand.slug || 'glassgate'}-ca.crt`;
+      a.download = `${state.brand.slug || 'glasstap'}-ca.crt`;
       a.click();
       URL.revokeObjectURL(url);
     };
@@ -7079,6 +7118,7 @@
               transparent_ports: parsedPorts.length ? parsedPorts : [80, 443],
               transparent_all_ports: Boolean($('cc-transparent-all-ports').checked),
               auto_passthrough_on_tls_error: Boolean($('cc-auto-passthrough').checked),
+              ...( $('cc-tls-fail-threshold') ? { tls_fail_threshold: Math.max(0, Math.min(20, Number($('cc-tls-fail-threshold').value) || 0)) } : {} ),
             },
           });
           msgEl.className = 'status-banner ok mt-12';
@@ -8009,7 +8049,7 @@
     if (pendingBanner) {
       if (pending > 0) {
         pendingBanner.className = 'status-banner warn mb-12';
-        pendingBanner.textContent = `${pending} pending file access request(s) waiting for human approval. Run \`ggate vault panel\` (isolated :${st.ui_port || 8091} console) or \`ggate vault watch\` (headless terminal) to approve or deny.`;
+        pendingBanner.textContent = `${pending} pending file access request(s) waiting for human approval. Run \`gtap vault panel\` (isolated :${st.ui_port || 8091} console) or \`gtap vault watch\` (headless terminal) to approve or deny.`;
       } else {
         pendingBanner.className = 'status-banner hidden mb-12';
       }
@@ -8029,7 +8069,7 @@
     if (offBanner) {
       if (!available) {
         offBanner.className = 'status-banner warn mb-12';
-        offBanner.textContent = `File Vault daemon is not running. Start it with \`${(payload && payload.cli_hint) || 'ggate vault start -d'}\` (root/admin). Protected 0700 / AEAD backing stores stay fail-closed while stopped.`;
+        offBanner.textContent = `File Vault daemon is not running (separate root/admin privilege plane). Install & start the persistent service with \`${(payload && payload.cli_hint) || 'sudo gtap vault service install'}\` (or run \`gtap vault start -d\` for an ephemeral session). Protected 0700 / AEAD backing stores stay fail-closed while stopped.`;
       } else {
         offBanner.className = 'status-banner hidden mb-12';
       }
@@ -8040,7 +8080,7 @@
     tbody.textContent = '';
     if (!vaults.length) {
       const tr = document.createElement('tr');
-      const td = el('td', 'subtle', 'No protected files or folders registered yet. Pick a file or folder above or run `ggate vault protect <path>`.');
+      const td = el('td', 'subtle', 'No protected files or folders registered yet. Pick a file or folder above or run `gtap vault protect <path>`.');
       td.colSpan = 8;
       tr.appendChild(td);
       tbody.appendChild(tr);

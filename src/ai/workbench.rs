@@ -88,16 +88,16 @@ impl LlmTelemetryMeta {
         let pretty = serde_json::to_string_pretty(synthesized_json).unwrap_or_default();
         Self {
             source: "heuristic_fallback".to_string(),
-            provider_name: format!("Local Glassgate Engine ({note})"),
+            provider_name: format!("Local Glasstap Engine ({note})"),
             api: cfg.api,
             model: if cfg.default_model.trim().is_empty() {
-                "glassgate-local-v2".to_string()
+                "glasstap-local-v2".to_string()
             } else {
                 format!("{} (offline fallback)", cfg.default_model)
             },
             latency_ms: 1,
             http_status: Some(200),
-            request_url: "local://glassgate-engine".to_string(),
+            request_url: "local://glasstap-engine".to_string(),
             usage: None,
             thinking: None,
             raw_text: pretty,
@@ -387,7 +387,7 @@ impl std::fmt::Display for AiContractError {
 
 impl std::error::Error for AiContractError {}
 
-/// Strictly validates a raw LLM JSON response against the Glassgate Batch Rewrite Rule Contract.
+/// Strictly validates a raw LLM JSON response against the Glasstap Batch Rewrite Rule Contract.
 /// Every rule is validated via `normalize_rule` and forced into `enabled: false` (staged state).
 pub fn parse_and_validate_batch_rules(
     raw_text: &str,
@@ -530,7 +530,7 @@ pub fn synthesize_topic_rules_fallback(
             part: "body".to_string(),
             match_type: "regex".to_string(),
             pattern: r#""(api_key|access_token|refresh_token|secret|token)"\s*:\s*"[^"]+""#.to_string(),
-            replacement: r#""$1":"[REDACTED_BY_GLASSGATE]""#.to_string(),
+            replacement: r#""$1":"[REDACTED_BY_GLASSTAP]""#.to_string(),
             case_sensitive: false,
             max_replacements: 0,
             process: proc_s.clone(),
@@ -556,7 +556,7 @@ pub fn synthesize_topic_rules_fallback(
             part: "headers".to_string(),
             match_type: "regex".to_string(),
             pattern: r"User-Agent:\s*[^\r\n]+".to_string(),
-            replacement: "User-Agent: Glassgate-PrivateClient/1.0".to_string(),
+            replacement: "User-Agent: Glasstap-PrivateClient/1.0".to_string(),
             case_sensitive: false,
             max_replacements: 1,
             process: proc_s.clone(),
@@ -640,7 +640,7 @@ pub async fn generate_topic_rules_batch(
     let proc_s = process_hint.unwrap_or("").trim();
 
     let sys_prompt = format!(
-        "You are an expert L7 proxy security engineer building Match & Replace rules for Glassgate.\n\
+        "You are an expert L7 proxy security engineer building Match & Replace rules for Glasstap.\n\
 {PROMPT_INJECTION_GUARD_SYSTEM}\n\
 Return ONLY a valid JSON object matching this exact contract:\n\
 {{\n\
@@ -830,7 +830,7 @@ pub fn parse_and_validate_query_translation(
     let explanation = obj
         .get("explanation")
         .and_then(|v| v.as_str())
-        .unwrap_or("Translated natural-language query into structured Glassgate filter")
+        .unwrap_or("Translated natural-language query into structured Glasstap filter")
         .to_string();
 
     if target.eq_ignore_ascii_case("pcap") {
@@ -1129,7 +1129,7 @@ pub fn translate_nl_query_heuristic(target: &str, query: &str) -> AiQueryTransla
     AiQueryTranslation {
         target: "live".to_string(),
         natural_query: raw.to_string(),
-        explanation: format!("Translated into Glassgate query API call ({ep})"),
+        explanation: format!("Translated into Glasstap query API call ({ep})"),
         live_filter: Some(lf),
         api_endpoint: Some(ep),
         pcap_filter: None,
@@ -1152,15 +1152,15 @@ pub async fn translate_natural_language_query(
 
     if llm_cfg.enabled && !llm_cfg.default_model.trim().is_empty() {
         let sys_prompt = if target_norm == "pcap" {
-            "You translate natural-language packet search questions into valid Wireshark display filters for Glassgate's sharkd PCAP viewer. \
-Note that Glassgate's synthesized PCAP frames include HTTP headers `Host`, `X-Glassgate-Process`, and `X-Glassgate-Verdict`, plus full HTTP request/response bodies. \
+            "You translate natural-language packet search questions into valid Wireshark display filters for Glasstap's sharkd PCAP viewer. \
+Note that Glasstap's synthesized PCAP frames include HTTP headers `Host`, `X-Glasstap-Process`, and `X-Glasstap-Verdict`, plus full HTTP request/response bodies. \
 Return ONLY a JSON object with keys: {\"explanation\": string, \"pcap_filter\": string}. \
 Example: for \"Find packets containing the name 'robert' with host 'kimi.com'\", return \
 {\"explanation\": \"Filter HTTP host for kimi.com and payload bytes for robert\", \"pcap_filter\": \"http.host contains \\\"kimi.com\\\" && frame contains \\\"robert\\\"\"}."
                 .to_string()
         } else {
             format!(
-                "You translate natural-language traffic questions into structured query parameters for Glassgate's `/api/flows` search API.\n\
+                "You translate natural-language traffic questions into structured query parameters for Glasstap's `/api/flows` search API.\n\
 Available processes: {:?}\n\
 Available dissectors: {:?}\n\
 Allowed verdicts: ALLOWED, BLOCKED, DLP_ALERT, PASSTHROUGH, ERROR, REWRITTEN.\n\
@@ -1227,7 +1227,7 @@ Do not wrap in markdown fences.",
     let val = serde_json::to_value(&heuristic).unwrap_or(Value::Null);
     let meta = LlmTelemetryMeta::local_fallback(
         llm_cfg,
-        "translated via Glassgate structured NL query parser",
+        "translated via Glasstap structured NL query parser",
         &val,
     );
     (heuristic, meta)
@@ -1595,7 +1595,7 @@ pub async fn analyze_flow_with_ai(
             .unwrap_or(Value::Null);
 
         let sys_prompt = format!(
-            "You are an expert network security analyst embedded in Glassgate's Flow Inspector.\n\
+            "You are an expert network security analyst embedded in Glasstap's Flow Inspector.\n\
 {PROMPT_INJECTION_GUARD_SYSTEM}\n\
 Return ONLY a valid JSON object matching this exact schema:\n\
 {{\n\

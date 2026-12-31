@@ -128,7 +128,7 @@ pub struct VaultMeta {
     /// Original user-facing file or directory path before protection.
     #[serde(default)]
     pub original_path: Option<PathBuf>,
-    /// Directory containing the backing files (either `<state_dir>/backing/<id>/data` or `<target_parent>/.glassgate-vault-<id>.enc`).
+    /// Directory containing the backing files (either `<state_dir>/backing/<id>/data` or `<target_parent>/.glasstap-vault-<id>.enc`).
     pub backing_data_dir: PathBuf,
     #[serde(default)]
     pub target_kind: VaultTargetKind,
@@ -172,15 +172,15 @@ impl VaultPaths {
         #[cfg(target_os = "macos")]
         {
             Self {
-                state_dir: PathBuf::from("/Library/Application Support/glassgate-vault"),
-                run_dir: PathBuf::from("/var/run/glassgate-vault"),
+                state_dir: PathBuf::from("/Library/Application Support/glasstap-vault"),
+                run_dir: PathBuf::from("/var/run/glasstap-vault"),
             }
         }
         #[cfg(windows)]
         {
             let prog_data =
                 std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
-            let base = PathBuf::from(prog_data).join("Glassgate").join("vault");
+            let base = PathBuf::from(prog_data).join("Glasstap").join("vault");
             Self {
                 state_dir: base.clone(),
                 run_dir: base.join("run"),
@@ -189,8 +189,8 @@ impl VaultPaths {
         #[cfg(not(any(target_os = "macos", windows)))]
         {
             Self {
-                state_dir: PathBuf::from("/var/lib/glassgate-vault"),
-                run_dir: PathBuf::from("/run/glassgate-vault"),
+                state_dir: PathBuf::from("/var/lib/glasstap-vault"),
+                run_dir: PathBuf::from("/run/glasstap-vault"),
             }
         }
     }
@@ -272,12 +272,20 @@ impl VaultPaths {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.state_dir, fs::Permissions::from_mode(0o700))?;
-            fs::set_permissions(&backing, fs::Permissions::from_mode(0o700))?;
-            fs::set_permissions(&keys, fs::Permissions::from_mode(0o700))?;
-            fs::set_permissions(&self.run_dir, fs::Permissions::from_mode(0o755))?;
-            fs::set_permissions(self.single_file_mounts_dir(), fs::Permissions::from_mode(0o755))?;
+            for (dir, mode) in [
+                (&self.state_dir, 0o700),
+                (&backing, 0o700),
+                (&keys, 0o700),
+                (&self.run_dir, 0o755),
+            ] {
+                if !crate::config::chmod_no_follow(dir, mode, true) {
+                    anyhow::bail!("refusing to chmod symlink or non-directory {}", dir.display());
+                }
+            }
+            let sf_mounts = self.single_file_mounts_dir();
+            if !crate::config::chmod_no_follow(&sf_mounts, 0o755, true) {
+                anyhow::bail!("refusing to chmod symlink or non-directory {}", sf_mounts.display());
+            }
         }
         #[cfg(windows)]
         {
@@ -306,28 +314,38 @@ pub fn atomic_write_root_file(path: &Path, content: &[u8], mode: u32) -> Result<
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(mode);
+        opts.mode(mode).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let mut f = opts
         .open(&tmp)
         .with_context(|| format!("create temp file {}", tmp.display()))?;
-    f.write_all(content)?;
-    f.sync_all()?;
-    drop(f);
+    if let Err(e) = f.write_all(content).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+        if let Err(e) = f.set_permissions(fs::Permissions::from_mode(mode)) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
     }
     #[cfg(not(unix))]
     {
         let _ = mode;
     }
+    drop(f);
     #[cfg(windows)]
     if path.exists() {
         let _ = fs::remove_file(path);
     }
-    fs::rename(&tmp, path).with_context(|| format!("atomically replace {}", path.display()))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("atomically replace {}", path.display()));
+    }
     Ok(())
 }
 
@@ -358,24 +376,59 @@ pub fn load_all_vaults(paths: &VaultPaths) -> Result<Vec<VaultMeta>> {
     Ok(vaults)
 }
 
+pub fn vault_meta_matches_target(v: &VaultMeta, target: &str, canon_target: Option<&Path>) -> bool {
+    let logical = v.logical_target_path();
+    let single_file_mount = match &v.target_kind {
+        VaultTargetKind::SingleFile { file_name } => Some(v.mount_path.join(file_name)),
+        VaultTargetKind::Directory => None,
+    };
+    if v.id == target
+        || v.name == target
+        || v.mount_path == Path::new(target)
+        || logical == Path::new(target)
+        || single_file_mount
+            .as_deref()
+            .is_some_and(|p| p == Path::new(target))
+    {
+        return true;
+    }
+    let tn = crate::vault::volume::normalize_windows_path(target);
+    let mn = crate::vault::volume::normalize_windows_path(&v.mount_path.to_string_lossy());
+    let ln = crate::vault::volume::normalize_windows_path(&logical.to_string_lossy());
+    let sn = single_file_mount
+        .as_ref()
+        .map(|p| crate::vault::volume::normalize_windows_path(&p.to_string_lossy()))
+        .unwrap_or_default();
+    if !tn.is_empty() && (tn == mn || tn == ln || (!sn.is_empty() && tn == sn)) {
+        return true;
+    }
+    if let Some(ct) = canon_target {
+        if v.mount_path == *ct
+            || logical == *ct
+            || single_file_mount.as_deref() == Some(ct)
+            || fs::canonicalize(&v.mount_path).ok().as_deref() == Some(ct)
+            || fs::canonicalize(&logical).ok().as_deref() == Some(ct)
+            || single_file_mount
+                .as_deref()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .as_deref()
+                == Some(ct)
+        {
+            return true;
+        }
+        let ctn = crate::vault::volume::normalize_windows_path(&ct.to_string_lossy());
+        if !ctn.is_empty() && (ctn == mn || ctn == ln || (!sn.is_empty() && ctn == sn)) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn find_vault_by_mount_or_id(paths: &VaultPaths, target: &str) -> Result<Option<VaultMeta>> {
     let vaults = load_all_vaults(paths)?;
     let canon_target = fs::canonicalize(target).ok();
     for v in vaults {
-        let logical = v.logical_target_path();
-        if v.id == target
-            || v.name == target
-            || v.mount_path == Path::new(target)
-            || logical == Path::new(target)
-        {
-            return Ok(Some(v));
-        }
-        if let Some(ref ct) = canon_target
-            && (v.mount_path == *ct
-                || logical == *ct
-                || fs::canonicalize(&v.mount_path).ok().as_ref() == Some(ct)
-                || fs::canonicalize(&logical).ok().as_ref() == Some(ct))
-        {
+        if vault_meta_matches_target(&v, target, canon_target.as_deref()) {
             return Ok(Some(v));
         }
     }
@@ -701,7 +754,7 @@ pub fn protect_target(
             let parent = canonical
                 .parent()
                 .ok_or_else(|| anyhow::anyhow!("target {} has no parent directory", canonical.display()))?;
-            let enc_dir = parent.join(format!(".glassgate-vault-{id}.enc"));
+            let enc_dir = parent.join(format!(".glasstap-vault-{id}.enc"));
             fs::create_dir_all(&enc_dir)
                 .with_context(|| format!("create on-volume encrypted dir {}", enc_dir.display()))?;
             set_mode_best_effort(&enc_dir, 0o700);

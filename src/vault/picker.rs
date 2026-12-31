@@ -3,7 +3,7 @@
 //! Files and folders are NEVER submitted as arbitrary raw filesystem paths in `POST /api/vault/protect`.
 //! Instead, `:8090` issues short-lived opaque `node_<uuid>` handles held strictly in process RAM
 //! (never written to disk, never exposed to MCP) and resolves them server-side before invoking
-//! Glassgate's OS root/admin privilege elevation seam.
+//! Glasstap's OS root/admin privilege elevation seam.
 
 use crate::vault::volume::{is_forbidden_system_path, is_non_posix_fs_type, probe_fs_info};
 use serde::{Deserialize, Serialize};
@@ -209,7 +209,7 @@ impl VaultNodePickerCache {
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             // Never expose internal encrypted backing blobs in the picker.
-            if name.starts_with(".glassgate-vault-") && name.ends_with(".enc") {
+            if name.starts_with(".glasstap-vault-") && name.ends_with(".enc") {
                 continue;
             }
             let path = entry.path();

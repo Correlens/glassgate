@@ -105,7 +105,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Start Web UI & L7 Proxy (inline/foreground by default; use --daemon/-d for background or --service for systemd)
+    /// Start Web UI & L7 Proxy (Plane 1; foreground by default, -d for background, --service for systemd; File Vault uses `vault service` / `vault start`)
     Start {
         /// Run detached in the background (logs written to ~/.cache/<slug>/logs/daemon.log)
         #[arg(short = 'd', long)]
@@ -146,21 +146,24 @@ enum Commands {
         /// Override logging mode (flagged | memory | full)
         #[arg(long)]
         logging: Option<String>,
+        /// Override consecutive TLS accept failures before auto-passthrough (0 disables)
+        #[arg(long)]
+        tls_fail_threshold: Option<u32>,
         /// Fail immediately if any requested port is occupied instead of auto-selecting an available port
         #[arg(long)]
         strict_ports: bool,
     },
-    /// Stop the running daemon or active systemd service
+    /// Stop the running proxy/Web UI daemon or OS service (File Vault is managed separately via `vault stop`)
     Stop,
-    /// Restart the running daemon or systemd service
+    /// Restart the running proxy/Web UI daemon or OS service (reports File Vault service state if installed)
     Restart {
         /// Start detached in background if no systemd service is installed
         #[arg(short = 'd', long, default_value_t = true)]
         daemon: bool,
     },
-    /// Show running instance, systemd service state, routing, firewall, DNS, and CA status
+    /// Show proxy/Web UI instance, OS service, File Vault daemon & service, routing, DNS, and CA status
     Status,
-    /// Print or open the authenticated Web Inspector URL in your default browser
+    /// Print or open the authenticated Web Inspector URL (:8090; File Vault approval console uses `vault panel`)
     #[command(visible_alias = "ui")]
     Panel {
         /// Print the authenticated URL without opening a browser window
@@ -170,7 +173,7 @@ enum Commands {
         #[arg(long)]
         url_only: bool,
     },
-    /// Show or follow daemon / systemd service / violation / rewrite logs
+    /// Show or follow proxy daemon / OS service / violation / rewrite logs (File Vault audit uses `vault audit`)
     #[command(alias = "log")]
     Logs {
         /// Follow log output continuously (like tail -f / journalctl -f)
@@ -183,7 +186,7 @@ enum Commands {
         #[arg(long, default_value = "auto")]
         source: String,
     },
-    /// Manage installed systemd user or system service lifecycle
+    /// Manage installed proxy/Web UI OS service lifecycle (also reports File Vault Plane 2 service state)
     Service {
         #[arg(value_enum)]
         action: ServiceAction,
@@ -223,7 +226,7 @@ enum Commands {
     },
     /// Run a single command routed through the local proxy with CA trust injected
     Run {
-        /// Proceed even if no Glassgate daemon appears active
+        /// Proceed even if no Glasstap daemon appears active
         #[arg(long)]
         allow_stopped: bool,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -234,7 +237,7 @@ enum Commands {
         #[command(subcommand)]
         action: TokenCmd,
     },
-    /// Install binary, CLI alias symlink, shell completions, and optional helpers
+    /// Install binary, CLI alias, completions, optional proxy service, and optional root-owned File Vault service
     Install {
         /// Install into /usr/local/bin instead of ~/.local/bin
         #[arg(long)]
@@ -281,6 +284,9 @@ enum Commands {
         /// Auto-install missing browser CA dependency ('certutil' / libnss3-tools) if needed
         #[arg(long)]
         provision_tools: bool,
+        /// Also install & start the separate root-owned File Vault daemon service (Linux systemd / macOS launchd; requires sudo)
+        #[arg(long)]
+        vault_service: bool,
         /// Skip interactive update/reinstall confirmation prompts
         #[arg(short = 'y', long = "yes")]
         yes: bool,
@@ -435,7 +441,7 @@ enum VaultCmd {
         /// Vault ID (vlt_...) or original path
         target: String,
     },
-    /// Run the File Vault daemon in the foreground (Ctrl+C unmounts fail-closed)
+    /// Alias for `vault start` in the foreground (Ctrl+C unmounts fail-closed; prefer `vault service install` for persistent use)
     Up {
         #[arg(long)]
         ui_bind: Option<String>,
@@ -448,7 +454,7 @@ enum VaultCmd {
         #[arg(long)]
         run_dir: Option<PathBuf>,
     },
-    /// Start the File Vault daemon (foreground or -d background)
+    /// Start an ephemeral File Vault daemon session (foreground or -d; prefer `vault service install` for persistent boot-time service)
     Start {
         #[arg(short = 'd', long)]
         daemon: bool,
@@ -548,6 +554,7 @@ enum PrivilegedCliOp {
         provision_tools: bool,
     },
     CaUninstall,
+    CaRotate,
     DnsRoute {
         #[arg(long)]
         dns_ip: IpAddr,
@@ -648,6 +655,8 @@ enum CaCmd {
     },
     /// Remove Root CA from OS system store and all browser NSS stores
     Uninstall,
+    /// Generate a fresh Root CA with the current brand identity (backing up existing CA)
+    Rotate,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -938,7 +947,7 @@ enum FixturesCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Import an optional egress template plugin by ID or `.yaml` path into `~/.config/glassgate/templates/egress/`
+    /// Import an optional egress template plugin by ID or `.yaml` path into `~/.config/glasstap/templates/egress/`
     #[command(visible_alias = "install", visible_alias = "load")]
     Import {
         /// Plugin ID (e.g. `qoder-ide-telemetry`) or path to a `.yaml` template file
@@ -962,7 +971,7 @@ enum FixturesCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Add or update a custom egress template under ~/.config/glassgate/templates/egress/
+    /// Add or update a custom egress template under ~/.config/glasstap/templates/egress/
     Add {
         #[arg(long)]
         id: String,
@@ -983,7 +992,7 @@ enum FixturesCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Delete a custom user template from ~/.config/glassgate/templates/egress/
+    /// Delete a custom user template from ~/.config/glasstap/templates/egress/
     #[command(visible_alias = "delete", visible_alias = "rm")]
     Remove {
         id: String,
@@ -1004,7 +1013,7 @@ enum DissectorsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Install (load) an optional dissector plugin by ID or directory path into `~/.config/glassgate/dissectors/`
+    /// Install (load) an optional dissector plugin by ID or directory path into `~/.config/glasstap/dissectors/`
     #[command(visible_alias = "load", visible_alias = "import")]
     Install {
         /// Plugin ID (e.g. `qoder_cosy`, `anticells_runner`) or directory containing `manifest.json`
@@ -1024,7 +1033,7 @@ enum DissectorsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Add or update a custom declarative dissector folder (~/.config/glassgate/dissectors/<id>/)
+    /// Add or update a custom declarative dissector folder (~/.config/glasstap/dissectors/<id>/)
     Add {
         #[arg(long)]
         id: String,
@@ -1058,7 +1067,7 @@ enum DissectorsCmd {
 enum TokenCmd {
     /// Print the current Web UI bearer token, authenticated URL, or MCP client snippet
     Show {
-        /// Print only the raw bearer token (for subshells like `$(ggate token show --raw)`)
+        /// Print only the raw bearer token (for subshells like `$(gtap token show --raw)`)
         #[arg(long)]
         raw: bool,
         /// Print a ready-to-paste `.mcp.json` snippet for the local `/mcp` Streamable HTTP server
@@ -1234,6 +1243,13 @@ async fn async_main() -> Result<()> {
                 action: AiCmd::Status { .. }
             }
             | Commands::Doctor { fix: false, .. }
+            | Commands::Vault {
+                action:
+                    VaultCmd::Status { .. }
+                    | VaultCmd::Audit { .. }
+                    | VaultCmd::List
+                    | VaultCmd::Rules,
+            }
     );
     let (mut cfg, paths) = if is_readonly_cmd {
         crate::config::load_config_read_only(
@@ -1296,6 +1312,7 @@ async fn async_main() -> Result<()> {
                     .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,hyper=warn")),
             )
             .with_target(false)
+            .with_writer(std::io::stderr)
             .init();
     }
 
@@ -1315,6 +1332,7 @@ async fn async_main() -> Result<()> {
             intercept_ports,
             all_ports,
             logging,
+            tls_fail_threshold,
             strict_ports,
         } => {
             if service {
@@ -1354,6 +1372,12 @@ async fn async_main() -> Result<()> {
             if let Some(ref lm) = logging {
                 cfg.logging_mode = lm.parse::<LoggingMode>().map_err(|e| anyhow::anyhow!(e))?;
             }
+            if let Some(th) = tls_fail_threshold {
+                cfg.tls_fail_threshold = th;
+                if th == 0 {
+                    cfg.auto_passthrough_on_tls_error = false;
+                }
+            }
 
             if daemon {
                 let mut extra = Vec::new();
@@ -1392,6 +1416,9 @@ async fn async_main() -> Result<()> {
                 }
                 if let Some(lm) = logging {
                     extra.extend(["--logging".into(), lm]);
+                }
+                if let Some(th) = tls_fail_threshold {
+                    extra.extend(["--tls-fail-threshold".into(), th.to_string()]);
                 }
                 let inst = spawn_background_daemon(&cfg, &paths, &extra, strict_ports)?;
                 if !cli.no_banner {
@@ -1508,7 +1535,7 @@ async fn async_main() -> Result<()> {
                 tls_client_raw: ProxyContext::build_tls_connector_raw_insecure(cfg.upstream_insecure),
                 session_passthrough: Arc::new(dashmap::DashSet::new()),
                 tls_fail_counts: Arc::new(dashmap::DashMap::new()),
-                tls_fail_threshold: 3,
+                tls_fail_threshold: if cfg.auto_passthrough_on_tls_error { cfg.tls_fail_threshold } else { 0 },
                 capture_mode: crate::proxy::TransparentCaptureMode::Auto,
                 skip_proc_lookup: false,
                 strict_ports,
@@ -1673,9 +1700,7 @@ async fn async_main() -> Result<()> {
 
             // Subscribe to read-only File Vault observe.sock so outbound flows from vaulted
             // readers are automatically tagged `vault-tainted` in FlowCollector.
-            let observe_sock = std::env::var("GLASSGATE_VAULT_OBSERVE_SOCK")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
+            let observe_sock = crate::brand::env_var("VAULT_OBSERVE_SOCK")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| crate::vault::VaultPaths::system_default().observe_sock());
             let _vault_taint_task = crate::vault::observe_client::spawn_taint_subscriber(
@@ -1732,7 +1757,7 @@ async fn async_main() -> Result<()> {
             let msg = stop_running_instance(&cfg, &paths)?;
             println!("{msg}");
             // Fail-open guarantee: even if the daemon was killed via SIGKILL or crashed earlier,
-            // `ggate stop` always checks and clears active transparent firewall redirection.
+            // `gtap stop` always checks and clears active transparent firewall redirection.
             if fw_status(&cfg).active {
                 match execute_privileged(&PrivilegedOp::FirewallDisable, &cfg, &paths) {
                     Ok(out) => println!("  Firewall : {} (via {})", out.message, out.elevated_via),
@@ -1770,6 +1795,13 @@ async fn async_main() -> Result<()> {
                         );
                     }
                 }
+            }
+            let vsvc = crate::vault::service::probe_vault_service_status(&cfg.brand.slug);
+            if vsvc.installed {
+                println!(
+                    "  File Vault  : {} (separate root/admin plane; restart via `sudo {} vault service install` or OS service manager if needed)",
+                    vsvc.summary, cfg.brand.cli_alias
+                );
             }
         }
 
@@ -1884,6 +1916,40 @@ async fn async_main() -> Result<()> {
                     );
                 }
             }
+            let vsvc = crate::vault::service::probe_vault_service_status(&eff.brand.slug);
+            let vsock = crate::vault::VaultPaths::system_default().observe_sock();
+            match crate::vault::observe_client::fetch_observe_status(&vsock).await {
+                Ok(vst) => {
+                    println!(
+                        "  File Vault  : RUNNING (pid={}, backend={}, vaults={}, pending={}, console=http://{}:{})",
+                        vst.pid,
+                        vst.backend,
+                        vst.vaults.len(),
+                        vst.pending_count,
+                        vst.ui_bind,
+                        vst.ui_port
+                    );
+                }
+                Err(_) => {
+                    let hint = if vsvc.installed {
+                        if cfg!(target_os = "linux") {
+                            format!("sudo systemctl start {}", vsvc.unit_name)
+                        } else if cfg!(target_os = "macos") {
+                            format!("sudo launchctl kickstart -k system/{}", vsvc.unit_name)
+                        } else {
+                            format!("{} vault start -d", eff.brand.cli_alias)
+                        }
+                    } else if cfg!(windows) {
+                        format!("{} vault start -d", eff.brand.cli_alias)
+                    } else {
+                        format!("sudo {} vault service install", eff.brand.cli_alias)
+                    };
+                    println!("  File Vault  : STOPPED (start via `{hint}`)");
+                }
+            }
+            if !runtime.is_container {
+                println!("  Vault Svc   : {}", vsvc.summary);
+            }
         }
 
         Commands::Panel { no_open, url_only } => {
@@ -1943,6 +2009,23 @@ async fn async_main() -> Result<()> {
             };
             let out = service_control(&cfg, act, system)?;
             println!("{out}");
+            let vsvc = crate::vault::service::probe_vault_service_status(&cfg.brand.slug);
+            if act == "status" {
+                let hint = if vsvc.installed {
+                    String::new()
+                } else if cfg!(windows) {
+                    format!(" (start via `{} vault start -d`)", cfg.brand.cli_alias)
+                } else {
+                    format!(" (install via `sudo {} vault service install`)", cfg.brand.cli_alias)
+                };
+                println!("
+File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
+            } else if vsvc.installed {
+                println!(
+                    "Note: File Vault service ({}) is managed separately in the root/admin plane.",
+                    vsvc.summary
+                );
+            }
         }
 
         Commands::Mode {
@@ -2173,6 +2256,10 @@ async fn async_main() -> Result<()> {
                 let res = execute_privileged(&PrivilegedOp::CaUninstall, &cfg, &paths)?;
                 println!("{} (via {})", res.message, res.elevated_via);
             }
+            CaCmd::Rotate => {
+                let res = execute_privileged(&PrivilegedOp::CaRotate, &cfg, &paths)?;
+                println!("{} (via {})", res.message, res.elevated_via);
+            }
         },
 
         Commands::Env { unset } => {
@@ -2318,6 +2405,7 @@ async fn async_main() -> Result<()> {
             polkit,
             trust_ca,
             provision_tools,
+            vault_service,
             yes,
         } => {
             let mut updated_from_release = false;
@@ -2447,6 +2535,21 @@ async fn async_main() -> Result<()> {
             )?;
             for a in actions {
                 println!("  + {a}");
+            }
+            if vault_service {
+                let op = PrivilegedOp::VaultServiceInstall {
+                    observe_gid: detect_invoking_observe_gid(),
+                };
+                let out = execute_privileged(&op, &cfg, &paths)?;
+                println!("  + {} (via {})", out.message, out.elevated_via);
+            } else if !cfg!(windows) && !runtime.is_container {
+                let vsvc = crate::vault::service::probe_vault_service_status(&cfg.brand.slug);
+                if !vsvc.installed {
+                    println!(
+                        "  + File Vault service: NOT installed (separate root/admin plane; run `sudo {} vault service install` to enable persistent File Vault)",
+                        cfg.brand.cli_alias
+                    );
+                }
             }
         }
 
@@ -3369,6 +3472,7 @@ async fn async_main() -> Result<()> {
                     PrivilegedOp::CaInstall { provision_tools }
                 }
                 PrivilegedCliOp::CaUninstall => PrivilegedOp::CaUninstall,
+                PrivilegedCliOp::CaRotate => PrivilegedOp::CaRotate,
                 PrivilegedCliOp::DnsRoute {
                     dns_ip,
                     dns_port,
@@ -3484,9 +3588,33 @@ async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -
             println!("{}", out.message);
         }
         VaultCmd::Unprotect { target } => {
-            let resolved = std::fs::canonicalize(&target)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or(target);
+            let target_path = std::path::Path::new(&target);
+            let is_symlink = std::fs::symlink_metadata(target_path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            let resolved = if is_symlink {
+                if target_path.is_absolute() {
+                    target
+                } else if let (Some(parent), Some(name)) = (
+                    target_path.parent(),
+                    target_path.file_name(),
+                ) {
+                    let abs_parent = if parent.as_os_str().is_empty() {
+                        std::env::current_dir().ok()
+                    } else {
+                        std::fs::canonicalize(parent).ok()
+                    };
+                    abs_parent
+                        .map(|p| p.join(name).to_string_lossy().into_owned())
+                        .unwrap_or(target)
+                } else {
+                    target
+                }
+            } else {
+                std::fs::canonicalize(&target)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(target)
+            };
             let op = PrivilegedOp::VaultUnprotect {
                 target_or_id: resolved,
             };
@@ -3546,7 +3674,21 @@ async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -
                 crate::vault::daemon::run_vault_daemon(dcfg).await?;
                 return Ok(());
             }
+            let mut vpaths = crate::vault::VaultPaths::system_default();
+            if let Some(ref sd) = state_dir {
+                vpaths.state_dir = sd.clone();
+            }
+            if let Some(ref rd) = run_dir {
+                vpaths.run_dir = rd.clone();
+            }
             let exe = std::env::current_exe()?.canonicalize()?;
+            #[cfg(unix)]
+            let is_elevated = unsafe { libc::geteuid() } == 0;
+            #[cfg(windows)]
+            let is_elevated = crate::vault::win_ipc::is_elevated_admin();
+            #[cfg(not(any(unix, windows)))]
+            let is_elevated = false;
+            crate::vault::daemon::vault_start_preflight(is_elevated, &exe, cfg!(unix))?;
             let mut cmd = std::process::Command::new(&exe);
             cmd.arg("--no-banner").arg("_vault-daemon");
             if let Some(b) = ui_bind {
@@ -3570,10 +3712,38 @@ async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -
             cmd.stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            let child = cmd.spawn().context("spawn background _vault-daemon")?;
+            let mut child = cmd.spawn().context("spawn background _vault-daemon")?;
+            let child_pid = child.id();
+            let observe_sock = vpaths.observe_sock();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut ready = false;
+            while std::time::Instant::now() < deadline {
+                if let Some(status) = child.try_wait().context("check _vault-daemon status")? {
+                    anyhow::bail!(
+                        "File Vault daemon (pid={child_pid}) exited immediately with status {status}"
+                    );
+                }
+                if let Ok(st) = crate::vault::observe_client::fetch_observe_status(&observe_sock).await
+                    && st.pid == child_pid
+                {
+                    ready = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            if !ready {
+                if let Some(status) = child.try_wait().ok().flatten() {
+                    anyhow::bail!(
+                        "File Vault daemon (pid={child_pid}) exited before becoming ready (status {status})"
+                    );
+                }
+                anyhow::bail!(
+                    "File Vault daemon (pid={child_pid}) did not become ready within 3s (expected {})",
+                    observe_sock.display()
+                );
+            }
             println!(
-                "Started Glassgate File Vault daemon in background (pid={}). Run `{} vault status` or `{} vault panel`.",
-                child.id(),
+                "Started Glasstap File Vault daemon in background (pid={child_pid}). Run `{} vault status` or `{} vault panel`.",
                 cfg.brand.cli_alias,
                 cfg.brand.cli_alias
             );
@@ -3947,7 +4117,7 @@ async fn handle_fixtures_cli(
                     );
                 }
                 if !optional_plugins.is_empty() {
-                    println!("\nOptional Loadable Template Plugins (`ggate templates import <id>`):");
+                    println!("\nOptional Loadable Template Plugins (`gtap templates import <id>`):");
                     for p in &optional_plugins {
                         let installed = fixtures.iter().any(|f| f.id == p.id);
                         println!(
@@ -4013,8 +4183,16 @@ async fn handle_fixtures_cli(
                 &paths.policy_file,
                 &paths.policy_backups_dir,
             )?;
+            let daemon_running = effective_runtime_config(cfg, paths).1.is_some();
             let live_synced =
                 sync_policy_to_running_daemon(cfg, paths, &preview.new_yaml).await;
+            if daemon_running && !live_synced {
+                anyhow::bail!(
+                    "Applied template '{}' to {}, but failed to live-reload running daemon",
+                    fixture.id,
+                    paths.policy_file.display()
+                );
+            }
             if json {
                 println!(
                     "{}",
@@ -4052,8 +4230,16 @@ async fn handle_fixtures_cli(
                 &paths.policy_file,
                 &paths.policy_backups_dir,
             )?;
+            let daemon_running = effective_runtime_config(cfg, paths).1.is_some();
             let live_synced =
                 sync_policy_to_running_daemon(cfg, paths, &preview.new_yaml).await;
+            if daemon_running && !live_synced {
+                anyhow::bail!(
+                    "Unapplied template '{}' from {}, but failed to live-reload running daemon",
+                    fixture.id,
+                    paths.policy_file.display()
+                );
+            }
             if json {
                 println!(
                     "{}",
@@ -4237,7 +4423,7 @@ async fn handle_dissectors_cli(
                     );
                 }
                 if !optional_plugins.is_empty() {
-                    println!("\nOptional Loadable Dissector Plugins (`ggate dissectors install <id>`):");
+                    println!("\nOptional Loadable Dissector Plugins (`gtap dissectors install <id>`):");
                     for p in &optional_plugins {
                         println!(
                             "  - {:<18} [{}] priority={:<3} {:<13} {}",
@@ -4622,7 +4808,15 @@ pub(crate) async fn handle_rewrites_cli(
             let mut rules = load_or_seed_rules(&paths.rewrites_file)?;
             rules.insert(0, norm.clone());
             let saved = atomic_save_rules(&rules, &paths.rewrites_file)?;
+            let daemon_running = effective_runtime_config(cfg, paths).1.is_some();
             let live_synced = sync_rewrites_to_running_daemon(cfg, paths, &saved).await;
+            if daemon_running && !live_synced {
+                anyhow::bail!(
+                    "Saved rule '{}' to {}, but failed to live-reload running daemon",
+                    norm.id,
+                    paths.rewrites_file.display()
+                );
+            }
             if json {
                 println!(
                     "{}",
@@ -4660,7 +4854,14 @@ pub(crate) async fn handle_rewrites_cli(
                 anyhow::bail!("No rule found matching ID or name '{target}'");
             }
             let saved = atomic_save_rules(&rules, &paths.rewrites_file)?;
+            let daemon_running = effective_runtime_config(cfg, paths).1.is_some();
             let live_synced = sync_rewrites_to_running_daemon(cfg, paths, &saved).await;
+            if daemon_running && !live_synced {
+                anyhow::bail!(
+                    "Removed rule(s) matching '{target}' from {}, but failed to live-reload running daemon",
+                    paths.rewrites_file.display()
+                );
+            }
             if json {
                 println!(
                     "{}",
@@ -4696,7 +4897,13 @@ pub(crate) async fn handle_rewrites_cli(
                 anyhow::bail!("No rule found matching ID or name '{target}'");
             }
             let saved = atomic_save_rules(&rules, &paths.rewrites_file)?;
+            let daemon_running = effective_runtime_config(cfg, paths).1.is_some();
             let live_synced = sync_rewrites_to_running_daemon(cfg, paths, &saved).await;
+            if daemon_running && !live_synced {
+                anyhow::bail!(
+                    "Updated rule(s) matching '{target}', but failed to live-reload running daemon"
+                );
+            }
             if json {
                 println!(
                     "{}",

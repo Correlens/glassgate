@@ -9,11 +9,11 @@ mkdir -p "$OUT"
 package() {
   local binary="$1" os="$2" arch="$3" stage archive
   stage="$(mktemp -d)"
-  archive="glassgate-v${VERSION}-${os}-${arch}.tar.gz"
-  cp "$binary" "$stage/glassgate"
-  chmod 755 "$stage/glassgate"
+  archive="glasstap-v${VERSION}-${os}-${arch}.tar.gz"
+  cp "$binary" "$stage/glasstap"
+  chmod 755 "$stage/glasstap"
   cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/README.md" "$stage/"
-  tar -czf "$OUT/$archive" -C "$stage" glassgate LICENSE NOTICE README.md
+  tar -czf "$OUT/$archive" -C "$stage" glasstap LICENSE NOTICE README.md
   rm -rf "$stage"
   if command -v sha256sum >/dev/null; then
     (cd "$OUT" && sha256sum "$archive" > "$archive.sha256")
@@ -28,18 +28,18 @@ case "$TARGET" in
     cargo build --release --locked
     case "$(uname -s)" in Linux) os=linux;; Darwin) os=macos;; *) echo 'Unsupported host OS' >&2; exit 2;; esac
     case "$(uname -m)" in x86_64) arch=x86_64;; aarch64|arm64) arch=arm64;; *) exit 2;; esac
-    "$ROOT/target/release/glassgate" --no-banner --version
-    package "$ROOT/target/release/glassgate" "$os" "$arch"
+    "$ROOT/target/release/glasstap" --no-banner --version
+    package "$ROOT/target/release/glasstap" "$os" "$arch"
     ;;
   linux)
     command -v docker >/dev/null || { echo 'Docker is required for Bookworm builds' >&2; exit 2; }
     # Isolated container; source is read-only, build caches and output stay under dist/.
     COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
-    docker run --rm --name "glassgate-build-$$" \
-      -e GLASSGATE_BUILD_COMMIT="$COMMIT" \
+    docker run --rm --name "glasstap-build-$$" \
+      -e GLASSTAP_BUILD_COMMIT="$COMMIT" \
       -e CARGO_HOME=/out/cargo -e CARGO_TARGET_DIR=/out/target \
       -v "$ROOT:/src:ro" -v "$OUT:/out" -w /src \
-      "${GLASSGATE_BUILDER_IMAGE:-rust:1.100-bookworm}" bash -c '
+      "${GLASSTAP_BUILDER_IMAGE:-rust:1.100-bookworm}" bash -c '
         set -euo pipefail
         export PATH="/usr/local/cargo/bin:$PATH"
         apt-get update -qq
@@ -49,13 +49,13 @@ case "$TARGET" in
         export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
         export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
         cargo build --release --locked --target aarch64-unknown-linux-gnu
-        cp /out/target/release/glassgate /out/glassgate-linux-x86_64
-        cp /out/target/aarch64-unknown-linux-gnu/release/glassgate /out/glassgate-linux-arm64
-        chmod 755 /out/glassgate-linux-*
-        /out/glassgate-linux-x86_64 --no-banner --version
+        cp /out/target/release/glasstap /out/glasstap-linux-x86_64
+        cp /out/target/aarch64-unknown-linux-gnu/release/glasstap /out/glasstap-linux-arm64
+        chmod 755 /out/glasstap-linux-*
+        /out/glasstap-linux-x86_64 --no-banner --version
       '
-    package "$OUT/glassgate-linux-x86_64" linux x86_64
-    package "$OUT/glassgate-linux-arm64" linux arm64
+    package "$OUT/glasstap-linux-x86_64" linux x86_64
+    package "$OUT/glasstap-linux-arm64" linux arm64
     ;;
   macos)
     [[ "$(uname -s)" == Darwin ]] || { echo 'Blocked: macOS builds require an Apple SDK and macOS build host. Run this command on macOS.' >&2; exit 2; }
@@ -64,27 +64,27 @@ case "$TARGET" in
       rustup target add "$target"
       cargo build --release --locked --target "$target"
       case "$target" in aarch64-*) arch=arm64;; *) arch=x86_64;; esac
-      package "$ROOT/target/$target/release/glassgate" macos "$arch"
+      package "$ROOT/target/$target/release/glasstap" macos "$arch"
     done
     ;;
   windows)
     command -v docker >/dev/null || { echo 'Docker is required for local Windows cross-builds (or use .github/workflows/build-windows-release-assets.yml).' >&2; exit 2; }
     COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
-    EXE="glassgate-v${VERSION}-windows-x86_64.exe"
-    docker run --rm --name "glassgate-win-build-$$" \
-      -e GLASSGATE_BUILD_COMMIT="$COMMIT" \
+    EXE="glasstap-v${VERSION}-windows-x86_64.exe"
+    docker run --rm --name "glasstap-win-build-$$" \
+      -e GLASSTAP_BUILD_COMMIT="$COMMIT" \
       -e CARGO_TARGET_DIR=/tmp/target-win \
       -e CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
       -e CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
       -v "$ROOT:/src:ro" -v "$OUT:/out" -w /src \
-      "${GLASSGATE_BUILDER_IMAGE:-rust:1.100-bookworm}" bash -c '
+      "${GLASSTAP_BUILDER_IMAGE:-rust:1.100-bookworm}" bash -c '
         set -euo pipefail
         export PATH="/usr/local/cargo/bin:$PATH"
         apt-get update -qq
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nasm >/dev/null
         rustup target add x86_64-pc-windows-gnu
         cargo build --release --locked --target x86_64-pc-windows-gnu
-        cp /tmp/target-win/x86_64-pc-windows-gnu/release/glassgate.exe "/out/'"$EXE"'"
+        cp /tmp/target-win/x86_64-pc-windows-gnu/release/glasstap.exe "/out/'"$EXE"'"
         chown "$(stat -c "%u:%g" /out)" "/out/'"$EXE"'" || true
         rm -rf /tmp/target-win
       '

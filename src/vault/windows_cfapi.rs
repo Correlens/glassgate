@@ -717,7 +717,7 @@ pub fn mount_windows_vault(vault: &VaultMeta, core: Arc<VaultFsCore>) -> Result<
     }
 
     let root_wide = path_to_wide(&vault.mount_path);
-    let prov_name = to_wide("Glassgate File Vault");
+    let prov_name = to_wide("Glasstap File Vault");
     let prov_ver = to_wide(crate::brand::APP_VERSION);
     let id_bytes = vault.id.as_bytes();
     let mut provider_id = [0u8; 16];
@@ -831,6 +831,26 @@ pub fn unregister_sync_root_best_effort(mount_path: &Path) -> Result<()> {
         let _ = remove_placeholder_stubs(mount_path);
     }
     Ok(())
+}
+
+/// Unregister a disconnected Cloud Filter sync root and report failures.
+/// Treats `ERROR_NOT_FOUND` (0x80070490) and `ERROR_FILE_NOT_FOUND` (0x80070002/0x80070003) as already detached.
+pub fn unregister_sync_root_strict(mount_path: &Path) -> Result<()> {
+    let api = load_cldapi()?;
+    let root_wide = path_to_wide(mount_path);
+    let hr = unsafe { (api.unregister_sync_root)(root_wide.as_ptr()) };
+    let code = hr as u32;
+    if hr == S_OK {
+        let _ = remove_placeholder_stubs(mount_path);
+        return Ok(());
+    }
+    if matches!(code, 0x8007_0490 | 0x8007_0002 | 0x8007_0003) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "CfUnregisterSyncRoot failed for {} (HRESULT=0x{code:08x})",
+        mount_path.display()
+    )
 }
 
 fn remove_placeholder_stubs(dir: &Path) -> Result<()> {

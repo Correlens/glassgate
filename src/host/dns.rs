@@ -192,8 +192,7 @@ pub fn save_dns_snapshot(cache_dir: &Path, snap: &InterfaceDnsSnapshot) -> Resul
     fs::create_dir_all(cache_dir)?;
     let path = dns_snapshot_path(cache_dir, &snap.interface);
     let text = serde_json::to_string_pretty(snap)?;
-    fs::write(&path, text)?;
-    crate::config::chown_to_effective_user(&path);
+    crate::config::atomic_write_text(&path, &text, 0o600)?;
     Ok(path)
 }
 

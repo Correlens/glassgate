@@ -17,7 +17,7 @@ pub const MAGIC: &[u8; 4] = b"GGV1";
 pub const HEADER_LEN: usize = 32;
 pub const CHUNK_PLAIN_LEN: usize = 64 * 1024;
 pub const TAG_LEN: usize = 16;
-// Cross-platform / test API surface for Glassgate File Vault (openspec/specs/file-vault/spec.md)
+// Cross-platform / test API surface for Glasstap File Vault (openspec/specs/file-vault/spec.md)
 #[allow(dead_code)]
 pub const CHUNK_CIPHER_LEN: usize = CHUNK_PLAIN_LEN + TAG_LEN;
 
@@ -31,13 +31,13 @@ impl VaultMasterKey {
         Self(bytes)
     }
 
-    // Cross-platform / test API surface for Glassgate File Vault (openspec/specs/file-vault/spec.md)
+    // Cross-platform / test API surface for Glasstap File Vault (openspec/specs/file-vault/spec.md)
     #[allow(dead_code)]
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    // Cross-platform / test API surface for Glassgate File Vault (openspec/specs/file-vault/spec.md)
+    // Cross-platform / test API surface for Glasstap File Vault (openspec/specs/file-vault/spec.md)
     #[allow(dead_code)]
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0

@@ -416,7 +416,7 @@ pub async fn mount_linux_vault(
     }
 
     let mut opts = MountOptions::default();
-    opts.fs_name(format!("glassgate-vault-{}", vault.id))
+    opts.fs_name(format!("glasstap-vault-{}", vault.id))
         .allow_other(true)
         .default_permissions(true)
         .uid(vault.owner_uid)
@@ -474,7 +474,7 @@ pub fn detach_stale_mount(mount_path: &Path) -> Result<bool> {
     Err(err).with_context(|| format!("umount2(MNT_DETACH) {}", mount_path.display()))
 }
 
-/// Detects dead/stale glassgate-vault FUSE mounts in `/proc/mounts` (e.g. after `SIGKILL`).
+/// Detects dead/stale glasstap-vault FUSE mounts in `/proc/mounts` (e.g. after `SIGKILL`).
 pub fn find_stale_vault_mounts() -> Vec<String> {
     let Ok(raw) = std::fs::read_to_string("/proc/mounts") else {
         return Vec::new();
@@ -484,7 +484,7 @@ pub fn find_stale_vault_mounts() -> Vec<String> {
         let mut parts = line.split_whitespace();
         let Some(dev) = parts.next() else { continue };
         let Some(mnt) = parts.next() else { continue };
-        if dev.starts_with("glassgate-vault-") {
+        if dev.starts_with("glasstap-vault-") {
             // Attempting metadata() on a dead FUSE mount returns ENOTCONN (107).
             if let Err(e) = std::fs::metadata(mnt)
                 && e.raw_os_error() == Some(libc::ENOTCONN)

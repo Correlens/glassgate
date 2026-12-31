@@ -1,5 +1,5 @@
 //! Generic declarative codec primitives used by loadable dissector plugins
-//! (`plugins/dissectors/*` or `~/.config/glassgate/dissectors/*`).
+//! (`plugins/dissectors/*` or `~/.config/glasstap/dissectors/*`).
 //!
 //! Keeps vendor-specific protocols out of core while supporting:
 //! - Custom 64-byte base64 substitution + thirds rotation + bounded zstd decompression

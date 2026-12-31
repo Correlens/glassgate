@@ -1,5 +1,5 @@
-/* Glassgate — 100% offline side-panel SPA.
- * Theme: "Glassgate Calm" (Calm Slate Dark & Warm Paper Light, S/M/L/XL scaling).
+/* Glasstap — 100% offline side-panel SPA.
+ * Theme: "Glasstap Calm" (Calm Slate Dark & Warm Paper Light, S/M/L/XL scaling).
  */
 
 :root,
@@ -274,7 +274,7 @@ input[type="checkbox"] {
   min-width: 0;
 }
 
-/* ---- Buttons (Glassgate Calm Tokens) ---- */
+/* ---- Buttons (Glasstap Calm Tokens) ---- */
 
 .btn {
   cursor: pointer;
@@ -481,12 +481,7 @@ input[type="checkbox"] {
   width: 30px;
   height: 30px;
   border-radius: 8px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  color: var(--accent-ink);
-  font-family: var(--mono);
-  font-weight: 700;
-  font-size: 0.85rem;
+  object-fit: contain;
   display: inline-flex;
   align-items: center;
   justify-content: center;

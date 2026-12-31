@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-/// Process-wide snapshot of Glassgate's own MITM CA DER bytes (if initialized),
+/// Process-wide snapshot of Glasstap's own MITM CA DER bytes (if initialized),
 /// used to guarantee upstream TLS connections NEVER trust our own local CA even
 /// if `SSL_CERT_FILE` or the OS store contains it.
 static OWN_CA_DERS: OnceLock<RwLock<Vec<Vec<u8>>>> = OnceLock::new();
@@ -95,7 +95,7 @@ pub fn transport_settings_from_config(cfg: &AppConfig) -> UpstreamTransportSetti
 ///    `NODE_EXTRA_CA_CERTS`, `SSL_CERT_DIR`)
 /// 4. Optional `extra_ca_file` from `config.yaml` (`upstream_ca_file`)
 ///
-/// Always excludes Glassgate's own MITM CA by DER bytes (never by fragile filename matching).
+/// Always excludes Glasstap's own MITM CA by DER bytes (never by fragile filename matching).
 pub fn build_upstream_root_store(
     extra_ca_file: Option<&Path>,
     exclude_ca_der: Option<&[u8]>,
@@ -305,7 +305,7 @@ pub fn host_matches_no_proxy(host: &str, port: u16, no_proxy_list: &[String]) ->
 /// Resolve an upstream HTTP CONNECT proxy for `(target_host, target_port)`.
 /// Checks `cfg_proxy` first, then host env `HTTPS_PROXY`/`https_proxy`/`HTTP_PROXY`/`http_proxy`.
 /// Returns `None` if bypassed by `NO_PROXY`/`cfg_no_proxy` OR if the proxy URL points back
-/// to Glassgate's own listeners (preventing self-proxy loops after `eval "$(ggate env)"`).
+/// to Glasstap's own listeners (preventing self-proxy loops after `eval "$(gtap env)"`).
 pub fn resolve_upstream_proxy(
     target_host: &str,
     target_port: u16,

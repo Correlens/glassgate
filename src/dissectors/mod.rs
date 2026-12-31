@@ -187,13 +187,13 @@ fn cached_core_dissectors() -> &'static [DissectorMeta] {
     })
 }
 
-/// Core protocol dissectors compiled into Glassgate (vendor-neutral).
+/// Core protocol dissectors compiled into Glasstap (vendor-neutral).
 pub fn registered_dissectors() -> Vec<DissectorMeta> {
     cached_core_dissectors().to_vec()
 }
 
 /// Lists optional vendor/ecosystem dissector plugins bundled in `plugins/dissectors/*`
-/// (not active in core unless explicitly installed into `~/.config/glassgate/dissectors/`).
+/// (not active in core unless explicitly installed into `~/.config/glasstap/dissectors/`).
 pub fn list_optional_dissector_plugins(dissectors_dir: &Path) -> Vec<OptionalDissectorPluginInfo> {
     let active = load_dissector_catalog(dissectors_dir);
     let mut by_id: BTreeMap<String, (DissectorMeta, Vec<String>)> = BTreeMap::new();
@@ -305,7 +305,7 @@ pub fn install_dissector_plugin(
         .collect();
     if matching_files.is_empty() {
         anyhow::bail!(
-            "Dissector plugin '{src_trimmed}' not found (pass a plugin ID from `ggate dissectors plugins` or a directory containing manifest.json)"
+            "Dissector plugin '{src_trimmed}' not found (pass a plugin ID from `gtap dissectors plugins` or a directory containing manifest.json)"
         );
     }
 
@@ -346,7 +346,7 @@ pub fn sanitize_dissector_id(raw: &str) -> Result<String> {
 }
 
 /// Loads built-in core folder manifests (`dissectors/<id>/manifest.json`) layered with user
-/// folder overrides and installed plugins under `~/.config/glassgate/dissectors/<id>/manifest.json`.
+/// folder overrides and installed plugins under `~/.config/glasstap/dissectors/<id>/manifest.json`.
 pub fn load_dissector_catalog(dissectors_dir: &Path) -> Vec<DissectorMeta> {
     let mut by_id: HashMap<String, DissectorMeta> = registered_dissectors()
         .into_iter()

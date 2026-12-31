@@ -10,10 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroU32;
 #[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
-#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(unix)]
@@ -54,10 +52,18 @@ struct PinStoreDoc {
     iterations: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct PinFailureState {
     consecutive_failures: u32,
     locked_until_epoch: u64,
+}
+
+fn lockout_sidecar_path(pin_path: &Path) -> PathBuf {
+    let name = pin_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pin.json");
+    pin_path.with_file_name(format!("{name}.lockout"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +127,7 @@ pub struct VaultAuthManager {
     ws_tickets: Mutex<Vec<WsTicketRecord>>,
     pin_doc: Mutex<Option<PinStoreDoc>>,
     pin_failures: Mutex<PinFailureState>,
+    pin_lockout_path: Mutex<Option<PathBuf>>,
 }
 
 impl Default for VaultAuthManager {
@@ -137,10 +144,31 @@ impl VaultAuthManager {
             ws_tickets: Mutex::new(Vec::new()),
             pin_doc: Mutex::new(None),
             pin_failures: Mutex::new(PinFailureState::default()),
+            pin_lockout_path: Mutex::new(None),
         }
     }
 
     pub fn load_pin_file(&self, path: &Path) -> Result<()> {
+        let sidecar = lockout_sidecar_path(path);
+        *self.pin_lockout_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(sidecar.clone());
+        if sidecar.is_file() {
+            let is_symlink = fs::symlink_metadata(&sidecar)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true);
+            if !is_symlink {
+                match fs::read_to_string(&sidecar)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<PinFailureState>(&s).ok())
+                {
+                    Some(st) => {
+                        *self.pin_failures.lock().unwrap_or_else(|e| e.into_inner()) = st;
+                    }
+                    None => {
+                        tracing::warn!("ignoring unreadable vault PIN lockout state {}", sidecar.display());
+                    }
+                }
+            }
+        }
         if !path.is_file() {
             return Ok(());
         }
@@ -148,6 +176,27 @@ impl VaultAuthManager {
         let doc: PinStoreDoc = serde_json::from_str(&raw)?;
         *self.pin_doc.lock().unwrap_or_else(|e| e.into_inner()) = Some(doc);
         Ok(())
+    }
+
+    fn persist_pin_failures(&self, state: &PinFailureState) {
+        let path = self
+            .pin_lockout_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(p) = path else {
+            return;
+        };
+        match serde_json::to_vec(state) {
+            Ok(bytes) => {
+                if let Err(e) = atomic_write_root_file(&p, &bytes, 0o600) {
+                    tracing::warn!("failed to persist vault PIN lockout state {}: {e}", p.display());
+                }
+            }
+            Err(e) => {
+                tracing::warn!("failed to serialize vault PIN lockout state: {e}");
+            }
+        }
     }
 
     pub fn set_pin(&self, pin: &str, persist_path: Option<&Path>) -> Result<()> {
@@ -174,8 +223,15 @@ impl VaultAuthManager {
         if let Some(p) = persist_path {
             let bytes = serde_json::to_vec(&doc)?;
             atomic_write_root_file(p, &bytes, 0o600)?;
+            let sidecar = lockout_sidecar_path(p);
+            *self.pin_lockout_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(sidecar);
         }
+        let reset = PinFailureState::default();
+        *self.pin_failures.lock().unwrap_or_else(|e| e.into_inner()) = reset.clone();
         *self.pin_doc.lock().unwrap_or_else(|e| e.into_inner()) = Some(doc);
+        if persist_path.is_some() {
+            self.persist_pin_failures(&reset);
+        }
         Ok(())
     }
 
@@ -222,30 +278,43 @@ impl VaultAuthManager {
         )
         .is_ok()
         {
-            let mut f = self.pin_failures.lock().unwrap_or_else(|e| e.into_inner());
-            f.consecutive_failures = 0;
-            f.locked_until_epoch = 0;
+            let reset = {
+                let mut f = self.pin_failures.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = f.consecutive_failures != 0 || f.locked_until_epoch != 0;
+                f.consecutive_failures = 0;
+                f.locked_until_epoch = 0;
+                changed.then(|| f.clone())
+            };
+            if let Some(st) = reset {
+                self.persist_pin_failures(&st);
+            }
             return Ok(());
         }
         const PIN_LOCKOUT_THRESHOLD: u32 = 5;
         const PIN_LOCKOUT_BASE_SECS: u64 = 15;
         const PIN_LOCKOUT_MAX_SECS: u64 = 900;
-        let mut f = self.pin_failures.lock().unwrap_or_else(|e| e.into_inner());
-        f.consecutive_failures = f.consecutive_failures.saturating_add(1);
-        if f.consecutive_failures >= PIN_LOCKOUT_THRESHOLD {
-            let exp = (f.consecutive_failures - PIN_LOCKOUT_THRESHOLD).min(6);
-            let backoff = PIN_LOCKOUT_BASE_SECS
-                .saturating_mul(1u64 << exp)
-                .min(PIN_LOCKOUT_MAX_SECS);
-            f.locked_until_epoch = now.saturating_add(backoff);
-            return Err(PinError::LockedOut {
-                retry_after_secs: backoff,
-            });
-        }
-        Err(PinError::Invalid {
-            remaining_before_lockout: PIN_LOCKOUT_THRESHOLD
-                .saturating_sub(f.consecutive_failures),
-        })
+        let (snapshot, err) = {
+            let mut f = self.pin_failures.lock().unwrap_or_else(|e| e.into_inner());
+            f.consecutive_failures = f.consecutive_failures.saturating_add(1);
+            let err = if f.consecutive_failures >= PIN_LOCKOUT_THRESHOLD {
+                let exp = (f.consecutive_failures - PIN_LOCKOUT_THRESHOLD).min(6);
+                let backoff = PIN_LOCKOUT_BASE_SECS
+                    .saturating_mul(1u64 << exp)
+                    .min(PIN_LOCKOUT_MAX_SECS);
+                f.locked_until_epoch = now.saturating_add(backoff);
+                PinError::LockedOut {
+                    retry_after_secs: backoff,
+                }
+            } else {
+                PinError::Invalid {
+                    remaining_before_lockout: PIN_LOCKOUT_THRESHOLD
+                        .saturating_sub(f.consecutive_failures),
+                }
+            };
+            (f.clone(), err)
+        };
+        self.persist_pin_failures(&snapshot);
+        Err(err)
     }
 
     pub fn mint_bootstrap_token(&self) -> BootstrapMint {
@@ -404,6 +473,9 @@ pub enum AdminRequest {
     },
     ListVaults,
     ReloadVaults,
+    DetachVault {
+        target_or_id: String,
+    },
     Shutdown,
 }
 
@@ -488,6 +560,7 @@ pub struct VaultControlContext {
     pub backend: String,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
     pub reload_tx: tokio::sync::mpsc::Sender<()>,
+    pub unmount_tx: tokio::sync::mpsc::Sender<(String, tokio::sync::oneshot::Sender<Result<String, String>>)>,
 }
 
 impl VaultControlContext {
@@ -566,10 +639,8 @@ pub fn bind_observe_socket(sock_path: &Path, observe_gid: Option<u32>) -> Result
     let listener = UnixListener::bind(sock_path)
         .with_context(|| format!("bind observe socket {}", sock_path.display()))?;
     if let Some(gid) = observe_gid {
-        let c_path = std::ffi::CString::new(sock_path.as_os_str().as_bytes())
-            .map_err(|_| anyhow::anyhow!("socket path contains NUL"))?;
         let euid = unsafe { libc::geteuid() };
-        let _ = unsafe { libc::chown(c_path.as_ptr(), euid, gid) };
+        let _ = std::os::unix::fs::lchown(sock_path, Some(euid), Some(gid));
         fs::set_permissions(sock_path, fs::Permissions::from_mode(0o660))
             .with_context(|| format!("chmod 0660 {}", sock_path.display()))?;
     } else {
@@ -728,6 +799,32 @@ pub(crate) async fn dispatch_admin_request(
                 data: serde_json::json!({ "reloading": true }),
             }
         }
+        AdminRequest::DetachVault { target_or_id } => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if ctx.unmount_tx.send((target_or_id, tx)).await.is_err() {
+                return AdminResponse::Err {
+                    code: "daemon_unavailable".to_string(),
+                    message: "Vault daemon unmount channel is closed".to_string(),
+                };
+            }
+            match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
+                Ok(Ok(Ok(id))) => AdminResponse::Ok {
+                    data: serde_json::json!({ "detached": true, "id": id }),
+                },
+                Ok(Ok(Err(message))) => AdminResponse::Err {
+                    code: "detach_failed".to_string(),
+                    message,
+                },
+                Ok(Err(_)) => AdminResponse::Err {
+                    code: "detach_failed".to_string(),
+                    message: "Vault daemon dropped detach response".to_string(),
+                },
+                Err(_) => AdminResponse::Err {
+                    code: "timeout".to_string(),
+                    message: "Timed out waiting for Vault daemon to detach mount (10s)".to_string(),
+                },
+            }
+        }
         AdminRequest::Shutdown => {
             let _ = ctx.shutdown_tx.send(true);
             AdminResponse::Ok {
@@ -875,16 +972,27 @@ pub(crate) async fn handle_observe_request_line<W: AsyncWrite + Unpin>(
 pub async fn send_admin_request(sock_path: &Path, req: &AdminRequest) -> Result<AdminResponse> {
     #[cfg(unix)]
     {
-        let mut stream = UnixStream::connect(sock_path)
-            .await
-            .with_context(|| format!("connect to vault admin socket {}", sock_path.display()))?;
+        let mut stream = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            UnixStream::connect(sock_path),
+        )
+        .await
+        .context("timeout connecting to vault admin socket")?
+        .with_context(|| format!("connect to vault admin socket {}", sock_path.display()))?;
         let mut line = serde_json::to_string(req)?;
         line.push('\n');
-        stream.write_all(line.as_bytes()).await?;
-        stream.shutdown().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(3), stream.write_all(line.as_bytes()))
+            .await
+            .context("timeout writing to vault admin socket")??;
+        let _ = stream.shutdown().await;
         let mut reader = BufReader::new(stream);
         let mut resp_line = String::new();
-        reader.read_line(&mut resp_line).await?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(12),
+            reader.read_line(&mut resp_line),
+        )
+        .await
+        .context("timeout reading response from vault admin socket")??;
         if resp_line.trim().is_empty() {
             anyhow::bail!("empty response from vault admin socket");
         }

@@ -93,7 +93,7 @@ pub struct AppConfig {
     #[serde(default = "default_transparent_ports")]
     pub transparent_ports: Vec<u16>,
     /// Burp-style catch-all transparent mode: redirect ALL outbound TCP ports
-    /// (excluding bypass CIDRs & Glassgate's own listeners) and auto-splice any
+    /// (excluding bypass CIDRs & Glasstap's own listeners) and auto-splice any
     /// non-HTTP/unrecognized protocol untouched.
     #[serde(default)]
     pub transparent_all_ports: bool,
@@ -101,6 +101,9 @@ pub struct AppConfig {
     /// host for this session so retries transparently splice without breaking.
     #[serde(default = "default_true")]
     pub auto_passthrough_on_tls_error: bool,
+    /// Consecutive TLS MITM accept failures before caching a host into session passthrough (0 disables).
+    #[serde(default = "default_tls_fail_threshold")]
+    pub tls_fail_threshold: u32,
     pub ui_bind: String,
     pub ui_port: u16,
     #[serde(default = "default_vault_ui_bind")]
@@ -122,7 +125,7 @@ pub struct AppConfig {
     /// Hosts bypassed from TLS MITM (SNI-only passthrough for cert-pinned apps & CDNs).
     pub ignore_hosts: Vec<String>,
     /// Optional per-host upstream mTLS client identities. When a host matches and both
-    /// PEM files exist, Glassgate presents the configured client certificate to the
+    /// PEM files exist, Glasstap presents the configured client certificate to the
     /// upstream server while still terminating the downstream leg with its MITM CA.
     /// Missing files are treated as "identity not enrolled yet" and fall back to the
     /// normal no-client-cert connector.
@@ -164,6 +167,7 @@ impl Default for AppConfig {
             transparent_ports: default_transparent_ports(),
             transparent_all_ports: false,
             auto_passthrough_on_tls_error: true,
+            tls_fail_threshold: default_tls_fail_threshold(),
             ui_bind: "127.0.0.1".to_string(),
             ui_port: 8090,
             vault_ui_bind: default_vault_ui_bind(),
@@ -273,32 +277,83 @@ pub struct AppPaths {
 }
 
 /// Lookup `(uid, gid, home)` for the invoking non-root user when running under `sudo` or `pkexec`.
+#[cfg(unix)]
+fn lookup_passwd_by_name(name: &str) -> Option<(u32, u32, PathBuf)> {
+    use std::ffi::{CStr, CString};
+    let c_name = CString::new(name).ok()?;
+    // Use POSIX getpwnam so macOS OpenDirectory and NSS-backed Linux accounts resolve properly.
+    let pw = unsafe { libc::getpwnam(c_name.as_ptr()) };
+    if pw.is_null() {
+        return None;
+    }
+    let (uid, gid, dir_ptr) = unsafe { ((*pw).pw_uid, (*pw).pw_gid, (*pw).pw_dir) };
+    if dir_ptr.is_null() {
+        return None;
+    }
+    let home = unsafe { CStr::from_ptr(dir_ptr) }.to_string_lossy().into_owned();
+    if home.is_empty() {
+        return None;
+    }
+    Some((uid, gid, PathBuf::from(home)))
+}
+
+#[cfg(unix)]
+fn lookup_passwd_by_uid(target_uid: u32) -> Option<(u32, u32, PathBuf)> {
+    use std::ffi::CStr;
+    let pw = unsafe { libc::getpwuid(target_uid as libc::uid_t) };
+    if pw.is_null() {
+        return None;
+    }
+    let (uid, gid, dir_ptr) = unsafe { ((*pw).pw_uid, (*pw).pw_gid, (*pw).pw_dir) };
+    if dir_ptr.is_null() {
+        return None;
+    }
+    let home = unsafe { CStr::from_ptr(dir_ptr) }.to_string_lossy().into_owned();
+    if home.is_empty() {
+        return None;
+    }
+    Some((uid, gid, PathBuf::from(home)))
+}
+
 pub fn effective_user_passwd() -> Option<(u32, u32, PathBuf)> {
-    let passwd = fs::read_to_string("/etc/passwd").ok()?;
     if let Ok(sudo_user) = std::env::var("SUDO_USER") {
         let su = sudo_user.trim();
         if !su.is_empty() && su != "root" {
-            for line in passwd.lines() {
-                let parts: Vec<&str> = line.split(':').collect();
-                if parts.len() >= 6 && parts[0] == su && !parts[5].is_empty()
-                    && let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>()) {
-                        return Some((u, g, PathBuf::from(parts[5])));
-                    }
+            #[cfg(unix)]
+            if let Some(entry) = lookup_passwd_by_name(su) {
+                return Some(entry);
+            }
+            if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
+                for line in passwd.lines() {
+                    let parts: Vec<&str> = line.split(':').collect();
+                    if parts.len() >= 6 && parts[0] == su && !parts[5].is_empty()
+                        && let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>()) {
+                            return Some((u, g, PathBuf::from(parts[5])));
+                        }
+                }
             }
         }
     }
-    if let Ok(pk_uid) = std::env::var("PKEXEC_UID")
-        && let Ok(target_uid) = pk_uid.trim().parse::<u32>()
+    for env_key in ["PKEXEC_UID", "SUDO_UID"] {
+        if let Ok(raw_uid) = std::env::var(env_key)
+            && let Ok(target_uid) = raw_uid.trim().parse::<u32>()
             && target_uid > 0 {
-                for line in passwd.lines() {
-                    let parts: Vec<&str> = line.split(':').collect();
-                    if parts.len() >= 6 && !parts[5].is_empty()
-                        && let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>())
-                            && u == target_uid {
-                                return Some((u, g, PathBuf::from(parts[5])));
-                            }
+                #[cfg(unix)]
+                if let Some(entry) = lookup_passwd_by_uid(target_uid) {
+                    return Some(entry);
+                }
+                if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
+                    for line in passwd.lines() {
+                        let parts: Vec<&str> = line.split(':').collect();
+                        if parts.len() >= 6 && !parts[5].is_empty()
+                            && let (Ok(u), Ok(g)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>())
+                                && u == target_uid {
+                                    return Some((u, g, PathBuf::from(parts[5])));
+                                }
+                    }
                 }
             }
+    }
     None
 }
 
@@ -314,9 +369,97 @@ pub fn effective_user_home() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/tmp"))
 }
 
+#[cfg(unix)]
+pub fn open_nofollow_for_meta(path: &Path, expect_dir: bool) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    if expect_dir {
+        flags |= libc::O_DIRECTORY;
+    }
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if expect_dir {
+        if !meta.file_type().is_dir() {
+            return None;
+        }
+    } else if !meta.file_type().is_file() {
+        return None;
+    }
+    Some(f)
+}
+
+/// Change permissions on a regular file or directory without following symlinks.
+/// Returns `false` if `path` is a symlink, missing, wrong type, or `fchmod` fails.
+#[cfg(unix)]
+pub fn chmod_no_follow(path: &Path, mode: u32, expect_dir: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(f) = open_nofollow_for_meta(path, expect_dir) else {
+        return false;
+    };
+    f.set_permissions(fs::Permissions::from_mode(mode)).is_ok()
+}
+
+/// Change ownership of an already-open file descriptor (never follows symlinks).
+#[cfg(unix)]
+pub fn fchown_no_follow(file: &fs::File, uid: u32, gid: u32) -> bool {
+    use std::os::unix::io::AsRawFd;
+    unsafe { libc::fchown(file.as_raw_fd(), uid, gid) == 0 }
+}
+
+/// Change ownership of `path` without following symlinks.
+/// Regular files and directories are opened with `O_NOFOLLOW` and updated via `fchown`.
+#[cfg(unix)]
+pub fn chown_no_follow_checked(path: &Path, uid: u32, gid: u32) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        return false;
+    }
+    let expect_dir = ft.is_dir();
+    if expect_dir || ft.is_file() {
+        let Some(f) = open_nofollow_for_meta(path, expect_dir) else {
+            return false;
+        };
+        return fchown_no_follow(&f, uid, gid);
+    }
+    std::os::unix::fs::lchown(path, Some(uid), Some(gid)).is_ok()
+}
+
+#[cfg(unix)]
+fn parent_dir_owner_no_follow(path: &Path) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = path.parent()?;
+    let parent_meta = fs::symlink_metadata(parent).ok()?;
+    if !parent_meta.file_type().is_dir() {
+        return None;
+    }
+    Some((parent_meta.uid(), parent_meta.gid()))
+}
+
+#[cfg(unix)]
+fn chown_fd_to_effective_user(file: &fs::File, path: &Path) {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let Some((uid, gid, home)) = effective_user_passwd() else {
+        return;
+    };
+    let parent_uid = parent_dir_owner_no_follow(path).map(|(pu, _)| pu);
+    if should_chown_back_to_invoker(path, &home, parent_uid, uid) {
+        let _ = fchown_no_follow(file, uid, gid);
+    }
+}
+
 /// When running as `root` on behalf of a non-root user (`sudo` / `pkexec`), chown newly created
 /// files/dirs under the user's XDG config/cache tree back to that user so non-root `start` never
 /// hits `Permission denied` on `ca.key`, `ui.token`, or `config.yaml`.
+/// Refuses symlinks unconditionally and uses `O_NOFOLLOW` + `fchown` / `lchown`.
 pub fn chown_to_effective_user(path: &Path) {
     #[cfg(unix)]
     {
@@ -326,37 +469,55 @@ pub fn chown_to_effective_user(path: &Path) {
         let Some((uid, gid, home)) = effective_user_passwd() else {
             return;
         };
-        if (path.starts_with(&home) || path.starts_with("/tmp"))
-            && let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) {
-                unsafe {
-                    libc::chown(cpath.as_ptr(), uid, gid);
-                }
-            }
+        let parent_uid = parent_dir_owner_no_follow(path).map(|(pu, _)| pu);
+        if should_chown_back_to_invoker(path, &home, parent_uid, uid) {
+            let _ = chown_no_follow_checked(path, uid, gid);
+        }
     }
 }
 
+/// Decide whether a file written as root (under `sudo`) belongs to the invoking user: inside their
+/// home, under `/tmp` (`/private/tmp` on macOS), or inside a real (non-symlink) directory the invoker
+/// already owns (e.g. a custom `--config-dir`). Paths with `..` components and root-owned parents
+/// are never handed back.
+pub fn should_chown_back_to_invoker(
+    path: &Path,
+    home: &Path,
+    parent_uid: Option<u32>,
+    invoker_uid: u32,
+) -> bool {
+    if invoker_uid == 0 {
+        return false;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    path.starts_with(home)
+        || path.starts_with("/tmp")
+        || path.starts_with("/private/tmp")
+        || parent_uid == Some(invoker_uid)
+}
+
 /// When running as `root` and writing an operational log file (`daemon.log`, `egress-violations.log`)
-/// inside a directory owned by a non-root user (for example a bind-mounted host-owned logs directory),
-/// match the file's owner/group to the parent directory while keeping `0600` private permissions so
-/// the host/parent-dir owner can read it without exposing it world-readable.
+/// inside a non-symlink directory owned by a non-root user (for example a bind-mounted host-owned
+/// logs directory), match the file's owner/group to the parent directory while keeping `0600` private
+/// permissions so the host/parent-dir owner can read it without exposing it world-readable.
 pub fn chown_to_parent_dir_owner_if_root(file_path: &Path) {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
         if unsafe { libc::geteuid() } != 0 {
             return;
         }
-        let Some(parent) = file_path.parent() else {
+        let Some((parent_uid, parent_gid)) = parent_dir_owner_no_follow(file_path) else {
             return;
         };
-        let Ok(meta) = fs::metadata(parent) else {
-            return;
-        };
-        let parent_uid = meta.uid();
         if parent_uid == 0 {
             return;
         }
-        let _ = std::os::unix::fs::chown(file_path, Some(parent_uid), Some(meta.gid()));
+        let _ = chown_no_follow_checked(file_path, parent_uid, parent_gid);
     }
     #[cfg(not(unix))]
     {
@@ -375,8 +536,7 @@ impl AppPaths {
             .as_ref()
             .map(PathBuf::from)
             .or_else(|| {
-                std::env::var(format!("{env_prefix}_CONFIG_DIR"))
-                    .ok()
+                crate::brand::env_var_with_prefix(env_prefix, "CONFIG_DIR")
                     .map(PathBuf::from)
             })
             .unwrap_or_else(|| {
@@ -393,13 +553,11 @@ impl AppPaths {
             .as_ref()
             .map(PathBuf::from)
             .or_else(|| {
-                std::env::var(format!("{env_prefix}_CACHE_DIR"))
-                    .ok()
+                crate::brand::env_var_with_prefix(env_prefix, "CACHE_DIR")
                     .map(PathBuf::from)
             })
             .or_else(|| {
-                std::env::var(format!("{env_prefix}_DATA_DIR"))
-                    .ok()
+                crate::brand::env_var_with_prefix(env_prefix, "DATA_DIR")
                     .map(PathBuf::from)
             })
             .unwrap_or_else(|| {
@@ -411,9 +569,7 @@ impl AppPaths {
                     .join(slug)
             });
 
-        let creds_dir = std::env::var(format!("{env_prefix}_CREDS_DIR"))
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        let creds_dir = crate::brand::env_var_with_prefix(env_prefix, "CREDS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| config_dir.join("creds"));
         let policy_file = std::env::var(format!("{env_prefix}_POLICY_FILE"))
@@ -486,7 +642,7 @@ impl AppPaths {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            use std::os::unix::fs::MetadataExt;
             let euid = unsafe { libc::geteuid() };
             for priv_dir in [
                 &self.config_dir,
@@ -500,11 +656,13 @@ impl AppPaths {
             ] {
                 if *priv_dir == self.logs_dir
                     && euid == 0
-                    && fs::metadata(priv_dir).map(|m| m.uid() != 0).unwrap_or(false)
+                    && fs::symlink_metadata(priv_dir)
+                        .map(|m| m.file_type().is_dir() && m.uid() != 0)
+                        .unwrap_or(false)
                 {
                     continue;
                 }
-                let _ = fs::set_permissions(priv_dir, fs::Permissions::from_mode(0o700));
+                let _ = chmod_no_follow(priv_dir, 0o700, true);
             }
             let ai_decisions_log = self.logs_dir.join("ai-decisions.jsonl");
             for priv_file in [
@@ -516,12 +674,13 @@ impl AppPaths {
                 &self.rewrite_hits_log,
                 &ai_decisions_log,
             ] {
-                if priv_file.is_file() {
-                    let _ = fs::set_permissions(priv_file, fs::Permissions::from_mode(0o600));
-                }
+                let _ = chmod_no_follow(priv_file, 0o600, false);
             }
             for op_log in [&self.daemon_log, &self.violations_log] {
-                if op_log.is_file() {
+                if fs::symlink_metadata(op_log)
+                    .map(|m| m.file_type().is_file())
+                    .unwrap_or(false)
+                {
                     chown_to_parent_dir_owner_if_root(op_log);
                 }
             }
@@ -641,6 +800,10 @@ fn default_vault_request_timeout_secs() -> u64 {
     60
 }
 
+fn default_tls_fail_threshold() -> u32 {
+    3
+}
+
 fn default_true() -> bool {
     true
 }
@@ -666,7 +829,7 @@ impl AppConfig {
     }
 
     /// Deduplicated, sorted list of valid transparent target ports (fallback: [80, 443]),
-    /// excluding Glassgate's own transparent listener port to prevent redirect loops.
+    /// excluding Glasstap's own transparent listener port to prevent redirect loops.
     pub fn effective_transparent_ports(&self) -> Vec<u16> {
         let mut ports: Vec<u16> = self
             .transparent_ports
@@ -712,10 +875,7 @@ pub fn parse_port_list(raw: &str) -> Result<Vec<u16>> {
 
 fn normalize_default_brand(cfg: &mut AppConfig) {
     if cfg.brand.slug == crate::brand::DEFAULT_SLUG
-        && std::env::var(format!("{}_REPOSITORY", cfg.brand.env_prefix))
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .is_none()
+        && crate::brand::env_var_with_prefix(&cfg.brand.env_prefix, "REPOSITORY").is_none()
     {
         cfg.brand.repository = crate::brand::DEFAULT_REPOSITORY.to_string();
     }
@@ -836,14 +996,33 @@ pub fn atomic_write_text(path: &Path, content: &str, mode: u32) -> Result<()> {
         path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
         uuid::Uuid::new_v4().simple()
     ));
-    fs::write(&tmp, content)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-        chown_to_effective_user(&tmp);
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let mut f = opts.open(&tmp)?;
+        if let Err(e) = f.write_all(content.as_bytes()) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        let _ = f.set_permissions(fs::Permissions::from_mode(mode));
+        chown_fd_to_effective_user(&f, &tmp);
+        drop(f);
     }
-    fs::rename(&tmp, path)?;
-    chown_to_effective_user(path);
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+        fs::write(&tmp, content)?;
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }

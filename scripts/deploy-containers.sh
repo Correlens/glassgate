@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Deploy a glassgate build into running Glasscage containers:
+# Deploy a glasstap build into running Glasscage containers:
 #   1. Vendor the binary (amd64 + arm64) into the Glasscage checkout via its
-#      scripts/update-glassgate-bin.sh (release download with sha256 verify,
+#      scripts/update-glasstap-bin.sh (release download with sha256 verify,
 #      --build-docker, or a local binary), which also refreshes VERSION + CA bundle.
-#   2. Replace the live binary in the main devcontainer (/usr/local/bin/glassgate)
+#   2. Replace the live binary in the main devcontainer (/usr/local/bin/glasstap)
 #      and restart the daemon via /usr/local/bin/sentinel.
 #   3. Replace the live binary in the standalone sec-router (bind-mounted from the
 #      vendored dir) and restart that container.
@@ -13,14 +13,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION" 2>/dev/null || true)"
-REPO_SLUG="${GLASSGATE_UPSTREAM_REPO:-Correlens/glassgate}"
+REPO_SLUG="${GLASSTAP_UPSTREAM_REPO:-Correlens/glasstap}"
 
 TAG=""
 LOCAL_BIN=""
 BUILD=0
 GLASSCAGE_DIR="${GLASSCAGE_DIR:-$HOME/workspace/GitHub/glasscage}"
-MAIN_CONTAINER="${GLASSGATE_MAIN_CONTAINER:-}"
-ROUTER_CONTAINER="${GLASSGATE_ROUTER_CONTAINER:-}"
+MAIN_CONTAINER="${GLASSTAP_MAIN_CONTAINER:-}"
+ROUTER_CONTAINER="${GLASSTAP_ROUTER_CONTAINER:-}"
 SKIP_MAIN=0
 SKIP_ROUTER=0
 VERIFY_ONLY=0
@@ -30,14 +30,14 @@ usage() {
   cat <<EOF
 Usage: ./scripts/deploy-containers.sh [OPTIONS]
 
-Deploy glassgate into running Glasscage containers (main devcontainer + sec-router)
+Deploy glasstap into running Glasscage containers (main devcontainer + sec-router)
 from a GitHub release, a local binary, or a fresh docker build, then restart & verify.
 
 Options:
   --tag TAG             GitHub release tag to deploy (default: v$VERSION from this checkout)
   --from-release        Force release-tarball deployment path (same as default with --tag)
   --binary PATH         Deploy a single local amd64 binary instead of a release
-  --build               Build both arches from this checkout via update-glassgate-bin.sh --build-docker
+  --build               Build both arches from this checkout via update-glasstap-bin.sh --build-docker
   --main CONTAINER      Main devcontainer name (default: auto-discover)
   --router CONTAINER    Sec-router container name (default: auto-discover)
   --glasscage PATH      Glasscage checkout (default: $GLASSCAGE_DIR)
@@ -48,7 +48,7 @@ Options:
   -h, --help            Show this help message
 
 Environment:
-  GLASSGATE_MAIN_CONTAINER / GLASSGATE_ROUTER_CONTAINER   Preselect target containers.
+  GLASSTAP_MAIN_CONTAINER / GLASSTAP_ROUTER_CONTAINER   Preselect target containers.
   GLASSCAGE_DIR                                            Glasscage checkout path.
 EOF
 }
@@ -79,7 +79,7 @@ done
 command -v docker >/dev/null 2>&1 || die "docker is required"
 [[ -n "$VERSION" ]] || die "VERSION file missing/empty in $REPO_ROOT"
 [[ -d "$GLASSCAGE_DIR/.devcontainer" ]] || die "Glasscage checkout not found at $GLASSCAGE_DIR (set GLASSCAGE_DIR)"
-UPDATE_BIN="$GLASSCAGE_DIR/scripts/update-glassgate-bin.sh"
+UPDATE_BIN="$GLASSCAGE_DIR/scripts/update-glasstap-bin.sh"
 [[ -x "$UPDATE_BIN" ]] || die "Glasscage updater script not found: $UPDATE_BIN"
 BIN_DIR="$GLASSCAGE_DIR/.devcontainer/sentinel/bin"
 
@@ -90,7 +90,7 @@ discover_main() {
   [[ -n "$MAIN_CONTAINER" ]] && { echo "$MAIN_CONTAINER"; return 0; }
   local c
   for c in $(containers); do
-    if docker exec "$c" test -x /usr/local/bin/glassgate 2>/dev/null \
+    if docker exec "$c" test -x /usr/local/bin/glasstap 2>/dev/null \
        && docker exec "$c" test -e /workspace/.devcontainer/sentinel 2>/dev/null; then
       echo "$c"; return 0
     fi
@@ -103,7 +103,7 @@ discover_router() {
   local c mounts
   for c in $(containers); do
     mounts="$(docker inspect "$c" --format '{{json .Mounts}}' 2>/dev/null || echo '[]')"
-    if echo "$mounts" | grep -q '"Destination":"/glassgate"'; then
+    if echo "$mounts" | grep -q '"Destination":"/glasstap"'; then
       echo "$c"; return 0
     fi
   done
@@ -136,17 +136,17 @@ vendor_local_binary() {
   local src="$1"
   [[ -f "$src" ]] || die "binary not found: $src"
   file "$src" | grep -q "ELF 64-bit" || die "not an ELF binary: $src"
-  log "Vendoring local binary $(basename "$src") as glassgate-linux-amd64..."
+  log "Vendoring local binary $(basename "$src") as glasstap-linux-amd64..."
   if [[ "$DRY_RUN" -eq 1 ]]; then return 0; fi
   mkdir -p "$BIN_DIR"
-  install -m 0755 "$src" "$BIN_DIR/glassgate-linux-amd64"
-  (cd "$BIN_DIR" && sha256sum glassgate-linux-amd64 > glassgate-linux-amd64.sha256)
+  install -m 0755 "$src" "$BIN_DIR/glasstap-linux-amd64"
+  (cd "$BIN_DIR" && sha256sum glasstap-linux-amd64 > glasstap-linux-amd64.sha256)
   printf '%s\n' "$VERSION" > "$BIN_DIR/VERSION"
-  host_ca="${GLASSGATE_HOST_CA:-${SENTINEL_HOST_CA:-$HOME/.config/glassgate/creds/ca/ca.crt}}"
+  host_ca="${GLASSTAP_HOST_CA:-${SENTINEL_HOST_CA:-$HOME/.config/glasstap/creds/ca/ca.crt}}"
   if [[ -f "$host_ca" ]]; then
-    install -m 0644 "$host_ca" "$BIN_DIR/glassgate-ca.crt"
+    install -m 0644 "$host_ca" "$BIN_DIR/glasstap-ca.crt"
   fi
-  ok "Vendored $BIN_DIR/glassgate-linux-amd64 ($(awk '{print $1}' "$BIN_DIR/glassgate-linux-amd64.sha256" | cut -c1-16)...)"
+  ok "Vendored $BIN_DIR/glasstap-linux-amd64 ($(awk '{print $1}' "$BIN_DIR/glasstap-linux-amd64.sha256" | cut -c1-16)...)"
 }
 
 # --- Main devcontainer deployment --------------------------------------------------------
@@ -167,15 +167,15 @@ deploy_main() {
   local c="$1"
   log "Main devcontainer: $c"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "    would docker cp $BIN_DIR/glassgate-linux-amd64 -> $c:/usr/local/bin/glassgate"
+    echo "    would docker cp $BIN_DIR/glasstap-linux-amd64 -> $c:/usr/local/bin/glasstap"
     echo "    would docker exec -u 0 $c /usr/local/bin/sentinel restart"
     return 0
   fi
   local old_ver
-  old_ver="$(docker exec -u 0 "$c" /usr/local/bin/glassgate --version 2>/dev/null || echo unknown)"
-  log "Replacing /usr/local/bin/glassgate (was: $old_ver)..."
-  docker cp "$BIN_DIR/glassgate-linux-amd64" "$c:/usr/local/bin/glassgate.new"
-  docker exec -u 0 "$c" sh -c 'chown 0:0 /usr/local/bin/glassgate.new && chmod 0755 /usr/local/bin/glassgate.new && mv /usr/local/bin/glassgate.new /usr/local/bin/glassgate'
+  old_ver="$(docker exec -u 0 "$c" /usr/local/bin/glasstap --version 2>/dev/null || echo unknown)"
+  log "Replacing /usr/local/bin/glasstap (was: $old_ver)..."
+  docker cp "$BIN_DIR/glasstap-linux-amd64" "$c:/usr/local/bin/glasstap.new"
+  docker exec -u 0 "$c" sh -c 'chown 0:0 /usr/local/bin/glasstap.new && chmod 0755 /usr/local/bin/glasstap.new && mv /usr/local/bin/glasstap.new /usr/local/bin/glasstap'
   log "Restarting sentinel daemon..."
   docker exec -u 0 "$c" /usr/local/bin/sentinel restart >/dev/null
   verify_main "$c"
@@ -183,35 +183,35 @@ deploy_main() {
 
 verify_main() {
   local c="$1" ver owner
-  ver="$(docker exec -u 0 "$c" /usr/local/bin/glassgate --version 2>/dev/null || true)"
+  ver="$(docker exec -u 0 "$c" /usr/local/bin/glasstap --version 2>/dev/null || true)"
   [[ "$ver" == *"$VERSION"* ]] || die "main container binary version '$ver' does not match $VERSION"
-  owner="$(docker exec -u 0 "$c" stat -c '%U:%G' /usr/local/bin/glassgate 2>/dev/null || true)"
-  [[ "$owner" == "root:root" ]] || die "main container /usr/local/bin/glassgate owned by '$owner' (expected root:root)"
+  owner="$(docker exec -u 0 "$c" stat -c '%U:%G' /usr/local/bin/glasstap 2>/dev/null || true)"
+  [[ "$owner" == "root:root" ]] || die "main container /usr/local/bin/glasstap owned by '$owner' (expected root:root)"
   tcp_wait "$c" 127.0.0.1 8090 \
-    || die "main container glassgate UI :8090 not accepting connections after restart"
+    || die "main container glasstap UI :8090 not accepting connections after restart"
   local pid
-  pid="$(docker exec -u 0 "$c" pgrep -x glassgate | head -1 || true)"
-  [[ -n "$pid" ]] || die "no glassgate process running in $c after restart"
-  ok "Main container $c: glassgate $VERSION running (pid $pid, UI :8090)"
+  pid="$(docker exec -u 0 "$c" pgrep -x glasstap | head -1 || true)"
+  [[ -n "$pid" ]] || die "no glasstap process running in $c after restart"
+  ok "Main container $c: glasstap $VERSION running (pid $pid, UI :8090)"
 }
 
 # --- Sec-router deployment ---------------------------------------------------------------
 deploy_router() {
   local c="$1" host_src
-  # The router bind-mounts the vendored binary read-only as /glassgate, so the
+  # The router bind-mounts the vendored binary read-only as /glasstap, so the
   # vendored file we just updated IS the router's binary; a container restart
   # re-execs it.
   host_src="$(docker inspect "$c" --format '{{json .Mounts}}' \
-    | python3 -c 'import json,sys; print(next((m["Source"] for m in json.load(sys.stdin) if m.get("Destination")=="/glassgate"), ""))')"
-  [[ -n "$host_src" ]] || die "could not resolve /glassgate bind-mount source for $c"
+    | python3 -c 'import json,sys; print(next((m["Source"] for m in json.load(sys.stdin) if m.get("Destination")=="/glasstap"), ""))')"
+  [[ -n "$host_src" ]] || die "could not resolve /glasstap bind-mount source for $c"
   log "Sec-router: $c (binary bind-mounted from $host_src)"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "    would docker restart $c (re-exec of the updated vendored binary)"
     return 0
   fi
   local running_sha vendored_sha
-  running_sha="$(docker exec "$c" sha256sum /glassgate 2>/dev/null | awk '{print $1}' || true)"
-  vendored_sha="$(awk '{print $1}' "$BIN_DIR/glassgate-linux-amd64.sha256")"
+  running_sha="$(docker exec "$c" sha256sum /glasstap 2>/dev/null | awk '{print $1}' || true)"
+  vendored_sha="$(awk '{print $1}' "$BIN_DIR/glasstap-linux-amd64.sha256")"
   if [[ "$running_sha" == "$vendored_sha" ]]; then
     log "Router binary already matches the vendored $VERSION build; restarting anyway to re-exec."
   fi
@@ -221,22 +221,22 @@ deploy_router() {
 
 verify_router() {
   local c="$1" ver
-  # The router's docker CMD chain runs apt-get + dnsmasq before exec'ing glassgate,
+  # The router's docker CMD chain runs apt-get + dnsmasq before exec'ing glasstap,
   # so the daemon can take over a minute to appear after a container restart.
   local pid i
-  pid="$(docker exec "$c" pgrep -x glassgate | head -1 || true)"
+  pid="$(docker exec "$c" pgrep -x glasstap | head -1 || true)"
   for ((i = 0; i < 90; i++)); do
     [[ -n "$pid" ]] && break
     sleep 2
-    pid="$(docker exec "$c" pgrep -x glassgate | head -1 || true)"
+    pid="$(docker exec "$c" pgrep -x glasstap | head -1 || true)"
   done
-  [[ -n "$pid" ]] || die "no glassgate process running in $c after restart"
-  ver="$(docker exec "$c" /glassgate --no-banner --version 2>/dev/null || true)"
+  [[ -n "$pid" ]] || die "no glasstap process running in $c after restart"
+  ver="$(docker exec "$c" /glasstap --no-banner --version 2>/dev/null || true)"
   [[ "$ver" == *"$VERSION"* ]] || die "router container binary version '$ver' does not match $VERSION"
   if ! tcp_wait "$c" 127.0.0.1 8090 20; then
     warn "router UI :8090 not accepting connections yet (may still be booting)"
   fi
-  ok "Router container $c: glassgate $VERSION running (pid $pid)"
+  ok "Router container $c: glasstap $VERSION running (pid $pid)"
 }
 
 # --- Plan ---------------------------------------------------------------------------------
@@ -248,15 +248,15 @@ if [[ "$MODE" == "release" && -z "$TAG" ]]; then TAG="v${VERSION}"; fi
 MAIN_C=""; ROUTER_C=""
 if [[ "$SKIP_MAIN" -eq 0 ]]; then
   MAIN_C="$(discover_main || true)"
-  [[ -n "$MAIN_C" ]] || warn "main devcontainer not discovered (use --main NAME or GLASSGATE_MAIN_CONTAINER)"
+  [[ -n "$MAIN_C" ]] || warn "main devcontainer not discovered (use --main NAME or GLASSTAP_MAIN_CONTAINER)"
 fi
 if [[ "$SKIP_ROUTER" -eq 0 ]]; then
   ROUTER_C="$(discover_router || true)"
-  [[ -n "$ROUTER_C" ]] || warn "sec-router not discovered (use --router NAME or GLASSGATE_ROUTER_CONTAINER)"
+  [[ -n "$ROUTER_C" ]] || warn "sec-router not discovered (use --router NAME or GLASSTAP_ROUTER_CONTAINER)"
 fi
 [[ -n "$MAIN_C" || -n "$ROUTER_C" ]] || die "no target containers found"
 
-echo "Glassgate container deploy"
+echo "Glasstap container deploy"
 echo "  version     : $VERSION"
 echo "  mode        : $MODE${TAG:+ ($TAG)}"
 echo "  glasscage   : $GLASSCAGE_DIR"
@@ -277,11 +277,11 @@ case "$MODE" in
   binary)  vendor_local_binary "$LOCAL_BIN" ;;
 esac
 
-[[ -x "$BIN_DIR/glassgate-linux-amd64" ]] || die "vendored binary missing after update step"
+[[ -x "$BIN_DIR/glasstap-linux-amd64" ]] || die "vendored binary missing after update step"
 if [[ "$DRY_RUN" -ne 1 ]]; then
-  vendored_sha="$(awk '{print $1}' "$BIN_DIR/glassgate-linux-amd64.sha256" 2>/dev/null || sha256sum "$BIN_DIR/glassgate-linux-amd64" | awk '{print $1}')"
+  vendored_sha="$(awk '{print $1}' "$BIN_DIR/glasstap-linux-amd64.sha256" 2>/dev/null || sha256sum "$BIN_DIR/glasstap-linux-amd64" | awk '{print $1}')"
   echo "  binary sha  : $vendored_sha"
-  [[ "$(sha256sum "$BIN_DIR/glassgate-linux-amd64" | awk '{print $1}')" == "$vendored_sha" ]] \
+  [[ "$(sha256sum "$BIN_DIR/glasstap-linux-amd64" | awk '{print $1}')" == "$vendored_sha" ]] \
     || die "vendored binary checksum mismatch"
 fi
 
@@ -289,4 +289,4 @@ if [[ -n "$MAIN_C" ]]; then deploy_main "$MAIN_C"; else log "Skipping main devco
 if [[ -n "$ROUTER_C" ]]; then deploy_router "$ROUTER_C"; else log "Skipping sec-router (--skip-router / not found)"; fi
 
 echo
-ok "Deployed glassgate $VERSION${MAIN_C:+ → main:$MAIN_C}${ROUTER_C:+ → router:$ROUTER_C}"
+ok "Deployed glasstap $VERSION${MAIN_C:+ → main:$MAIN_C}${ROUTER_C:+ → router:$ROUTER_C}"

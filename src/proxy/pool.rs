@@ -74,7 +74,7 @@ pub async fn execute_governed_replay(
         evaluate_policy(
             &pol,
             &inp.host,
-            Some("ggate-replay"),
+            Some("gtap-replay"),
             is_tls.then_some(inp.host.as_str()),
             Some(&inp.path),
         )
@@ -96,7 +96,7 @@ pub async fn execute_governed_replay(
             dst_ip: String::new(),
             dst_port: inp.port,
             src_port: 0,
-            process: "ggate-replay".to_string(),
+            process: "gtap-replay".to_string(),
             pid: std::process::id(),
             uid: None,
             container: None,
@@ -215,7 +215,7 @@ pub async fn execute_governed_replay(
         dst_ip: dst_ip.clone(),
         dst_port: inp.port,
         src_port: 0,
-        process: "ggate-replay".to_string(),
+        process: "gtap-replay".to_string(),
         pid: std::process::id(),
         uid: None,
         container: None,

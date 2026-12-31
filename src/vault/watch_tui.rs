@@ -1,8 +1,8 @@
-//! Headless interactive terminal approval TUI (`ggate vault watch`).
+//! Headless interactive terminal approval TUI (`gtap vault watch`).
 //!
 //! Works over SSH, bare Linux/macOS servers, Windows PowerShell, and headless containers
 //! with ZERO browser or desktop environment required. Connects over the privileged admin
-//! channel (`admin.sock` `uid == 0` or Windows `\\.\pipe\glassgate-vault-admin`).
+//! channel (`admin.sock` `uid == 0` or Windows `\\.\pipe\glasstap-vault-admin`).
 
 use crate::vault::VaultPaths;
 use crate::vault::auth::{AdminRequest, AdminResponse, send_admin_request};
@@ -13,7 +13,7 @@ use std::io::{self, BufRead, Write};
 use std::time::Duration;
 
 pub async fn run_vault_watch(paths: &VaultPaths) -> Result<()> {
-    println!("Glassgate File Vault — Headless Approval Watch (Ctrl+C or 'q' to exit)");
+    println!("Glasstap File Vault — Headless Approval Watch (Ctrl+C or 'q' to exit)");
     println!("Keys per prompt: [a] Allow once | [l] Allow 5m lease | [d] Deny | [r] Always allow (SHA-256) | [b] Always deny | [s] Skip | [q] Quit");
     println!("Waiting for pending file access requests...\n");
 

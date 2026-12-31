@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Glassgate File Vault — Isolated Approval Console</title>
+  <title>Glasstap File Vault — Isolated Approval Console</title>
   <link rel="stylesheet" href="/app.css" />
   <style>
     .vault-shell { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
@@ -51,14 +51,14 @@
 </head>
 <body>
   <div id="vault-auth-screen" class="auth-box">
-    <h1 style="margin:0 0 8px;font-size:20px;">Glassgate File Vault — Isolated Console</h1>
+    <h1 style="margin:0 0 8px;font-size:20px;">Glasstap File Vault — Isolated Console</h1>
     <p style="margin:0 0 12px;font-size:13px;opacity:.85;">
       Session tokens are held strictly in JavaScript closure memory (never <code>localStorage</code>,
       <code>sessionStorage</code>, or cookies). Mint a fresh 60-second one-time bootstrap token via
-      <code>ggate vault panel</code>.
+      <code>gtap vault panel</code>.
     </p>
     <label for="boot-token-input" style="font-size:12px;font-weight:600;">One-time Bootstrap Token</label>
-    <input id="boot-token-input" type="password" autocomplete="off" placeholder="Paste bootstrap token from ggate vault panel" />
+    <input id="boot-token-input" type="password" autocomplete="off" placeholder="Paste bootstrap token from gtap vault panel" />
     <div style="display:flex;gap:8px;align-items:center;">
       <button id="btn-boot-exchange" class="btn-v btn-allow" type="button">Unlock Session</button>
       <span id="boot-error" style="font-size:12px;color:var(--crit);"></span>
@@ -68,7 +68,7 @@
   <div id="vault-main" class="vault-shell hidden">
     <header class="vault-header">
       <div class="vault-title-group">
-        <h1 style="margin:0;font-size:19px;">Glassgate File Vault</h1>
+        <h1 style="margin:0;font-size:19px;">Glasstap File Vault</h1>
         <span class="vault-badge-plane">Plane 2 · Isolated Approval Console</span>
         <span style="font-size:12px;"><span id="ws-dot" class="status-dot"></span><span id="ws-label">Connecting...</span></span>
       </div>

@@ -15,9 +15,9 @@ class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
 server=ThreadingHTTPServer(('127.0.0.1',19191),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
 log=open(art/'daemon.log','w')
-name='glassgate-match-act-playground'
+name='glasstap-match-act-playground'
 # Debug rust-embed assets are loaded from source on disk, so mount the worktree too.
-proc=subprocess.Popen(['docker','run','--rm','--name',name,'--network','host','--user',f'{os.getuid()}:{os.getgid()}','-v',f'{root}:{root}:ro','-v',f'{base}:/qa','rust:1.100-bookworm',str(root/'target/debug/glassgate'),'--no-banner','--config-dir','/qa/cfg','--cache-dir','/qa/cache','start','--ui-port','19090','--http-port','19080','--socks-port','0','--transparent-port','0'],stdout=log,stderr=log)
+proc=subprocess.Popen(['docker','run','--rm','--name',name,'--network','host','--user',f'{os.getuid()}:{os.getgid()}','-v',f'{root}:{root}:ro','-v',f'{base}:/qa','rust:1.100-bookworm',str(root/'target/debug/glasstap'),'--no-banner','--config-dir','/qa/cfg','--cache-dir','/qa/cache','start','--ui-port','19090','--http-port','19080','--socks-port','0','--transparent-port','0'],stdout=log,stderr=log)
 def api(path,body=None):
  req=urllib.request.Request('http://127.0.0.1:19090'+path,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
  with urllib.request.urlopen(req,timeout=15) as r:return json.load(r)

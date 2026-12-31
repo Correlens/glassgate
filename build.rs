@@ -44,10 +44,11 @@ fn main() {
         .to_string();
     println!("cargo:rustc-env=APP_VERSION={}", version);
 
-    println!("cargo:rerun-if-env-changed=GLASSGATE_BUILD_COMMIT");
-    let git_hash = std::env::var("GLASSGATE_BUILD_COMMIT").ok().filter(|s| {
-        s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
-    }).or_else(|| Command::new("git")
+    println!("cargo:rerun-if-env-changed=GLASSTAP_BUILD_COMMIT");
+    let git_hash = std::env::var("GLASSTAP_BUILD_COMMIT")
+        .ok()
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .or_else(|| Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()
         .ok()

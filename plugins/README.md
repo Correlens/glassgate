@@ -1,8 +1,8 @@
 # Optional Loadable Plugins (`plugins/`)
 
-Vendor- and product-specific protocol dissectors and egress templates live here as **optional, loadable plugins** rather than being compiled into the core Glassgate engine.
+Vendor- and product-specific protocol dissectors and egress templates live here as **optional, loadable plugins** rather than being compiled into the core Glasstap engine.
 
-The core `glassgate` binary ships only generic, protocol-standard dissectors (`clearcut`, `otlp_telemetry`, `connect_rpc`, `llm_api`, `google_checkin`, `google_rpc`, `ws_frames`, `oauth_jwt`, `form_git`, `generic`) plus generic codec primitives (schema-driven gRPC/Protobuf wire decoding, custom base64 substitution + rotation + bounded zstd decoding, and JSON-wrapped SSE reassembly) that any plugin folder can compose declaratively.
+The core `glasstap` binary ships only generic, protocol-standard dissectors (`clearcut`, `otlp_telemetry`, `connect_rpc`, `llm_api`, `google_checkin`, `google_rpc`, `ws_frames`, `oauth_jwt`, `form_git`, `generic`) plus generic codec primitives (schema-driven gRPC/Protobuf wire decoding, custom base64 substitution + rotation + bounded zstd decoding, and JSON-wrapped SSE reassembly) that any plugin folder can compose declaratively.
 
 ## Available Plugins
 
@@ -17,17 +17,17 @@ The core `glassgate` binary ships only generic, protocol-standard dissectors (`c
 
 ```bash
 # List available & installed plugins
-ggate dissectors plugins
-ggate dissectors install ./plugins/dissectors/qoder_cosy
-ggate dissectors install ./plugins/dissectors/anticells_runner
+gtap dissectors plugins
+gtap dissectors install ./plugins/dissectors/qoder_cosy
+gtap dissectors install ./plugins/dissectors/anticells_runner
 
 # Load an optional egress template plugin and apply it
-ggate templates import ./plugins/templates/egress/qoder-ide-telemetry.yaml
-ggate templates apply qoder-ide-telemetry
+gtap templates import ./plugins/templates/egress/qoder-ide-telemetry.yaml
+gtap templates apply qoder-ide-telemetry
 
 # Disable or remove at any time
-ggate dissectors disable qoder_cosy
-ggate dissectors remove qoder_cosy
+gtap dissectors disable qoder_cosy
+gtap dissectors remove qoder_cosy
 ```
 
-Or drop any plugin folder directly into `~/.config/glassgate/dissectors/<id>/` (and `.yaml` templates into `~/.config/glassgate/templates/egress/`), or install/remove them from the Web Inspector (**Dissectors** / **Policy & Guard**) or `/mcp` tools.
+Or drop any plugin folder directly into `~/.config/glasstap/dissectors/<id>/` (and `.yaml` templates into `~/.config/glasstap/templates/egress/`), or install/remove them from the Web Inspector (**Dissectors** / **Policy & Guard**) or `/mcp` tools.

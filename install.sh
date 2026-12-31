@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Glassgate installer for Linux and macOS.
+# Glasstap installer for Linux and macOS.
 # Works both as a remote one-liner (`curl -fsSL .../install.sh | bash`)
 # and inside a local git checkout (`./install.sh [--build] [--aliases] ...`).
 set -euo pipefail
 
-DEFAULT_REPO="https://github.com/Correlens/glassgate.git"
-RELEASE_API="https://api.github.com/repos/Correlens/glassgate/releases/latest"
-DEFAULT_SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/glassgate"
+DEFAULT_REPO="https://github.com/Correlens/glasstap.git"
+RELEASE_API="https://api.github.com/repos/Correlens/glasstap/releases/latest"
+DEFAULT_SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/glasstap"
 DEFAULT_REF="main"
 
-REPO_URL="${GLASSGATE_REPO:-$DEFAULT_REPO}"
-SRC_DIR="${GLASSGATE_DIR:-$DEFAULT_SRC_DIR}"
-REF="${GLASSGATE_REF:-$DEFAULT_REF}"
+REPO_URL="${GLASSTAP_REPO:-$DEFAULT_REPO}"
+SRC_DIR="${GLASSTAP_DIR:-$DEFAULT_SRC_DIR}"
+REF="${GLASSTAP_REF:-$DEFAULT_REF}"
 UNAME_S="$(uname -s 2>/dev/null || echo Linux)"
 UNAME_M="$(uname -m 2>/dev/null || echo x86_64)"
 
@@ -31,6 +31,7 @@ USE_OPENRC=0
 USE_RUNIT=0
 USE_CRON=0
 ENABLE_SVC=0
+USE_VAULT_SERVICE=0
 TRUST_CA=0
 PROVISION_TOOLS=0
 INSTALL_ALIASES=0
@@ -40,15 +41,16 @@ SERVICE_FLAG_SET=0
 
 usage() {
   cat <<'EOF'
-Glassgate installer (Linux & macOS)
+Glasstap installer (Linux & macOS)
+L7 egress inspector, policy/rewrite proxy, AI & DNS guard, and fail-closed File Vault.
 
 Usage:
-  curl -fsSL https://raw.githubusercontent.com/Correlens/glassgate/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/Correlens/glasstap/main/install.sh | bash
   ./install.sh [OPTIONS]
 
 Options:
   --source           Clone/update source and compile with Cargo (even if a release exists)
-  --dir PATH         Source checkout directory for remote installs (default: ~/.local/share/glassgate)
+  --dir PATH         Source checkout directory for remote installs (default: ~/.local/share/glasstap)
   --ref REF          Git branch or tag for remote installs (default: main)
   --repo URL         Git repository URL
   --build            Force a fresh release build via ./build.sh before installing
@@ -64,13 +66,14 @@ Options:
   --runit            Install runit service (requires sudo)
   --cron             Install @reboot cron entry
   --enable           Enable & start the installed autostart service immediately
+  --vault-service    Also install & start the separate root-owned File Vault service (systemd / launchd; requires sudo)
   --aliases          Add shell helper aliases (~/.zshrc on macOS/zsh, ~/.bash_aliases on bash)
   --update-rc        Ensure install directory is exported on PATH in your shell RC file
   --trust-ca         Trust Root CA across OS, browser NSS stores & tool env profiles
   --provision-tools  Auto-install certutil if missing when trusting CA
   --uninstall        Run manifest-driven uninstall (supports --keep-cache, --purge)
-  --keep-cache       Keep ~/.cache/glassgate during --uninstall
-  --purge            Remove ~/.config/glassgate during --uninstall
+  --keep-cache       Keep ~/.cache/glasstap during --uninstall
+  --purge            Remove ~/.config/glasstap during --uninstall
   -y, --yes          Non-interactive mode (accept defaults without prompting)
   -h, --help         Show this help message
 EOF
@@ -110,6 +113,7 @@ while [[ $# -gt 0 ]]; do
     --runit) USE_RUNIT=1; SERVICE_FLAG_SET=1; shift ;;
     --cron) USE_CRON=1; SERVICE_FLAG_SET=1; shift ;;
     --enable) ENABLE_SVC=1; shift ;;
+    --vault-service) USE_VAULT_SERVICE=1; shift ;;
     --aliases) INSTALL_ALIASES=1; shift ;;
     --update-rc) UPDATE_RC=1; shift ;;
     --trust-ca) TRUST_CA=1; shift ;;
@@ -128,15 +132,15 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
-TARGET_BIN="$INSTALL_DIR/glassgate"
-TARGET_ALIAS="$INSTALL_DIR/ggate"
+TARGET_BIN="$INSTALL_DIR/glasstap"
+TARGET_ALIAS="$INSTALL_DIR/gtap"
 
 detect_installed_binary_and_version() {
   local cand="" out="" ver=""
   if [[ -x "$TARGET_BIN" ]]; then
     cand="$TARGET_BIN"
-  elif command -v glassgate >/dev/null 2>&1; then
-    cand="$(command -v glassgate)"
+  elif command -v glasstap >/dev/null 2>&1; then
+    cand="$(command -v glasstap)"
   fi
   [[ -n "$cand" && -x "$cand" ]] || return 1
   out="$("$cand" --no-banner --version 2>/dev/null || "$cand" --version 2>/dev/null || true)"
@@ -177,7 +181,7 @@ semver_cmp() {
 
 can_prompt_user() {
   [[ "$NON_INTERACTIVE" -eq 0 ]] || return 1
-  if [[ "${GLASSGATE_ASSUME_TTY:-0}" == "1" ]]; then
+  if [[ "${GLASSTAP_ASSUME_TTY:-0}" == "1" ]]; then
     return 0
   fi
   if [[ -n "$SCRIPT_DIR" && -t 0 ]]; then
@@ -191,7 +195,7 @@ can_prompt_user() {
 
 prompt_read() {
   local prompt_msg="$1" __out_var="$2" reply=""
-  if [[ "${GLASSGATE_ASSUME_TTY:-0}" == "1" ]] || [[ -n "$SCRIPT_DIR" && -t 0 ]]; then
+  if [[ "${GLASSTAP_ASSUME_TTY:-0}" == "1" ]] || [[ -n "$SCRIPT_DIR" && -t 0 ]]; then
     read -r -p "$prompt_msg" reply || true
   else
     read -r -p "$prompt_msg" reply </dev/tty || true
@@ -209,38 +213,38 @@ confirm_install_or_update() {
 
   cmp="$(semver_cmp "$new_ver" "$installed_ver")"
   if [[ "$cmp" -eq 1 ]]; then
-    echo "==> Detected installed Glassgate v${installed_ver} at ${existing_bin} (available: v${new_ver})."
+    echo "==> Detected installed Glasstap v${installed_ver} at ${existing_bin} (available: v${new_ver})."
     if can_prompt_user; then
-      prompt_read "==> Update Glassgate from v${installed_ver} to v${new_ver}? [Y/n] " ans
+      prompt_read "==> Update Glasstap from v${installed_ver} to v${new_ver}? [Y/n] " ans
       case "${ans:-Y}" in
         [Nn]*)
-          echo "==> Update cancelled (keeping Glassgate v${installed_ver})."
+          echo "==> Update cancelled (keeping Glasstap v${installed_ver})."
           exit 0
           ;;
       esac
     else
-      echo "==> Updating Glassgate v${installed_ver} -> v${new_ver}..."
+      echo "==> Updating Glasstap v${installed_ver} -> v${new_ver}..."
     fi
   elif [[ "$cmp" -eq 0 ]]; then
-    echo "==> Detected Glassgate v${installed_ver} already installed at ${existing_bin}."
+    echo "==> Detected Glasstap v${installed_ver} already installed at ${existing_bin}."
     if can_prompt_user && [[ "$FORCE_BUILD" -eq 0 ]]; then
-      prompt_read "==> Reinstall Glassgate v${installed_ver} and refresh host integrations? [y/N] " ans
+      prompt_read "==> Reinstall Glasstap v${installed_ver} and refresh host integrations? [y/N] " ans
       case "${ans:-N}" in
         [Yy]*) ;;
         *)
-          echo "==> Keeping existing Glassgate v${installed_ver}."
+          echo "==> Keeping existing Glasstap v${installed_ver}."
           exit 0
           ;;
       esac
     fi
   else
-    echo "==> Detected newer Glassgate v${installed_ver} at ${existing_bin} (target: v${new_ver})."
+    echo "==> Detected newer Glasstap v${installed_ver} at ${existing_bin} (target: v${new_ver})."
     if can_prompt_user; then
-      prompt_read "==> Downgrade Glassgate from v${installed_ver} to v${new_ver}? [y/N] " ans
+      prompt_read "==> Downgrade Glasstap from v${installed_ver} to v${new_ver}? [y/N] " ans
       case "${ans:-N}" in
         [Yy]*) ;;
         *)
-          echo "==> Downgrade cancelled (keeping Glassgate v${installed_ver})."
+          echo "==> Downgrade cancelled (keeping Glasstap v${installed_ver})."
           exit 0
           ;;
       esac
@@ -248,7 +252,7 @@ confirm_install_or_update() {
   fi
 }
 
-# Remote / piped invocation (not inside a local Glassgate checkout)
+# Remote / piped invocation (not inside a local Glasstap checkout)
 if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
   if [[ "$DO_UNINSTALL" -eq 1 ]]; then
     if [[ -x "$TARGET_BIN" ]]; then
@@ -257,14 +261,14 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
       [[ "$PURGE_CONFIG" -eq 1 ]] && U_ARGS+=(--purge)
       exec "$TARGET_BIN" uninstall "${U_ARGS[@]}"
     fi
-    echo "No installed glassgate binary found at $TARGET_BIN." >&2
+    echo "No installed glasstap binary found at $TARGET_BIN." >&2
     exit 1
   fi
 
   # macOS never silently falls back to a source build.
   macos_release_error() {
     printf 'Error: %s\n' "$1" >&2
-    echo "Check https://github.com/Correlens/glassgate/releases/latest for macOS assets." >&2
+    echo "Check https://github.com/Correlens/glasstap/releases/latest for macOS assets." >&2
     echo "To build explicitly with Xcode tools, Git and Rust/Cargo, replace '| bash' with '| bash -s -- --source'." >&2
     exit 1
   }
@@ -292,13 +296,13 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
           fi
         fi
         WAS_RUNNING=0
-        if pgrep -x glassgate >/dev/null 2>&1; then
+        if pgrep -x glasstap >/dev/null 2>&1; then
           WAS_RUNNING=1
         fi
         TMP_REL="$(mktemp -d)"
         trap 'rm -rf -- "$TMP_REL"' EXIT
-        TAR_NAME="glassgate-${TAG_NAME}-${REL_OS}-${REL_ARCH}.tar.gz"
-        BASE_DL="https://github.com/Correlens/glassgate/releases/download/${TAG_NAME}"
+        TAR_NAME="glasstap-${TAG_NAME}-${REL_OS}-${REL_ARCH}.tar.gz"
+        BASE_DL="https://github.com/Correlens/glasstap/releases/download/${TAG_NAME}"
         if curl -fsSL "${BASE_DL}/${TAR_NAME}" -o "${TMP_REL}/${TAR_NAME}" 2>/dev/null; then
           if [[ "$REL_OS" == "macos" ]]; then
             if ! curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
@@ -313,26 +317,73 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
               macos_release_error "SHA-256 checksum mismatch for ${TAR_NAME}; nothing installed."
             fi
             echo "==> Verified SHA-256 for ${TAR_NAME}"
+            if command -v cosign >/dev/null 2>&1; then
+              if curl -fsSL "${BASE_DL}/SHA256SUMS" -o "${TMP_REL}/SHA256SUMS" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.sig" -o "${TMP_REL}/SHA256SUMS.sig" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.pem" -o "${TMP_REL}/SHA256SUMS.pem" 2>/dev/null; then
+                cosign verify-blob                   --certificate "${TMP_REL}/SHA256SUMS.pem"                   --signature "${TMP_REL}/SHA256SUMS.sig"                   --certificate-oidc-issuer https://token.actions.githubusercontent.com                   --certificate-identity-regexp "^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/${TAG_NAME}$"                   "${TMP_REL}/SHA256SUMS" >/dev/null
+                echo "==> Verified cosign keyless signature for SHA256SUMS"
+              fi
+            else
+              echo "==> Tip: Verify provenance with: gh attestation verify ${TAR_NAME} --repo Correlens/glasstap (see docs/VERIFY.md)"
+            fi
             # Extract only the expected payload and do not write archive member paths.
-            if ! tar -xOzf "${TMP_REL}/${TAR_NAME}" glassgate > "${TMP_REL}/glassgate" ||
-               [[ ! -s "${TMP_REL}/glassgate" ]]; then
-              macos_release_error "Missing glassgate binary in ${TAR_NAME}; nothing installed."
+            if ! tar -xOzf "${TMP_REL}/${TAR_NAME}" glasstap > "${TMP_REL}/glasstap" ||
+               [[ ! -s "${TMP_REL}/glasstap" ]]; then
+              macos_release_error "Missing glasstap binary in ${TAR_NAME}; nothing installed."
             fi
           else
-            if curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
-              (cd "$TMP_REL" && sha256sum -c "${TAR_NAME}.sha256")
+            if ! curl -fsSL "${BASE_DL}/${TAR_NAME}.sha256" -o "${TMP_REL}/${TAR_NAME}.sha256" 2>/dev/null; then
+              echo "Error: Required checksum not available for ${TAR_NAME}; nothing installed." >&2
+              exit 1
             fi
-            if ! tar -xOzf "${TMP_REL}/${TAR_NAME}" glassgate > "${TMP_REL}/glassgate" ||
-               [[ ! -s "${TMP_REL}/glassgate" ]]; then
-              echo "Error: Missing glassgate binary in ${TAR_NAME}; nothing installed." >&2
+            EXPECTED_SHA="$(awk 'NR==1 { print tolower($1) }' "${TMP_REL}/${TAR_NAME}.sha256")"
+            if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Error: Invalid SHA-256 checksum for ${TAR_NAME}; nothing installed." >&2
+              exit 1
+            fi
+            if ! ACTUAL_SHA="$(sha256sum "${TMP_REL}/${TAR_NAME}" | awk '{ print $1 }')" ||
+               [[ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]]; then
+              echo "Error: SHA-256 checksum mismatch for ${TAR_NAME}; nothing installed." >&2
+              exit 1
+            fi
+            echo "==> Verified SHA-256 for ${TAR_NAME}"
+            if command -v cosign >/dev/null 2>&1; then
+              if curl -fsSL "${BASE_DL}/SHA256SUMS" -o "${TMP_REL}/SHA256SUMS" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.sig" -o "${TMP_REL}/SHA256SUMS.sig" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.pem" -o "${TMP_REL}/SHA256SUMS.pem" 2>/dev/null; then
+                cosign verify-blob                   --certificate "${TMP_REL}/SHA256SUMS.pem"                   --signature "${TMP_REL}/SHA256SUMS.sig"                   --certificate-oidc-issuer https://token.actions.githubusercontent.com                   --certificate-identity-regexp "^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/${TAG_NAME}$"                   "${TMP_REL}/SHA256SUMS" >/dev/null
+                echo "==> Verified cosign keyless signature for SHA256SUMS"
+              fi
+            else
+              echo "==> Tip: Verify provenance with: gh attestation verify ${TAR_NAME} --repo Correlens/glasstap (see docs/VERIFY.md)"
+            fi
+            # Extract only the expected payload and do not write archive member paths.
+            if ! tar -xOzf "${TMP_REL}/${TAR_NAME}" glasstap > "${TMP_REL}/glasstap" ||
+               [[ ! -s "${TMP_REL}/glasstap" ]]; then
+              echo "Error: Missing glasstap binary in ${TAR_NAME}; nothing installed." >&2
               exit 1
             fi
           fi
-          chmod +x "${TMP_REL}/glassgate"
+          chmod +x "${TMP_REL}/glasstap"
           mkdir -p "$INSTALL_DIR"
-          mv -f "${TMP_REL}/glassgate" "$TARGET_BIN"
+          mv -f "${TMP_REL}/glasstap" "$TARGET_BIN"
           rm -rf "$TMP_REL"
           trap - EXIT
+          if can_prompt_user && [[ "$SERVICE_FLAG_SET" -eq 0 ]]; then
+            prompt_read "==> Configure background daemon & OS autostart on login/boot? [y/N] " _svc
+            case "${_svc:-N}" in
+              [Yy]*)
+                AUTOSTART=1
+                prompt_read "==> Enable and start the autostart service now? [Y/n] " _en
+                case "${_en:-Y}" in
+                  [Yy]*) ENABLE_SVC=1 ;;
+                esac
+                if [[ "$USE_VAULT_SERVICE" -eq 0 ]]; then
+                  prompt_read "==> Also install persistent root-owned File Vault service (requires sudo)? [y/N] " _vs
+                  case "${_vs:-N}" in
+                    [Yy]*) USE_VAULT_SERVICE=1 ;;
+                  esac
+                fi
+                ;;
+            esac
+          fi
           REL_INST_ARGS=(install --no-copy --bin-dir "$INSTALL_DIR")
           [[ "$AUTOSTART" -eq 1 ]] && REL_INST_ARGS+=(--autostart)
           [[ "$USE_SYSTEMD" -eq 1 ]] && REL_INST_ARGS+=(--systemd)
@@ -342,6 +393,7 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
           [[ "$USE_RUNIT" -eq 1 ]] && REL_INST_ARGS+=(--runit)
           [[ "$USE_CRON" -eq 1 ]] && REL_INST_ARGS+=(--cron)
           [[ "$ENABLE_SVC" -eq 1 ]] && REL_INST_ARGS+=(--enable)
+          [[ "$USE_VAULT_SERVICE" -eq 1 ]] && REL_INST_ARGS+=(--vault-service)
           [[ "$INSTALL_ALIASES" -eq 1 || "$UPDATE_RC" -eq 1 || "$SERVICE_FLAG_SET" -eq 0 ]] && REL_INST_ARGS+=(--aliases)
           [[ "$TRUST_CA" -eq 1 ]] && REL_INST_ARGS+=(--trust-ca)
           [[ "$PROVISION_TOOLS" -eq 1 ]] && REL_INST_ARGS+=(--provision-tools)
@@ -360,12 +412,15 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
               fi
             fi
           fi
-          echo "==> Installed Glassgate ${TAG_NAME} (${REL_ARCH}) to $TARGET_BIN"
-          if [[ "$WAS_RUNNING" -eq 1 && "$ENABLE_SVC" -eq 0 ]] && [[ -z "${GLASSGATE_CACHE_DIR:-}" && -z "${XDG_CACHE_HOME:-}" ]] && pgrep -x glassgate >/dev/null 2>&1; then
-            echo "==> Notice: An existing glassgate daemon is running. Restart it to load ${TAG_NAME}:"
-            echo "    ggate restart"
+          echo "==> Installed Glasstap ${TAG_NAME} (${REL_ARCH}) to $TARGET_BIN"
+          if [[ "$WAS_RUNNING" -eq 1 && "$ENABLE_SVC" -eq 0 ]] && [[ -z "${GLASSTAP_CACHE_DIR:-}" && -z "${XDG_CACHE_HOME:-}" ]] && pgrep -x glasstap >/dev/null 2>&1; then
+            echo "==> Notice: An existing glasstap daemon is running. Restart it to load ${TAG_NAME}:"
+            echo "    gtap restart"
           else
-            echo "    Next: ggate start -d && ggate doctor"
+            echo "    Next: gtap start -d && gtap doctor"
+          fi
+          if [[ "$USE_VAULT_SERVICE" -eq 0 ]]; then
+            echo "    File Vault (optional, separate root/admin plane): sudo gtap vault service install"
           fi
           if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
             RC_HINT="$HOME/.bashrc"
@@ -391,12 +446,21 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
 
   # Linux fallback or explicit --source: clone/update and build locally.
   if ! command -v git >/dev/null 2>&1; then
-    echo "Error: git is required to install Glassgate from source." >&2
+    echo "Error: git is required to install Glasstap from source." >&2
     exit 1
   fi
-  if ! command -v cargo >/dev/null 2>&1; then
-    echo "Error: Rust (cargo) is required to build Glassgate from source. Install via https://rustup.rs" >&2
+  if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+    echo "Error: Rust 1.91+ (cargo and rustc) is required to build Glasstap from source. Install via https://rustup.rs" >&2
     exit 1
+  fi
+  RUSTC_VER="$(rustc --version 2>/dev/null | awk '{ print $2 }' || true)"
+  RUSTC_MAJ="$(printf '%s' "$RUSTC_VER" | cut -d. -f1)"
+  RUSTC_MIN="$(printf '%s' "$RUSTC_VER" | cut -d. -f2)"
+  if [[ "$RUSTC_MAJ" =~ ^[0-9]+$ && "$RUSTC_MIN" =~ ^[0-9]+$ ]]; then
+    if [[ "$RUSTC_MAJ" -lt 1 || ( "$RUSTC_MAJ" -eq 1 && "$RUSTC_MIN" -lt 91 ) ]]; then
+      echo "Error: Glasstap requires Rust 1.91+ (edition 2024), found rustc ${RUSTC_VER}. Update via: rustup update stable (or https://rustup.rs)" >&2
+      exit 1
+    fi
   fi
   if [[ -d "$SRC_DIR/.git" ]]; then
     echo "==> Updating existing checkout in $SRC_DIR (ref: $REF)..."
@@ -405,7 +469,7 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
     git -C "$SRC_DIR" pull --ff-only origin "$REF" || true
   else
     mkdir -p "$(dirname "$SRC_DIR")"
-    echo "==> Cloning Glassgate into $SRC_DIR..."
+    echo "==> Cloning Glasstap into $SRC_DIR..."
     git clone --depth 1 --branch "$REF" "$REPO_URL" "$SRC_DIR"
   fi
   SRC_ARGS=(--prefix "$INSTALL_DIR" --aliases --yes)
@@ -421,13 +485,14 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
   [[ "$USE_RUNIT" -eq 1 ]] && SRC_ARGS+=(--runit)
   [[ "$USE_CRON" -eq 1 ]] && SRC_ARGS+=(--cron)
   [[ "$ENABLE_SVC" -eq 1 ]] && SRC_ARGS+=(--enable)
+  [[ "$USE_VAULT_SERVICE" -eq 1 ]] && SRC_ARGS+=(--vault-service)
   [[ "$TRUST_CA" -eq 1 ]] && SRC_ARGS+=(--trust-ca)
   [[ "$PROVISION_TOOLS" -eq 1 ]] && SRC_ARGS+=(--provision-tools)
   exec "$SRC_DIR/install.sh" "${SRC_ARGS[@]}"
 fi
 
 cd "$SCRIPT_DIR"
-RELEASE_BIN="$SCRIPT_DIR/target/release/glassgate"
+RELEASE_BIN="$SCRIPT_DIR/target/release/glasstap"
 
 if [[ "$DO_UNINSTALL" -eq 1 ]]; then
   U_ARGS=()
@@ -472,12 +537,12 @@ fi
 
 mkdir -p "$INSTALL_DIR"
 WAS_RUNNING=0
-if pgrep -x glassgate >/dev/null 2>&1; then
+if pgrep -x glasstap >/dev/null 2>&1; then
   WAS_RUNNING=1
 fi
 
 if [[ "$INSTALL_DIR" == "${HOME}/.local/bin" ]]; then
-  echo "==> Atomically installing/upgrading via ggate update --from-local..."
+  echo "==> Atomically installing/upgrading via gtap update --from-local..."
   "$RELEASE_BIN" update --from-local "$RELEASE_BIN"
 else
   echo "==> Atomically installing binary to $TARGET_BIN..."
@@ -508,6 +573,12 @@ if can_prompt_user; then
         case "${_en:-Y}" in
           [Yy]*) ENABLE_SVC=1 ;;
         esac
+        if [[ "$USE_VAULT_SERVICE" -eq 0 ]]; then
+          prompt_read "==> Also install persistent root-owned File Vault service (requires sudo)? [y/N] " _vs
+          case "${_vs:-N}" in
+            [Yy]*) USE_VAULT_SERVICE=1 ;;
+          esac
+        fi
         ;;
     esac
   fi
@@ -522,6 +593,7 @@ INST_ARGS=(install --no-copy --bin-dir "$INSTALL_DIR")
 [[ "$USE_RUNIT" -eq 1 ]] && INST_ARGS+=(--runit)
 [[ "$USE_CRON" -eq 1 ]] && INST_ARGS+=(--cron)
 [[ "$ENABLE_SVC" -eq 1 ]] && INST_ARGS+=(--enable)
+[[ "$USE_VAULT_SERVICE" -eq 1 ]] && INST_ARGS+=(--vault-service)
 [[ "$INSTALL_ALIASES" -eq 1 || "$UPDATE_RC" -eq 1 ]] && INST_ARGS+=(--aliases)
 [[ "$TRUST_CA" -eq 1 ]] && INST_ARGS+=(--trust-ca)
 [[ "$PROVISION_TOOLS" -eq 1 ]] && INST_ARGS+=(--provision-tools)
@@ -556,7 +628,10 @@ echo "==> Installed successfully:"
 "$TARGET_BIN" --version
 ls -la "$TARGET_BIN" "$TARGET_ALIAS"
 
-if [[ "$WAS_RUNNING" -eq 1 && "$ENABLE_SVC" -eq 0 ]] && [[ -z "${GLASSGATE_CACHE_DIR:-}" && -z "${XDG_CACHE_HOME:-}" ]] && pgrep -x glassgate >/dev/null 2>&1; then
-  echo "==> Notice: An existing glassgate daemon is running. Restart it to load the new version:"
-  echo "    ggate restart"
+if [[ "$WAS_RUNNING" -eq 1 && "$ENABLE_SVC" -eq 0 ]] && [[ -z "${GLASSTAP_CACHE_DIR:-}" && -z "${XDG_CACHE_HOME:-}" ]] && pgrep -x glasstap >/dev/null 2>&1; then
+  echo "==> Notice: An existing glasstap daemon is running. Restart it to load the new version:"
+  echo "    gtap restart"
+fi
+if [[ "$USE_VAULT_SERVICE" -eq 0 ]]; then
+  echo "    File Vault (optional, separate root/admin plane): sudo gtap vault service install"
 fi

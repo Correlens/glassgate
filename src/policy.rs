@@ -322,7 +322,7 @@ pub fn vendored_telemetry_fixtures() -> Vec<TelemetryFixture> {
 }
 
 /// Lists optional vendor/ecosystem egress template plugins shipped in `plugins/templates/egress/*.yaml`
-/// (not active in core until imported into `~/.config/glassgate/templates/egress/`).
+/// (not active in core until imported into `~/.config/glasstap/templates/egress/`).
 pub fn list_optional_egress_template_plugins(user_dir: &Path) -> Vec<TelemetryFixture> {
     let installed = load_egress_templates(user_dir);
     let mut list = Vec::new();
@@ -377,12 +377,12 @@ pub fn import_egress_template_plugin(
         }
     }
     anyhow::bail!(
-        "Egress template plugin '{trimmed}' not found (pass a plugin ID from `ggate templates plugins` or a path to a .yaml file)"
+        "Egress template plugin '{trimmed}' not found (pass a plugin ID from `gtap templates plugins` or a path to a .yaml file)"
     )
 }
 
 /// Loads built-in templates from `templates/egress/*.yaml` layered with user-created or
-/// customized templates inside `~/.config/glassgate/templates/egress/*.yaml`.
+/// customized templates inside `~/.config/glasstap/templates/egress/*.yaml`.
 pub fn load_egress_templates(user_dir: &Path) -> Vec<TelemetryFixture> {
     let mut by_id: HashMap<String, TelemetryFixture> = vendored_telemetry_fixtures()
         .into_iter()
@@ -595,9 +595,9 @@ pub fn apply_telemetry_fixture_from(
         snippets: RuleSnippets {
             resolved_ips: Vec::new(),
             yaml: format!("# Applied template '{}' ({added_count} new entries)", fixture.name),
-            nftables: "# L7 telemetry domains & paths enforced by Glassgate proxy".into(),
-            iptables: "# L7 telemetry domains & paths enforced by Glassgate proxy".into(),
-            verify_cli: format!("ggate fixtures apply {}", fixture.id),
+            nftables: "# L7 telemetry domains & paths enforced by Glasstap proxy".into(),
+            iptables: "# L7 telemetry domains & paths enforced by Glasstap proxy".into(),
+            verify_cli: format!("gtap fixtures apply {}", fixture.id),
         },
     };
     Ok((preview, fixture, added_count))
@@ -678,9 +678,9 @@ pub fn unapply_telemetry_fixture_from(
         snippets: RuleSnippets {
             resolved_ips: Vec::new(),
             yaml: format!("# Removed template '{}' ({removed_count} entries)", fixture.name),
-            nftables: "# L7 telemetry domains & paths enforced by Glassgate proxy".into(),
-            iptables: "# L7 telemetry domains & paths enforced by Glassgate proxy".into(),
-            verify_cli: format!("ggate fixtures unapply {}", fixture.id),
+            nftables: "# L7 telemetry domains & paths enforced by Glasstap proxy".into(),
+            iptables: "# L7 telemetry domains & paths enforced by Glasstap proxy".into(),
+            verify_cli: format!("gtap fixtures unapply {}", fixture.id),
         },
     };
     Ok((preview, fixture, removed_count))
@@ -1929,9 +1929,9 @@ fn generate_snippets(
         return RuleSnippets {
             resolved_ips: Vec::new(),
             yaml: format!("  - name: \"{service}\"\n    blocked_paths:\n      - \"{path_clean}\""),
-            nftables: "# URI/path blocking is enforced at L7 by the Glassgate proxy engine."
+            nftables: "# URI/path blocking is enforced at L7 by the Glasstap proxy engine."
                 .to_string(),
-            iptables: "# URI/path blocking is enforced at L7 by the Glassgate proxy engine."
+            iptables: "# URI/path blocking is enforced at L7 by the Glasstap proxy engine."
                 .to_string(),
             verify_cli: format!(
                 "{cli_alias} egress test {domain} --process {service} --path '{path_clean}'"

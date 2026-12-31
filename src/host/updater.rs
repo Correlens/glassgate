@@ -40,6 +40,8 @@ pub struct ReleaseUpgradeOutcome {
     pub asset_name: String,
     pub sha256: String,
     pub target: String,
+    pub signature_status: String,
+    pub provenance_hint: String,
     pub message: String,
 }
 
@@ -277,7 +279,7 @@ pub(crate) async fn upgrade_from_release_with_base(
     }
     let version = raw_tag.trim_start_matches('v').to_string();
     if !is_newer_semver(&version, APP_VERSION) {
-        anyhow::bail!("Already running latest release v{APP_VERSION} (latest: v{version}).");
+        anyhow::bail!("Refusing upgrade/downgrade: running v{APP_VERSION}, latest release is v{version}.");
     }
 
     let asset_name = format!("{}-{raw_tag}-{os}-{arch}.tar.gz", cfg.brand.slug);
@@ -302,22 +304,38 @@ pub(crate) async fn upgrade_from_release_with_base(
         format!("https://github.com/{slug_path}/releases/download/{raw_tag}/{sha_asset_name}")
     });
 
-    let (sha_status, sha_bytes) = fetch_url_bytes(
-        &sha_url,
-        token,
-        "application/octet-stream",
-        cfg.socket_mark,
-        MAX_CHECKSUM_BODY_BYTES,
-    )
-    .await
-    .with_context(|| format!("download required checksum {sha_asset_name}"))?;
-    if sha_status != 200 {
-        anyhow::bail!(
-            "Required checksum asset {sha_asset_name} unavailable (HTTP {sha_status}); nothing installed."
-        );
+    let mut checksum_manifest_bytes: Option<Vec<u8>> = None;
+    let mut expected_sha: Option<String> = None;
+    if let Some(sums_url) = find_asset_url("SHA256SUMS")
+        && let Ok((200, sums_bytes)) = fetch_url_bytes(&sums_url, token, "application/octet-stream", cfg.socket_mark, MAX_CHECKSUM_BODY_BYTES).await
+    {
+        let sums_text = String::from_utf8_lossy(&sums_bytes);
+        if let Ok(h) = parse_sha256_checksum(&sums_text, &asset_name) {
+            expected_sha = Some(h);
+            checksum_manifest_bytes = Some(sums_bytes);
+        }
     }
-    let sha_text = String::from_utf8_lossy(&sha_bytes);
-    let expected_sha = parse_sha256_checksum(&sha_text, &asset_name)?;
+    let expected_sha = match expected_sha {
+        Some(h) => h,
+        None => {
+            let (sha_status, sha_bytes) = fetch_url_bytes(
+                &sha_url,
+                token,
+                "application/octet-stream",
+                cfg.socket_mark,
+                MAX_CHECKSUM_BODY_BYTES,
+            )
+            .await
+            .with_context(|| format!("download required checksum {sha_asset_name}"))?;
+            if sha_status != 200 {
+                anyhow::bail!(
+                    "Required checksum asset {sha_asset_name} unavailable (HTTP {sha_status}); nothing installed."
+                );
+            }
+            let sha_text = String::from_utf8_lossy(&sha_bytes);
+            parse_sha256_checksum(&sha_text, &asset_name)?
+        }
+    };
 
     let (arc_status, archive_bytes) = fetch_url_bytes(
         &archive_url,
@@ -341,10 +359,22 @@ pub(crate) async fn upgrade_from_release_with_base(
         );
     }
 
+    let provenance_hint = format!(
+        "gh attestation verify {asset_name} --repo {slug_path}"
+    );
+    let signature_status = verify_cosign_if_available(
+        slug_path,
+        raw_tag,
+        checksum_manifest_bytes.as_deref(),
+        find_asset_url("SHA256SUMS.sig"),
+        find_asset_url("SHA256SUMS.pem"),
+        token,
+        cfg.socket_mark,
+    ).await?;
     let bin_bytes = extract_binary_from_tar_gz(&archive_bytes, &cfg.brand.slug)?;
     let (target, install_msg) = install_verified_binary_bytes(cfg, paths, &bin_bytes)?;
     let message = format!(
-        "Verified SHA-256 ({expected_sha}) for {asset_name} and upgraded v{APP_VERSION} -> v{version}.\n{install_msg}"
+        "Verified SHA-256 ({expected_sha}) [signature: {signature_status}] for {asset_name} and upgraded v{APP_VERSION} -> v{version}.\n{install_msg}\nProvenance: {provenance_hint}"
     );
     Ok(ReleaseUpgradeOutcome {
         previous_version: APP_VERSION.to_string(),
@@ -352,6 +382,8 @@ pub(crate) async fn upgrade_from_release_with_base(
         asset_name,
         sha256: expected_sha,
         target: target.display().to_string(),
+        signature_status,
+        provenance_hint,
         message,
     })
 }
@@ -388,16 +420,43 @@ fn install_verified_binary_bytes(
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = target.with_extension("upgrade.tmp");
-    fs::write(&tmp, bytes).with_context(|| format!("write staging binary {}", tmp.display()))?;
-    #[cfg(unix)]
+    let tmp = target.with_extension(format!("upgrade.tmp.{}", uuid::Uuid::new_v4().simple()));
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+        use std::io::Write;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o755)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        }
+        let mut f = opts
+            .open(&tmp)
+            .with_context(|| format!("create staging binary {}", tmp.display()))?;
+        if let Err(e) = f.write_all(bytes) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("write staging binary {}", tmp.display()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = f.set_permissions(fs::Permissions::from_mode(0o755)) {
+                drop(f);
+                let _ = fs::remove_file(&tmp);
+                return Err(e).with_context(|| format!("chmod staging binary {}", tmp.display()));
+            }
+        }
     }
-    fs::rename(&tmp, &target)
-        .with_context(|| format!("atomically replace {}", target.display()))?;
-
+    let mut pre_applied_cap = false;
+    if had_cap_net_admin {
+        pre_applied_cap = apply_cap_net_admin(&tmp);
+    }
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("atomically replace {}", target.display()));
+    }
     manifest.upsert(
         format!("binary:{}", target.display()),
         AlterationKind::Binary,
@@ -406,15 +465,14 @@ fn install_verified_binary_bytes(
         HashMap::new(),
     );
     manifest.save(&paths.manifest_file)?;
-
-    let mut msg = format!(
-        "Atomically upgraded {} ({} bytes) and updated manifest.",
-        target.display(),
-        bytes.len()
-    );
-    if had_cap_net_admin && let Some(cap_note) = restore_cap_net_admin_or_hint(&target) {
-        msg.push('\n');
-        msg.push_str(&cap_note);
+    let mut msg = format!("Atomically upgraded {} ({} bytes) and updated manifest.", target.display(), bytes.len());
+    if had_cap_net_admin {
+        if pre_applied_cap {
+            msg.push_str("\nAtomically preserved cap_net_admin+eip on upgraded binary.");
+        } else if let Some(cap_note) = restore_cap_net_admin_or_hint(&target) {
+            msg.push('\n');
+            msg.push_str(&cap_note);
+        }
     }
     Ok((target, msg))
 }
@@ -838,5 +896,87 @@ pub fn is_newer_semver(candidate: &str, current: &str) -> bool {
     match (parse_semver_tuple(candidate), parse_semver_tuple(current)) {
         (Some(cand), Some(cur)) => cand > cur,
         _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_cap_net_admin(path: &Path) -> bool {
+    let Some(sc) = find_cap_tool("setcap") else {
+        return false;
+    };
+    Command::new(sc)
+        .args(["cap_net_admin+eip", &path.display().to_string()])
+        .status()
+        .ok()
+        .is_some_and(|s| s.success())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn apply_cap_net_admin(_path: &Path) -> bool {
+    false
+}
+
+fn find_cosign_bin() -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(if cfg!(windows) { "cosign.exe" } else { "cosign" });
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+async fn verify_cosign_if_available(
+    slug_path: &str,
+    raw_tag: &str,
+    sums_bytes: Option<&[u8]>,
+    sig_url: Option<String>,
+    pem_url: Option<String>,
+    token: Option<&str>,
+    socket_mark: u32,
+) -> Result<String> {
+    let (Some(sums), Some(su), Some(pu)) = (sums_bytes, sig_url, pem_url) else {
+        return Ok("unsigned_no_bundle".into());
+    };
+    let Some(cosign) = find_cosign_bin() else {
+        return Ok("unverified_cosign_not_installed".into());
+    };
+    let (sig_code, sig_bytes) = fetch_url_bytes(&su, token, "application/octet-stream", socket_mark, MAX_CHECKSUM_BODY_BYTES).await?;
+    let (pem_code, pem_bytes) = fetch_url_bytes(&pu, token, "application/octet-stream", socket_mark, MAX_CHECKSUM_BODY_BYTES).await?;
+    if sig_code != 200 || pem_code != 200 {
+        anyhow::bail!("Release signature assets unavailable (sig HTTP {sig_code}, pem HTTP {pem_code}); nothing installed.");
+    }
+    let tmp_dir = std::env::temp_dir().join(format!("glasstap-verify-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&tmp_dir)?;
+    let sums_path = tmp_dir.join("SHA256SUMS");
+    let sig_path = tmp_dir.join("SHA256SUMS.sig");
+    let pem_path = tmp_dir.join("SHA256SUMS.pem");
+    fs::write(&sums_path, sums)?;
+    fs::write(&sig_path, &sig_bytes)?;
+    fs::write(&pem_path, &pem_bytes)?;
+    let identity_re = format!("^https://github\\.com/{}/\\.github/workflows/release\\.yml@refs/tags/{}$", regex::escape(slug_path), regex::escape(raw_tag));
+    let out = Command::new(cosign)
+        .args([
+            "verify-blob",
+            "--certificate",
+            &pem_path.display().to_string(),
+            "--signature",
+            &sig_path.display().to_string(),
+            "--certificate-oidc-issuer",
+            "https://token.actions.githubusercontent.com",
+            "--certificate-identity-regexp",
+            &identity_re,
+            &sums_path.display().to_string(),
+        ])
+        .output();
+    let _ = fs::remove_dir_all(&tmp_dir);
+    match out {
+        Ok(o) if o.status.success() => Ok("cosign_verified".into()),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            anyhow::bail!("cosign signature verification FAILED for {raw_tag}; refusing to install: {err}");
+        }
+        Err(e) => anyhow::bail!("failed to invoke cosign for verification: {e}"),
     }
 }

@@ -2,12 +2,12 @@
 
 This directory holds curated, community-contributable egress policy templates for AI coding CLIs, IDE agent harnesses, LLM gateways, and telemetry/observability endpoints.
 
-Each `.yaml` file in `templates/egress/` is embedded as a vendor-neutral core template (`ai-coding-clis`, `ide-crash-analytics`, `all-learned-telemetry`), while vendor-specific templates live as optional loadable plugins in [`plugins/templates/egress/`](../../plugins/README.md) (`ggate templates import <id>`). Templates can be layered onto `egress.yaml` via:
-- CLI: `ggate templates list` / `ggate templates import <id>` / `ggate templates apply <id>` (also `ggate fixtures ...`)
+Each `.yaml` file in `templates/egress/` is embedded as a vendor-neutral core template (`ai-coding-clis`, `ide-crash-analytics`, `all-learned-telemetry`), while vendor-specific templates live as optional loadable plugins in [`plugins/templates/egress/`](../../plugins/README.md) (`gtap templates import <id>`). Templates can be layered onto `egress.yaml` via:
+- CLI: `gtap templates list` / `gtap templates import <id>` / `gtap templates apply <id>` (also `gtap fixtures ...`)
 - Web Inspector: **Policy & Guard -> Telemetry & Egress Templates**
 - MCP / AI tools: `list_telemetry_fixtures`, `apply_telemetry_fixture`, `manage_egress_templates`
 
-Users can also place custom `.yaml` templates inside `~/.config/glassgate/templates/egress/` (or add/edit/remove them from the CLI, Web UI, or MCP).
+Users can also place custom `.yaml` templates inside `~/.config/glasstap/templates/egress/` (or add/edit/remove them from the CLI, Web UI, or MCP).
 
 ## Contributing a New Template
 

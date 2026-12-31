@@ -37,7 +37,7 @@ fn unauthorized_vault() -> Response {
         StatusCode::UNAUTHORIZED,
         Json(json!({
             "error": "unauthorized",
-            "message": "Valid ephemeral Vault session token required (run `ggate vault panel`)"
+            "message": "Valid ephemeral Vault session token required (run `gtap vault panel`)"
         })),
     )
         .into_response()
@@ -131,7 +131,7 @@ async fn api_session_exchange(
             StatusCode::UNAUTHORIZED,
             Json(json!({
                 "error": "invalid_bootstrap_token",
-                "message": "Bootstrap token is invalid, expired, or already used. Run `ggate vault panel` to mint a fresh one."
+                "message": "Bootstrap token is invalid, expired, or already used. Run `gtap vault panel` to mint a fresh one."
             })),
         )
             .into_response(),

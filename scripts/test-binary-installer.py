@@ -22,19 +22,19 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$TEST_LOG"
 case "$url" in
-  https://api.github.com/repos/Correlens/glassgate/releases/latest)
+  https://api.github.com/repos/Correlens/glasstap/releases/latest)
     case "$CASE" in
       noapi) exit 22 ;;
       badtag) printf '{"tag_name": "../invalid"}\\n' ;;
       *) printf '{"tag_name": "v0.5.0"}\\n' ;;
     esac ;;
-  https://github.com/Correlens/glassgate/releases/download/v0.5.0/*.tar.gz)
+  https://github.com/Correlens/glasstap/releases/download/v0.5.0/*.tar.gz)
     [ "$CASE" != missing ] || exit 22
     case "$CASE" in
       badtar) cp "$ASSETS/badtar-${url##*/}" "$dest" ;;
       *) cp "$ASSETS/${url##*/}" "$dest" ;;
     esac ;;
-  https://github.com/Correlens/glassgate/releases/download/v0.5.0/*.tar.gz.sha256)
+  https://github.com/Correlens/glasstap/releases/download/v0.5.0/*.tar.gz.sha256)
     case "$CASE" in
       nochecksum) exit 22 ;;
       bad) printf '%064d  archive\\n' 0 > "$dest" ;;
@@ -48,12 +48,18 @@ esac
 """
 
 
+SHASUM_STUB = """if [ "$1" = "-a" ] && [ "$2" = "256" ]; then shift 2; fi
+if command -v sha256sum >/dev/null 2>&1; then exec sha256sum "$@"; fi
+exec python3 -c 'import hashlib,sys;[print(hashlib.sha256(open(p,"rb").read()).hexdigest()+"  "+p) for p in sys.argv[1:]]' "$@"
+"""
+
+
 def tool(path, body):
     path.write_text("#!/bin/bash\n" + body)
     path.chmod(0o755)
 
 
-def run(os_name, arch, scenario, expected, *, keep_old=False, source=False):
+def run(os_name, arch, scenario, expected, *, keep_old=False, source=False, rustc_version="1.91.0"):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         tools = work / "bin"
@@ -65,13 +71,15 @@ def run(os_name, arch, scenario, expected, *, keep_old=False, source=False):
         tool(tools / "uname", 'case "$1" in -s) echo "$OS_STUB";; -m) echo "$ARCH_STUB";; esac\n')
         tool(tools / "git", 'echo source-git >> "$TEST_LOG"; exit 42\n')
         tool(tools / "cargo", 'echo unexpected-cargo >> "$TEST_LOG"; exit 45\n')
+        tool(tools / "rustc", 'echo "rustc $RUSTC_STUB (stub)"\n')
+        tool(tools / "shasum", SHASUM_STUB)
         body = b'#!/bin/bash\nprintf "fixture %s\\n" "$*" >> "$TEST_LOG"\n'
         asset_os = "linux" if os_name == "Linux" else "macos"
-        asset_name = f"glassgate-v0.5.0-{asset_os}-{arch}.tar.gz"
+        asset_name = f"glasstap-v0.5.0-{asset_os}-{arch}.tar.gz"
         archive = work / asset_name
         with tarfile.open(archive, "w:gz") as tar:
             for member_name, payload, mode in [
-                ("glassgate", body, 0o755),
+                ("glasstap", body, 0o755),
                 ("LICENSE", b"Apache-2.0\n", 0o644),
                 ("../evil-traversal-test", b"nope\n", 0o644),
             ]:
@@ -93,12 +101,12 @@ def run(os_name, arch, scenario, expected, *, keep_old=False, source=False):
         )
         log = work / "fetch.log"
         home = work / "home"
-        installed = home / ".local/bin/glassgate"
+        installed = home / ".local/bin/glasstap"
         if keep_old:
             installed.parent.mkdir(parents=True)
             installed.write_bytes(b"untouched\n")
         env = dict(PATH=f"{tools}:/usr/bin:/bin", HOME=str(home), TMPDIR=str(work / "tmp"),
-                   TEST_LOG=str(log), OS_STUB=os_name, ARCH_STUB=arch, CASE=scenario, ASSETS=str(work))
+                   TEST_LOG=str(log), OS_STUB=os_name, ARCH_STUB=arch, CASE=scenario, ASSETS=str(work), RUSTC_STUB=rustc_version)
         result = subprocess.run(
             ["/bin/bash", "-s", "--", *(["--source"] if source else [])],
             input=INSTALLER.read_text(), text=True, capture_output=True, env=env, check=False,
@@ -135,13 +143,15 @@ def run_version_prompt(os_name, arch, installed_ver, answer, expected_outcome):
         tool(tools / "uname", 'case "$1" in -s) echo "$OS_STUB";; -m) echo "$ARCH_STUB";; esac\n')
         tool(tools / "git", 'echo source-git >> "$TEST_LOG"; exit 42\n')
         tool(tools / "cargo", 'echo unexpected-cargo >> "$TEST_LOG"; exit 45\n')
+        tool(tools / "rustc", 'echo "rustc $RUSTC_STUB (stub)"\n')
+        tool(tools / "shasum", SHASUM_STUB)
 
         new_body = b'#!/bin/bash\nprintf "fixture %s\\n" "$*" >> "$TEST_LOG"\n'
         asset_os = "linux" if os_name == "Linux" else "macos"
-        asset_name = f"glassgate-v0.5.0-{asset_os}-{arch}.tar.gz"
+        asset_name = f"glasstap-v0.5.0-{asset_os}-{arch}.tar.gz"
         archive = work / asset_name
         with tarfile.open(archive, "w:gz") as tar:
-            metadata = tarfile.TarInfo("glassgate")
+            metadata = tarfile.TarInfo("glasstap")
             metadata.size = len(new_body)
             metadata.mode = 0o755
             tar.addfile(metadata, io.BytesIO(new_body))
@@ -149,10 +159,10 @@ def run_version_prompt(os_name, arch, installed_ver, answer, expected_outcome):
             hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + asset_name + "\n"
         )
 
-        # Pre-install an existing glassgate stub reporting installed_ver
-        installed = home / ".local/bin/glassgate"
+        # Pre-install an existing glasstap stub reporting installed_ver
+        installed = home / ".local/bin/glasstap"
         installed.parent.mkdir(parents=True)
-        old_body = f'#!/bin/bash\necho "glassgate {installed_ver}"\n'.encode()
+        old_body = f'#!/bin/bash\necho "glasstap {installed_ver}"\n'.encode()
         installed.write_bytes(old_body)
         installed.chmod(0o755)
 
@@ -172,7 +182,8 @@ def run_version_prompt(os_name, arch, installed_ver, answer, expected_outcome):
             ARCH_STUB=arch,
             CASE="good",
             ASSETS=str(work),
-            GLASSGATE_ASSUME_TTY="1",
+            GLASSTAP_ASSUME_TTY="1",
+            RUSTC_STUB="1.91.0",
         )
         result = subprocess.run(
             ["/bin/bash", str(script_copy)],
@@ -203,14 +214,20 @@ if __name__ == "__main__":
     run("Darwin", "arm64", "nochecksum", "Required checksum not available")
     run("Darwin", "arm64", "malformed", "Invalid SHA-256 checksum")
     run("Darwin", "arm64", "bad", "SHA-256 checksum mismatch", keep_old=True)
-    run("Darwin", "arm64", "badtar", "Missing glassgate binary in", keep_old=True)
+    run("Darwin", "arm64", "badtar", "Missing glasstap binary in", keep_old=True)
     run("Darwin", "arm64", "noapi", "Could not resolve a valid latest release tag")
     run("Darwin", "arm64", "badtag", "Could not resolve a valid latest release tag")
     run("Darwin", "i386", "good", "requires curl and an Apple silicon or Intel x86_64 Mac")
     run("Darwin", "arm64", "good", "source", source=True)
     run("Linux", "x86_64", "good", "success")
+    run("Linux", "x86_64", "upper", "success")
     run("Linux", "arm64", "good", "success")
+    run("Linux", "x86_64", "nochecksum", "Required checksum not available")
+    run("Linux", "x86_64", "malformed", "Invalid SHA-256 checksum")
+    run("Linux", "x86_64", "bad", "SHA-256 checksum mismatch", keep_old=True)
+    run("Linux", "x86_64", "badtar", "Missing glasstap binary in", keep_old=True)
     run("Linux", "x86_64", "missing", "source")
+    run("Linux", "x86_64", "good", "Glasstap requires Rust 1.91+", source=True, rustc_version="1.85.0")
     run_version_prompt("Linux", "x86_64", "0.4.0", "n\n", "cancelled")
     run_version_prompt("Linux", "x86_64", "0.4.0", "y\n", "updated")
     run_version_prompt("Linux", "x86_64", "0.5.0", "\n", "cancelled")

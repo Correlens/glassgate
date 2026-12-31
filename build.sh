@@ -11,10 +11,10 @@ usage() {
   cat <<'EOF'
 Usage: ./build.sh [OPTIONS]
 
-Build Glassgate with optional JS syntax check and Rust test suite.
+Build Glasstap with optional JS syntax check and Rust test suite.
 
 Options:
-  --debug        Build debug binary (target/debug/glassgate) instead of release
+  --debug        Build debug binary (target/debug/glasstap) instead of release
   --skip-tests   Skip running `cargo test` before building
   -h, --help     Show this help message
 EOF
@@ -45,7 +45,7 @@ done
 VERSION="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "dev")"
 GIT_HASH="$(git rev-parse --short HEAD 2>/dev/null || echo "nogit")"
 
-echo "==> Glassgate build (v${VERSION}, git ${GIT_HASH}, profile=${PROFILE})"
+echo "==> Glasstap build (v${VERSION}, git ${GIT_HASH}, profile=${PROFILE})"
 
 if command -v node >/dev/null 2>&1; then
   echo "==> Checking Web UI JavaScript syntax (assets/static/app.js)..."
@@ -60,11 +60,11 @@ fi
 if [[ "$PROFILE" == "release" ]]; then
   echo "==> Compiling optimized release binary (cargo build --release)..."
   cargo build --release
-  BIN_PATH="$SCRIPT_DIR/target/release/glassgate"
+  BIN_PATH="$SCRIPT_DIR/target/release/glasstap"
 else
   echo "==> Compiling debug binary (cargo build)..."
   cargo build
-  BIN_PATH="$SCRIPT_DIR/target/debug/glassgate"
+  BIN_PATH="$SCRIPT_DIR/target/debug/glasstap"
 fi
 
 BIN_SIZE="$(du -h "$BIN_PATH" | awk '{print $1}')"

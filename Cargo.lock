@@ -753,7 +753,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "glassgate"
+name = "glasstap"
 version = "0.5.9"
 dependencies = [
  "anyhow",

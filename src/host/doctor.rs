@@ -650,7 +650,7 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
                 paths.protos_dir.display()
             )
         } else {
-            "sharkd not found — Glassgate remains 100% functional via fast Tier 1 Rust dissectors; Tier 2 Wireshark deep dissection & PCAP tree viewer are disabled until wireshark-common/tshark is installed.".into()
+            "sharkd not found — Glasstap remains 100% functional via fast Tier 1 Rust dissectors; Tier 2 Wireshark deep dissection & PCAP tree viewer are disabled until wireshark-common/tshark is installed.".into()
         },
         remediation: if sharkd_ok {
             None

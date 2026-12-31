@@ -64,17 +64,43 @@ pub fn install_binary<C: CommandFactory>(
     if opts.no_copy && primary.exists() {
         actions.push(format!("Kept existing binary: {}", primary.display()));
     } else if exe != primary {
-        let tmp_primary = bin_dir.join(format!(".{}.install-tmp", cfg.brand.slug));
-        let _ = fs::remove_file(&tmp_primary);
-        fs::copy(&exe, &tmp_primary)
-            .with_context(|| format!("copy {} -> {}", exe.display(), tmp_primary.display()))?;
-        #[cfg(unix)]
+        let tmp_primary = bin_dir.join(format!(
+            ".{}.install-tmp.{}",
+            cfg.brand.slug,
+            uuid::Uuid::new_v4().simple()
+        ));
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp_primary, fs::Permissions::from_mode(0o755));
+            let mut src_f = fs::File::open(&exe)
+                .with_context(|| format!("open {}", exe.display()))?;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o755)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+            }
+            let mut dst_f = opts
+                .open(&tmp_primary)
+                .with_context(|| format!("create {}", tmp_primary.display()))?;
+            if let Err(e) = std::io::copy(&mut src_f, &mut dst_f) {
+                drop(dst_f);
+                let _ = fs::remove_file(&tmp_primary);
+                return Err(e)
+                    .with_context(|| format!("copy {} -> {}", exe.display(), tmp_primary.display()));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = dst_f.set_permissions(fs::Permissions::from_mode(0o755));
+            }
         }
-        fs::rename(&tmp_primary, &primary)
-            .with_context(|| format!("atomic rename {} -> {}", tmp_primary.display(), primary.display()))?;
+        if let Err(e) = fs::rename(&tmp_primary, &primary) {
+            let _ = fs::remove_file(&tmp_primary);
+            return Err(e).with_context(|| {
+                format!("atomic rename {} -> {}", tmp_primary.display(), primary.display())
+            });
+        }
         actions.push(format!("Installed binary: {}", primary.display()));
     } else {
         actions.push(format!("Binary already at {}", primary.display()));
@@ -454,7 +480,7 @@ WantedBy=default.target\n",
         && !use_cron
     {
         actions.push(
-            "Service auto-start: NOT installed (binary-only install; pass `--autostart` / `--systemd --enable` / `--launchd` / `--cron`)".to_string()
+            "Service auto-start: NOT installed (binary-only install; pass `--autostart` / `--systemd --enable` / `--launchd` / `--cron`; add `--vault-service` for the separate File Vault daemon)".to_string()
         );
     }
 

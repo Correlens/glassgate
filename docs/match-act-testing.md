@@ -11,7 +11,7 @@ cargo build --locked
 python3 scripts/match-act-playground.py --browser
 ```
 
-The playground runs Glassgate inside an isolated Docker container with its own configuration and a local test upstream. It does not stop an existing Glassgate service, install a CA, or change the host firewall. Requires Docker, `curl`, and Python; `--browser` also requires Python Playwright with Chromium and Firefox installed.
+The playground runs Glasstap inside an isolated Docker container with its own configuration and a local test upstream. It does not stop an existing Glasstap service, install a CA, or change the host firewall. Requires Docker, `curl`, and Python; `--browser` also requires Python Playwright with Chromium and Firefox installed.
 
 ## Interactive inspector and curl examples
 
@@ -43,7 +43,7 @@ curl -sS "$API/api/rewrites" -H "Authorization: Bearer $TOKEN" \
     "local_response":{"status":202,"headers":[["content-type","application/json"],["x-demo","local"]],"body":"{\"local\":true}"}
   }'
 curl -i --noproxy '' -x "$PROXY" "$UPSTREAM" --data 'LOCAL'
-# Expected: HTTP 202, x-demo: local, {"local":true}, x-glassgate-flow-id.
+# Expected: HTTP 202, x-demo: local, {"local":true}, x-glasstap-flow-id.
 ```
 
 ### Response-side local response (upstream runs, client receives local reply)
@@ -68,7 +68,7 @@ curl -i "$API/api/rewrites" -H "Authorization: Bearer $TOKEN" \
     "direction":"request","part":"body","pattern":"bad",
     "local_response":{"status":200,"headers":[["content-length","999"]],"body":"x"}
   }'
-# Expected: HTTP 400. Glassgate manages response framing and content encoding.
+# Expected: HTTP 400. Glasstap manages response framing and content encoding.
 ```
 
 ### Override a single captured flow's category

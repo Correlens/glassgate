@@ -141,7 +141,7 @@ impl RuntimeContext {
                     "Headless (Non-Root)".to_string()
                 },
                 if cfg!(target_os = "macos") {
-                    "macOS explicit HTTP/SOCKS5 proxy mode: install as a LaunchAgent (`ggate install --launchd --enable`) or run privileged CA operations with `sudo`.".to_string()
+                    "macOS explicit HTTP/SOCKS5 proxy mode: install as a LaunchAgent (`gtap install --launchd --enable`) or run privileged CA operations with `sudo`.".to_string()
                 } else {
                     "No desktop Polkit agent or CAP_NET_ADMIN detected: run privileged actions from terminal with sudo or install as a systemd service.".to_string()
                 },
@@ -489,6 +489,7 @@ pub enum PrivilegedOp {
         provision_tools: bool,
     },
     CaUninstall,
+    CaRotate,
     DnsRoute {
         dns_ip: IpAddr,
         dns_port: u16,
@@ -570,6 +571,7 @@ impl PrivilegedOp {
             }
             Self::CaInstall { .. }
             | Self::CaUninstall
+            | Self::CaRotate
             | Self::Rollback { .. }
             | Self::VaultMintSession
             | Self::VaultListPending
@@ -653,6 +655,7 @@ impl PrivilegedOp {
                 provision_tools: false,
             } => format!("sudo {alias} ca install"),
             Self::CaUninstall => format!("sudo {alias} ca uninstall"),
+            Self::CaRotate => format!("sudo {alias} ca rotate"),
             Self::DnsRoute { .. } => format!("sudo {alias} dns on"),
             Self::DnsRevert { .. } => format!("sudo {alias} mode portal"),
             Self::Rollback { include_ca: true } => format!("sudo {alias} rollback --include-ca"),
@@ -719,6 +722,7 @@ impl PrivilegedOp {
                 v
             }
             Self::CaUninstall => vec!["_privileged".into(), "ca-uninstall".into()],
+            Self::CaRotate => vec!["_privileged".into(), "ca-rotate".into()],
             Self::DnsRoute {
                 dns_ip,
                 dns_port,
@@ -831,7 +835,7 @@ impl PrivilegedOp {
 
 /// Detects whether a non-root Unix caller currently has passwordless `sudo -n` access
 /// (common inside devcontainers such as Glasscage). Used to block silent `:8090` web elevation
-/// and to warn in `ggate doctor`.
+/// and to warn in `gtap doctor`.
 pub fn detect_nopasswd_sudo() -> bool {
     #[cfg(unix)]
     {
@@ -869,7 +873,7 @@ pub fn verify_root_owned_binary(path: &Path) -> Result<PathBuf> {
         }
         if meta.uid() != 0 {
             anyhow::bail!(
-                "refusing to elevate non-root-owned binary {} (owner uid={}); install root-owned binary via `sudo glassgate install --system`",
+                "refusing to elevate non-root-owned binary {} (owner uid={}); install root-owned binary via `sudo glasstap install --system`",
                 canon.display(),
                 meta.uid()
             );
@@ -908,7 +912,7 @@ pub fn verify_root_owned_binary(path: &Path) -> Result<PathBuf> {
             .to_ascii_uppercase();
         if !Path::new(&up).starts_with(Path::new(&pf)) {
             anyhow::bail!(
-                "refusing to elevate user-writable binary {}; install into {pf}\\Glassgate\\",
+                "refusing to elevate user-writable binary {}; install into {pf}\\Glasstap\\",
                 canon.display()
             );
         }
@@ -935,10 +939,26 @@ pub fn resolve_vault_privileged_binary(slug: &str) -> Result<PathBuf> {
         }
     }
     anyhow::bail!(
-        "Refusing to elevate user-writable binary {} for File Vault. Install a root-owned binary first: `sudo install -o root -g root -m 0755 {} /usr/local/bin/{slug}` (or `sudo {slug} vault service install`).",
+        "Refusing to elevate user-writable binary {} for File Vault. Install a root-owned binary first: `{}` (or `sudo {slug} vault service install`).",
         cur.display(),
-        cur.display()
+        root_owned_install_hint(&cur, slug, cfg!(target_os = "macos"))
     )
+}
+
+/// Shell command that installs a root-owned copy of `cur`. macOS has no `root` group (`wheel`)
+/// and Apple Silicon ships without `/usr/local/bin`.
+pub fn root_owned_install_hint(cur: &Path, slug: &str, macos: bool) -> String {
+    if macos {
+        format!(
+            "sudo mkdir -p /usr/local/bin && sudo install -o root -g wheel -m 0755 {} /usr/local/bin/{slug}",
+            cur.display()
+        )
+    } else {
+        format!(
+            "sudo install -o root -g root -m 0755 {} /usr/local/bin/{slug}",
+            cur.display()
+        )
+    }
 }
 
 pub fn execute_direct(op: &PrivilegedOp, cfg: &AppConfig, paths: &AppPaths) -> Result<String> {
@@ -993,6 +1013,11 @@ pub fn execute_direct(op: &PrivilegedOp, cfg: &AppConfig, paths: &AppPaths) -> R
         }
         PrivilegedOp::CaUninstall => {
             Ok(uninstall_ca_everywhere(&cfg.brand.slug, Some(&paths.manifest_file))?.summary)
+        }
+        PrivilegedOp::CaRotate => {
+            let (_, bak) = CaAuthority::rotate(paths, &cfg.brand)?;
+            let bak_note = bak.map(|p| format!(" (previous CA backed up to {})", p.display())).unwrap_or_default();
+            Ok(format!("Rotated Root CA to {} Root CA{bak_note}. Run `sudo {} ca install` and restart the daemon to trust and serve the new CA.", cfg.brand.app_name, cfg.brand.cli_alias))
         }
         PrivilegedOp::DnsRoute {
             dns_ip,
@@ -1073,6 +1098,16 @@ pub fn execute_direct(op: &PrivilegedOp, cfg: &AppConfig, paths: &AppPaths) -> R
         }
         PrivilegedOp::VaultUnprotect { target_or_id } => {
             let vpaths = crate::vault::VaultPaths::system_default();
+            // Coordinate with running daemon first so active mounts / Windows Cloud Filter sync roots
+            // disconnect cleanly before unregistering and restoring plaintext (avoids cldflt deadlock).
+            if let Some(resp) = try_run_vault_admin_sync(
+                &vpaths,
+                crate::vault::auth::AdminRequest::DetachVault {
+                    target_or_id: target_or_id.clone(),
+                },
+            )? {
+                let _ = resp;
+            }
             let meta = crate::vault::unprotect_directory(
                 target_or_id,
                 &vpaths,
@@ -1142,6 +1177,39 @@ pub fn execute_direct(op: &PrivilegedOp, cfg: &AppConfig, paths: &AppPaths) -> R
         PrivilegedOp::VaultServiceUninstall => {
             crate::vault::service::uninstall_vault_service(cfg, paths)
         }
+    }
+}
+
+fn is_admin_ipc_not_running(err: &anyhow::Error) -> bool {
+    for cause in err.chain() {
+        if let Some(ioe) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                ioe.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) {
+                return true;
+            }
+            #[cfg(windows)]
+            if ioe.raw_os_error() == Some(2) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn try_run_vault_admin_sync(
+    vpaths: &crate::vault::VaultPaths,
+    req: crate::vault::auth::AdminRequest,
+) -> Result<Option<serde_json::Value>> {
+    #[cfg(unix)]
+    if !vpaths.admin_sock().exists() {
+        return Ok(None);
+    }
+    match run_vault_admin_sync(vpaths, req) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if is_admin_ipc_not_running(&e) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -1415,6 +1483,7 @@ pub fn execute_privileged(
         );
     }
 
+    #[cfg(not(windows))]
     anyhow::bail!(
         "Privileged access required (no desktop Polkit agent, TTY sudo, or CAP_NET_ADMIN). Run from terminal: `{}`",
         op.manual_cli_hint(&cfg.brand.cli_alias)

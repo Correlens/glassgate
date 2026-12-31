@@ -3,6 +3,32 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Windows OS-root vault guard bypass (P0-1)**: `is_forbidden_system_path` now delegates to pure `windows_path_is_forbidden`, stripping `\\?\` / `\\?\UNC\` / `\\.\` verbatim prefixes, normalizing separators/case, reading `%SystemRoot%`/`%WINDIR%`/`%ProgramFiles*%`/`%ProgramData%`, and rejecting system roots, descendants, and ancestors of `SystemRoot` before any file I/O.
+- **Windows `vault unprotect` deadlock (P0-2)**: Added `AdminRequest::DetachVault` with bounded timeouts over the admin pipe/socket so `vault unprotect` disconnects and unregisters the active Cloud Filter sync root via the daemon before restoring plaintext.
+- **`vault start -d` silent false-positive exit (P1-1)**: Added `vault_start_preflight` before spawning `_vault-daemon` and a 3s readiness/liveness poll on `observe.sock` matching the child PID; exits non-zero on failure.
+- **CLI rewrite/template hot-reload enforcement (P1-2)**: `rewrites add/remove/enable/disable` and `templates apply/unapply` now return a non-zero error if a daemon is running and live-reload fails.
+- **Native Windows `install.ps1` (P1-3)**: Default `install.ps1` downloads `glassgate-<tag>-windows-x86_64.exe` + `.sha256`, verifies SHA-256, and installs `glassgate.exe`/`ggate.exe` to `%LOCALAPPDATA%\glassgate\bin`. WSL2 is now opt-in via `-Wsl`. Updated `README.md`.
+- **Windows background daemon detach & PID liveness (P1-4)**: Spawn with `DETACHED_PROCESS | CREATE_NO_WINDOW` and null stdio; `pid_is_alive` uses `OpenProcess` + `GetExitCodeProcess == STILL_ACTIVE`; `stop_running_instance` terminates cleanly on Windows.
+- **`sudo` config ownership & read-only vault commands (P2-2)**: `chown_to_effective_user` hands back files created in a parent directory owned by the invoking `SUDO_UID`; `vault status/audit/list/rules` no longer initialize `config.yaml`.
+- **macOS elevation hint (P2-3)**: Uses `sudo mkdir -p /usr/local/bin && sudo install -o root -g wheel -m 0755 ...` on macOS.
+- **Sidebar tooltip dismissal (P3-1)**: `switchTab` and `hideTip` clear hover timers and dismiss pinned tooltips on tab change.
+- **Symlink-safe root file ownership, mode, and staging helpers (G-1)**: `src/config.rs`, `src/proxy/ca.rs`, `src/vault/service.rs`, `src/vault/auth.rs`, `src/vault/mod.rs`, `src/vault/store.rs`, `src/collector.rs`, `src/host/instance.rs`, `src/host/dns.rs`, `src/host/installer.rs`, and `src/host/updater.rs` refuse symlinks via `O_NOFOLLOW`/`O_CLOEXEC`, `fchown`/`lchown`, `chmod_no_follow`, `create_new`, and UUID temp files, and reject `..` traversal when deciding whether to hand files back to `SUDO_UID`.
+- **Linux installer SHA-256 verification (G-2)**: `install.sh` fails closed on missing, malformed, or mismatched `.sha256` files for Linux release archives, matching macOS.
+- **Configurable TLS auto-passthrough threshold & attribution (G-4)**: Exposed `tls_fail_threshold` (default `3`, `0` disables) in `AppConfig`, `start --tls-fail-threshold`, status/settings API responses, and the Control Center UI; logged `WARN` with process name/PID when a host is auto-bypassed into session passthrough (noting content inspection is disabled for that session).
+- **Persistent vault PIN lockout (G-7)**: Persisted `PinFailureState` to `<pin_file>.lockout` (mode `0600`, rejecting symlinks on load), cleared on PIN change or successful verify.
+- **Eliminated `unwrap()` on untrusted LLM JSON (G-8)**: Replaced `unwrap()` calls in `src/ai/decisions.rs` and `src/ai/llm.rs` with safe `Value::Object(_)` pattern matches.
+- **Rust 1.91+ source-build check (G-9)**: `install.sh` checks for `rustc >= 1.91` before cloning/building from source.
+- **Security documentation & cert comments (G-3, G-5, G-6, G-11)**: Documented same-origin checksum limitations, loopback-only `check_same_origin` guidance, and spoofable name-based process attribution caveats in `SECURITY.md`, and clarified leaf certificate `ServerAuth` EKU intent in `src/proxy/ca.rs`.
+
+### Changed
+
+- Renamed from Glassgate to Glasstap to avoid confusion with an unrelated project of the same name.
+- Integrated improved offline site under `docs/site/`, and logo kit under `assets/brand/` and `assets/static/brand/` (wired as `:8090` favicon/brand mark).
+
 ## [0.5.9] - 2026-12-29
 
 ### Added

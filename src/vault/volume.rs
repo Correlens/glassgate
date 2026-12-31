@@ -86,7 +86,7 @@ const UNSUPPORTED_FS_TYPES: &[&str] = &[
     "smbfs",
     "afpfs",
     "webdav",
-    "fuse.glassgate",
+    "fuse.glasstap",
 ];
 
 const NON_POSIX_FS_TYPES: &[&str] = &["vfat", "msdos", "fat32", "fat", "exfat", "ntfs", "ntfs3"];
@@ -108,30 +108,106 @@ pub fn is_forbidden_system_path(canonical: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let up = s.trim_end_matches(['\\', '/']).to_ascii_uppercase();
-        if up.len() <= 2 && up.ends_with(':') {
-            return true; // Drive root like C: or D:
-        }
-        for bad in [
-            "C:\\WINDOWS",
-            "C:\\PROGRAM FILES",
-            "C:\\PROGRAM FILES (X86)",
-            "C:\\PROGRAMDATA",
-            "C:\\USERS",
-        ] {
-            if up == bad || (bad == "C:\\WINDOWS" && up.starts_with("C:\\WINDOWS\\")) {
-                return true;
-            }
+        if windows_path_is_forbidden(&s, &WindowsSystemRoots::from_env()) {
+            return true;
         }
     }
     false
+}
+
+/// Windows system roots the File Vault must never protect, upper-cased with `\` separators.
+#[derive(Debug, Clone)]
+pub struct WindowsSystemRoots {
+    /// `%SystemRoot%` / `%WINDIR%`: refused itself, every descendant, and every ancestor.
+    pub system_root: Vec<String>,
+    /// `Program Files*`, `ProgramData`: refused itself and every descendant.
+    pub subtree_roots: Vec<String>,
+    /// `C:\Users`: refused itself only (user folders below it stay protectable).
+    pub exact_roots: Vec<String>,
+}
+
+impl WindowsSystemRoots {
+    /// Defaults for a standard `C:` install merged with whatever the environment reports.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub fn with_env(get: impl Fn(&str) -> Option<String>) -> Self {
+        let norm = |v: Option<String>| v.map(|p| normalize_windows_path(&p)).filter(|p| !p.is_empty());
+        let mut system_root = vec![r"C:\WINDOWS".to_string()];
+        system_root.extend(norm(get("SystemRoot")));
+        system_root.extend(norm(get("WINDIR")));
+        let mut subtree_roots = vec![
+            r"C:\PROGRAM FILES".to_string(),
+            r"C:\PROGRAM FILES (X86)".to_string(),
+            r"C:\PROGRAMDATA".to_string(),
+        ];
+        for k in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "ALLUSERSPROFILE"] {
+            subtree_roots.extend(norm(get(k)));
+        }
+        let mut exact_roots = vec![r"C:\USERS".to_string()];
+        if let Some(profile) = norm(get("USERPROFILE"))
+            && let Some((parent, _)) = profile.rsplit_once('\\')
+        {
+            exact_roots.push(parent.to_string());
+        }
+        if let Some(drive) = norm(get("SystemDrive")) {
+            exact_roots.push(format!(r"{drive}\USERS"));
+        }
+        Self { system_root, subtree_roots, exact_roots }
+    }
+
+    #[cfg(windows)]
+    pub fn from_env() -> Self {
+        Self::with_env(|k| std::env::var(k).ok())
+    }
+}
+
+/// Upper-case, use `\`, strip `\\?\` / `\\?\UNC\` / `\\.\` verbatim prefixes and trailing separators.
+pub fn normalize_windows_path(raw: &str) -> String {
+    let mut p = raw.replace('/', "\\");
+    for prefix in [r"\\?\UNC\", r"\\.\UNC\"] {
+        if p.len() >= prefix.len() && p[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            p = format!(r"\\{}", &p[prefix.len()..]);
+        }
+    }
+    for prefix in [r"\\?\", r"\\.\", r"\??\"] {
+        if p.starts_with(prefix) {
+            p = p[prefix.len()..].to_string();
+        }
+    }
+    while p.contains(r"\\") && !p.starts_with(r"\\") {
+        p = p.replace(r"\\", r"\");
+    }
+    p.trim_end_matches('\\').to_ascii_uppercase()
+}
+
+fn is_same_or_under(path: &str, root: &str) -> bool {
+    path == root || (path.starts_with(root) && path.as_bytes().get(root.len()) == Some(&b'\\'))
+}
+
+/// Pure Windows denylist, compiled on every target so it is unit-tested on Linux CI too.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn windows_path_is_forbidden(raw: &str, roots: &WindowsSystemRoots) -> bool {
+    let p = normalize_windows_path(raw);
+    if p.is_empty() || (p.len() <= 2 && p.ends_with(':')) {
+        return true; // drive root such as C:
+    }
+    if roots
+        .system_root
+        .iter()
+        .any(|r| is_same_or_under(&p, r) || is_same_or_under(r, &p))
+    {
+        return true;
+    }
+    if roots.subtree_roots.iter().any(|r| is_same_or_under(&p, r)) {
+        return true;
+    }
+    roots.exact_roots.iter().any(|r| &p == r)
 }
 
 pub fn is_unsupported_fs_type(fs_type: &str) -> bool {
     let low = fs_type.trim().to_ascii_lowercase();
     UNSUPPORTED_FS_TYPES
         .iter()
-        .any(|u| low == *u || low.starts_with("fuse.glassgate"))
+        .any(|u| low == *u || low.starts_with("fuse.glasstap"))
 }
 
 pub fn is_non_posix_fs_type(fs_type: &str) -> bool {
@@ -493,4 +569,60 @@ pub fn inspect_target_volume(
         recommended_backend,
         reason,
     })
+}
+
+#[cfg(test)]
+mod windows_denylist_tests {
+    use super::*;
+
+    fn roots() -> WindowsSystemRoots {
+        WindowsSystemRoots::with_env(|k| match k {
+            "SystemRoot" => Some(r"C:\Windows".into()),
+            "ProgramData" => Some(r"C:\ProgramData".into()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn test_vault_windows_denylist_verbatim_and_case() {
+        let r = roots();
+        for p in [
+            r"C:\Windows",
+            r"c:\windows\system32",
+            r"\\?\C:\Windows",
+            r"\\?\C:\WINDOWS\ADFS\ar",
+            r"C:/Windows/",
+            r"\\?\C:\Program Files\App",
+            r"C:\Program Files (x86)",
+            r"\\?\c:\programdata\x",
+            r"C:\Users",
+            r"\\?\C:\Users\",
+            r"C:\",
+            r"\\?\C:\",
+            r"D:",
+        ] {
+            assert!(windows_path_is_forbidden(p, &r), "must refuse {p}");
+        }
+    }
+
+    #[test]
+    fn test_vault_windows_denylist_custom_systemroot_and_ancestor() {
+        let r = WindowsSystemRoots::with_env(|k| (k == "SystemRoot").then(|| r"D:\OS\Win".into()));
+        assert!(windows_path_is_forbidden(r"\\?\D:\OS\Win\System32", &r));
+        assert!(windows_path_is_forbidden(r"D:\OS", &r), "ancestor of SystemRoot");
+        assert!(!windows_path_is_forbidden(r"D:\OS2", &r));
+    }
+
+    #[test]
+    fn test_vault_windows_denylist_allows_user_data() {
+        let r = roots();
+        for p in [
+            r"C:\Users\alice\secrets",
+            r"\\?\C:\gg_audit\vault_test\secrets",
+            r"C:\WindowsApps-not-really\x",
+            r"D:\data\.env",
+        ] {
+            assert!(!windows_path_is_forbidden(p, &r), "must allow {p}");
+        }
+    }
 }

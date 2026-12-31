@@ -1,5 +1,5 @@
-Glassgate
-Copyright 2026 Correlens (https://correlens.com) and Glassgate contributors
+Glasstap
+Copyright 2026 Correlens (https://correlens.com) and Glasstap contributors
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -30,14 +30,14 @@ THIRD-PARTY ATTRIBUTIONS
 EDUCATIONAL, RESEARCH & AUTHORIZED USE DISCLAIMER
 -------------------------------------------------------------------------------
 
-Glassgate is provided strictly for educational purposes, defensive security
+Glasstap is provided strictly for educational purposes, defensive security
 engineering, software diagnostics, and authorized network or application
 inspection on systems and networks you own or have explicit written permission
 to test.
 
 Traffic interception, TLS decryption, request modification, and firewall
 redirection can violate laws, workplace policies, or service agreements if used
-without authorization. Correlens and Glassgate contributors accept no
+without authorization. Correlens and Glasstap contributors accept no
 responsibility or liability for any misuse, unauthorized interception, service
 disruption, or damage resulting from the use of this software. Users are solely
 responsible for complying with all applicable local, national, and

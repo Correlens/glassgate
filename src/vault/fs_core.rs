@@ -122,7 +122,7 @@ pub fn io_err_to_errno(err: &std::io::Error) -> i32 {
     }
 }
 
-/// Scans up to 32 KiB of a plaintext regular file using Glassgate's compiled DLP catalog.
+/// Scans up to 32 KiB of a plaintext regular file using Glasstap's compiled DLP catalog.
 /// Returns ONLY detector IDs (never raw secret substrings).
 pub fn scan_dlp_file_preview(path: &Path) -> Vec<String> {
     let mut opts = OpenOptions::new();

@@ -1283,7 +1283,7 @@ pub(crate) async fn http_request_with_retry(
     }
 }
 
-/// Redacted view of `AiConfig` returned to the Web UI and `ggate ai status`.
+/// Redacted view of `AiConfig` returned to the Web UI and `gtap ai status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct AiConfigView {
     pub decision: DecisionConfigView,

@@ -115,7 +115,7 @@ rules:
     part: "headers"
     match_type: "regex"
     pattern: 'User-Agent:\s*agent-cli/[^\r\n]+'
-    replacement: "User-Agent: glassgate-custom-client/1.0"
+    replacement: "User-Agent: glasstap-custom-client/1.0"
     case_sensitive: false
     max_replacements: 1
     process: ""
@@ -227,7 +227,7 @@ impl LocalResponse {
             let name = http::HeaderName::from_bytes(name.as_bytes())?;
             http::HeaderValue::from_str(value)?;
             if matches!(name.as_str(), "content-length" | "transfer-encoding" | "connection" | "upgrade" | "keep-alive" | "trailer" | "content-encoding") {
-                anyhow::bail!("Local response framing/encoding header '{}' is managed by Glassgate", name);
+                anyhow::bail!("Local response framing/encoding header '{}' is managed by Glasstap", name);
             }
         }
         Ok(())

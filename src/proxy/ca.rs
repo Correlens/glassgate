@@ -49,6 +49,35 @@ impl CaAuthority {
         Self::finish_init(ca_cert, ca_key, ca_cert_pem, paths.ca_cert.clone())
     }
 
+    /// Explicitly rotates the local Root CA, backing up any existing cert/key with a timestamp
+    /// and generating a fresh CA with the current brand identity (e.g. "Glasstap Root CA").
+    pub fn rotate(paths: &AppPaths, brand: &Brand) -> Result<(Arc<Self>, Option<PathBuf>)> {
+        fs::create_dir_all(&paths.ca_dir)?;
+        chown_to_effective_user(&paths.ca_dir);
+        let ts = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mut backup_cert = None;
+        if paths.ca_cert.exists() {
+            let bak = paths.ca_dir.join(format!("ca.crt.bak-{ts}"));
+            fs::rename(&paths.ca_cert, &bak).with_context(|| format!("backup existing CA cert to {}", bak.display()))?;
+            backup_cert = Some(bak);
+        }
+        if paths.ca_key.exists() {
+            let bak = paths.ca_dir.join(format!("ca.key.bak-{ts}"));
+            fs::rename(&paths.ca_key, &bak).with_context(|| format!("backup existing CA key to {}", bak.display()))?;
+            #[cfg(unix)]
+            {
+                let _ = crate::config::chmod_no_follow(&bak, 0o600, false);
+            }
+        }
+        let (ca_cert, ca_key, cert_pem, key_pem) = generate_ca_pair(brand)?;
+        atomic_write_text(&paths.ca_cert, &cert_pem, 0o644)?;
+        atomic_write_text(&paths.ca_key, &key_pem, 0o600)?;
+        chown_to_effective_user(&paths.ca_cert);
+        chown_to_effective_user(&paths.ca_key);
+        let ca = Self::finish_init(ca_cert, ca_key, cert_pem, paths.ca_cert.clone())?;
+        Ok((ca, backup_cert))
+    }
+
     /// Load or generate a Root CA directly inside `ca_dir` (headless container router mode).
     /// Writes BOTH `ca.crt` (0644) and `mitmproxy-ca-cert.pem` (0644) with identical PEM cert
     /// content, plus `ca.key` (0600), without touching host XDG paths or `/etc/passwd`.
@@ -57,8 +86,7 @@ impl CaAuthority {
             .with_context(|| format!("create CA dir {}", ca_dir.display()))?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(ca_dir, fs::Permissions::from_mode(0o755));
+            let _ = crate::config::chmod_no_follow(ca_dir, 0o755, true);
         }
 
         let ca_crt_path = ca_dir.join("ca.crt");
@@ -80,8 +108,7 @@ impl CaAuthority {
                 write_ca_file_with_mode(&mitm_cert_path, &cert_pem, 0o644)?;
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&ca_key_path, fs::Permissions::from_mode(0o600));
+                    let _ = crate::config::chmod_no_follow(&ca_key_path, 0o600, false);
                 }
                 (ca_cert, ca_key, cert_pem)
             } else {
@@ -298,9 +325,11 @@ fn build_leaf_params_with_sans(key: &str, extra_sans: &[String]) -> CertificateP
     params.serial_number = Some(random_positive_serial());
     params.distinguished_name.push(DnType::CommonName, key);
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    // ServerAuth-only is intentional for downstream MITM leaf certificates;
+    // upstream mTLS identities are configured separately via upstream_client_certs.
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     // Always include AuthorityKeyIdentifier (AKI) matching the signing CA's SKI so
-    // OpenSSL / Node / curl / wget can disambiguate when multiple Glassgate
+    // OpenSSL / Node / curl / wget can disambiguate when multiple Glasstap
     // Root CAs (e.g. host CA + container CA) share the same Subject DN in one bundle.
     params.use_authority_key_identifier_extension = true;
     let mut seen = HashSet::new();
@@ -378,13 +407,33 @@ fn write_ca_file_with_mode(path: &Path, content: &str, mode: u32) -> Result<()> 
         path.file_name().and_then(|s| s.to_str()).unwrap_or("ca"),
         uuid::Uuid::new_v4().simple()
     ));
-    fs::write(&tmp, content).with_context(|| format!("write temp CA file {}", tmp.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp)
+            .with_context(|| format!("create temp CA file {}", tmp.display()))?;
+        if let Err(e) = f.write_all(content.as_bytes()) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("write temp CA file {}", tmp.display()));
+        }
+        let _ = f.set_permissions(fs::Permissions::from_mode(mode));
     }
-    fs::rename(&tmp, path).with_context(|| format!("rename CA file to {}", path.display()))?;
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+        fs::write(&tmp, content).with_context(|| format!("write temp CA file {}", tmp.display()))?;
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("rename CA file to {}", path.display()));
+    }
     Ok(())
 }
 
@@ -723,7 +772,7 @@ fn ensure_user_dir_0700(dir: &Path, stop_at_home: &Path) -> Result<()> {
     let mut to_fix = Vec::new();
     let mut cur = Some(dir);
     while let Some(p) = cur {
-        if p == stop_at_home || p.exists() {
+        if p == stop_at_home || p.symlink_metadata().is_ok() {
             break;
         }
         to_fix.push(p.to_path_buf());
@@ -732,9 +781,8 @@ fn ensure_user_dir_0700(dir: &Path, stop_at_home: &Path) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         for created in to_fix.iter().rev() {
-            let _ = fs::set_permissions(created, fs::Permissions::from_mode(0o700));
+            let _ = crate::config::chmod_no_follow(created, 0o700, true);
             chown_to_effective_user(created);
         }
     }
@@ -754,7 +802,7 @@ fn chown_nss_files(db_dir: &Path) {
         "cert9.db-shm",
     ] {
         let p = db_dir.join(name);
-        if p.exists() {
+        if p.symlink_metadata().is_ok_and(|m| !m.file_type().is_symlink()) {
             chown_to_effective_user(&p);
         }
     }
@@ -914,14 +962,35 @@ pub fn install_browser_nss_ca_in_home(
     // and passing PEM bytes via a temporary 0644 file in /tmp guarantees access even under unusual setups.
     let pem_bytes = fs::read(cert_path)
         .with_context(|| format!("read CA certificate {}", cert_path.display()))?;
-    let staged_cert =
-        std::env::temp_dir().join(format!(".{slug}-ca-import-{}.crt", std::process::id()));
-    let cert_for_import = if fs::write(&staged_cert, &pem_bytes).is_ok() {
+    let staged_cert = std::env::temp_dir().join(format!(
+        ".{slug}-ca-import-{}.crt",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let staged_ok = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o644)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        }
+        let mut f = opts.open(&staged_cert)?;
+        if let Err(e) = f.write_all(&pem_bytes) {
+            drop(f);
+            let _ = fs::remove_file(&staged_cert);
+            return Err(e);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&staged_cert, fs::Permissions::from_mode(0o644));
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o644));
         }
+        Ok(())
+    })()
+    .is_ok();
+    let cert_for_import = if staged_ok {
         staged_cert.clone()
     } else {
         cert_path.to_path_buf()
@@ -1627,12 +1696,7 @@ pub fn install_env_profile_ca(
         let content = format!(
             "# Root CA trust variables for Python, Node.js, and CLI tools\n{exports}\n"
         );
-        if fs::write(&script_path, content).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o644));
-            }
+        if write_ca_file_with_mode(&script_path, &content, 0o644).is_ok() {
 
             if let Some(mp) = manifest_path {
                 record_alteration(

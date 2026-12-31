@@ -317,7 +317,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // WebSocket live feed
         .route("/ws/flows", get(ws_flows))
         // Embedded offline SPA assets
-        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/favicon.ico", get(|| async { serve_asset("brand/favicon-32.png") }))
         .route("/", get(serve_index))
         .route("/{*path}", get(serve_static))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
@@ -436,6 +436,7 @@ async fn api_meta(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
         "transparent_ports": cfg.effective_transparent_ports(),
         "transparent_all_ports": cfg.transparent_all_ports,
         "auto_passthrough_on_tls_error": cfg.auto_passthrough_on_tls_error,
+        "tls_fail_threshold": cfg.tls_fail_threshold,
     }))
     .into_response()
 }
@@ -484,6 +485,7 @@ async fn api_control_status(State(state): State<Arc<AppState>>, headers: HeaderM
         "transparent_ports": cfg.effective_transparent_ports(),
         "transparent_all_ports": cfg.transparent_all_ports,
         "auto_passthrough_on_tls_error": cfg.auto_passthrough_on_tls_error,
+        "tls_fail_threshold": cfg.tls_fail_threshold,
         "session_passthrough_hosts": state.supervisor.session_passthrough_hosts(),
     }))
     .into_response()
@@ -619,6 +621,7 @@ async fn api_get_settings(State(state): State<Arc<AppState>>, headers: HeaderMap
         "transparent_ports": cfg.effective_transparent_ports(),
         "transparent_all_ports": cfg.transparent_all_ports,
         "auto_passthrough_on_tls_error": cfg.auto_passthrough_on_tls_error,
+        "tls_fail_threshold": cfg.tls_fail_threshold,
         "session_passthrough_hosts": state.supervisor.session_passthrough_hosts(),
     }))
     .into_response()
@@ -637,6 +640,7 @@ struct SettingsUpdate {
     transparent_ports: Option<Vec<u16>>,
     transparent_all_ports: Option<bool>,
     auto_passthrough_on_tls_error: Option<bool>,
+    tls_fail_threshold: Option<u32>,
     clear_session_passthrough: Option<bool>,
 }
 
@@ -739,6 +743,9 @@ async fn api_update_settings(
         }
     if let Some(ap) = body.auto_passthrough_on_tls_error {
         draft.auto_passthrough_on_tls_error = ap;
+    }
+    if let Some(th) = body.tls_fail_threshold {
+        draft.tls_fail_threshold = th;
     }
 
     // Reject conflicting non-zero listener ports inside this instance before committing
@@ -854,6 +861,7 @@ async fn api_update_settings(
         "transparent_ports": live_cfg.effective_transparent_ports(),
         "transparent_all_ports": live_cfg.transparent_all_ports,
         "auto_passthrough_on_tls_error": live_cfg.auto_passthrough_on_tls_error,
+        "tls_fail_threshold": live_cfg.tls_fail_threshold,
         "session_passthrough_hosts": state.supervisor.session_passthrough_hosts(),
     }))
     .into_response()
@@ -1250,10 +1258,11 @@ async fn api_control_ca(
             provision_tools: body.provision_tools,
         },
         "uninstall" | "remove" => PrivilegedOp::CaUninstall,
+        "rotate" => PrivilegedOp::CaRotate,
         other => return (
             StatusCode::BAD_REQUEST,
             Json(
-                json!({ "error": format!("Unknown CA action '{other}' (use install|uninstall)") }),
+                json!({ "error": format!("Unknown CA action '{other}' (use install|uninstall|rotate)") }),
             ),
         )
             .into_response(),
@@ -2173,7 +2182,7 @@ async fn api_ai_rewrite_suggest(
     let part_ctx = payload.part.clone().unwrap_or_else(|| "body".to_string());
 
     let sys_prompt = format!(
-        "You are an expert L7 proxy Match & Act rule generator for Glassgate.\n\
+        "You are an expert L7 proxy Match & Act rule generator for Glasstap.\n\
 {PROMPT_INJECTION_GUARD_SYSTEM}\n\
 Return ONLY a valid JSON object with these exact keys: \
 {{\"name\": string, \"description\": string, \"action\": \"replace\"|\"block\"|\"sinkhole\"|\"respond\", \"local_response\": null or {{\"status\": integer, \"headers\": [[string,string]], \"body\": string}}, \"direction\": \"request\"|\"response\"|\"both\", \
@@ -4323,11 +4332,11 @@ async fn serve_llms_txt(State(state): State<Arc<AppState>>) -> Response {
         .into_response()
 }
 
-/// Public `llms-full.txt` combining README, `skills/glassgate.md`, and published MCP tool schemas.
+/// Public `llms-full.txt` combining README, `skills/glasstap.md`, and published MCP tool schemas.
 async fn serve_llms_full_txt() -> Response {
     let tools_json = serde_json::to_string_pretty(&published_tool_defs()).unwrap_or_default();
     let body = format!(
-        "# Glassgate - Complete LLM & Agent Reference (llms-full.txt)\n\n\
+        "# Glasstap - Complete LLM & Agent Reference (llms-full.txt)\n\n\
 ================================================================================\n\
 SECTION 1: AGENT SKILL & OPERATIONAL RUNBOOK (/skill.md)\n\
 ================================================================================\n\n\
@@ -4349,7 +4358,7 @@ SECTION 3: PUBLISHED MCP & HARNESS TOOL SCHEMAS (/mcp)\n\
         .into_response()
 }
 
-/// Public `/skill.md` and `/.well-known/skill.md` serving `skills/glassgate.md`.
+/// Public `/skill.md` and `/.well-known/skill.md` serving `skills/glasstap.md`.
 async fn serve_skill_md() -> Response {
     (
         StatusCode::OK,
@@ -4835,9 +4844,7 @@ pub(crate) fn vault_picker_cache() -> &'static crate::vault::picker::VaultNodePi
 }
 
 fn resolve_observe_sock_path() -> PathBuf {
-    if let Ok(p) = std::env::var("GLASSGATE_VAULT_OBSERVE_SOCK")
-        && !p.trim().is_empty()
-    {
+    if let Some(p) = crate::brand::env_var("VAULT_OBSERVE_SOCK") {
         return PathBuf::from(p);
     }
     crate::vault::VaultPaths::system_default().observe_sock()
@@ -4865,7 +4872,7 @@ async fn api_vault_observe_status(
                 "available": false,
                 "nopasswd_sudo": nopasswd_sudo,
                 "message": format!("File Vault daemon is not running ({e})"),
-                "cli_hint": format!("{} vault start -d", cfg.brand.cli_alias),
+                "cli_hint": if cfg!(windows) { format!("{} vault start -d", cfg.brand.cli_alias) } else { format!("sudo {} vault service install", cfg.brand.cli_alias) },
                 "status": {
                     "running": false,
                     "pid": 0,

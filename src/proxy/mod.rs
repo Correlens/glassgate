@@ -1512,7 +1512,7 @@ async fn handle_accept_error(
     tokio::time::sleep(Duration::from_millis(delay_ms)).await;
 }
 
-/// Returns `true` when `(host, port)` points back at one of Glassgate's own active
+/// Returns `true` when `(host, port)` points back at one of Glasstap's own active
 /// proxy listeners on loopback/self-bind, preventing infinite recursive self-proxy loops
 /// (e.g. opening the HTTP proxy port directly in a browser or chaining proxy-to-proxy).
 /// Proxying to *other* local ports (e.g. local dev servers or container gateways) remains allowed.
@@ -1528,7 +1528,7 @@ pub(crate) fn normalize_ip_addr(ip: std::net::IpAddr) -> std::net::IpAddr {
     }
 }
 
-/// Checks whether a target `(host, port)` points to any of Glassgate's own listeners
+/// Checks whether a target `(host, port)` points to any of Glasstap's own listeners
 /// (proxy ports OR the Web UI / MCP control-plane port). Used by proxy, replay & SSRF guards.
 pub fn is_self_control_or_proxy_target(cfg: &AppConfig, host: &str, port: u16) -> bool {
     if is_self_proxy_target(cfg, host, port) {
@@ -1675,7 +1675,7 @@ async fn handle_explicit_request(
         {
             let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
             if is_self_control_or_proxy_target(&cfg_snap, &host, port) {
-                warn!("Refused CONNECT targeting own Glassgate listener {host}:{port} from {peer}");
+                warn!("Refused CONNECT targeting own Glasstap listener {host}:{port} from {peer}");
                 return Ok(loop_detected_response(&cfg_snap, &host, port));
             }
         }
@@ -1859,7 +1859,7 @@ async fn handle_explicit_request(
     {
         let cfg_snap = ctx.config.read().unwrap_or_else(|e| e.into_inner()).clone();
         if is_self_control_or_proxy_target(&cfg_snap, &host, port) {
-            warn!("Refused HTTP proxy targeting own Glassgate listener {host}:{port}{path} from {peer}");
+            warn!("Refused HTTP proxy targeting own Glasstap listener {host}:{port}{path} from {peer}");
             return Ok(loop_detected_response(&cfg_snap, &host, port));
         }
     }
@@ -1901,7 +1901,7 @@ pub(crate) fn check_resolved_addr_forbidden_with_ports(
     });
     if hits_self_port {
         return Some(format!(
-            "refused upstream connection to own Glassgate listener ({addr})"
+            "refused upstream connection to own Glasstap listener ({addr})"
         ));
     }
     let clean_host = host
@@ -1941,7 +1941,7 @@ pub(crate) fn check_resolved_addr_forbidden_with_ports(
 }
 
 /// Connect to a remote host:port with Linux SO_MARK set on the socket prior to connect().
-/// This allows the transparent redirection ruleset to bypass Glassgate's own upstream sockets
+/// This allows the transparent redirection ruleset to bypass Glasstap's own upstream sockets
 /// without infinite self-redirect loops, regardless of which local UID runs the proxy.
 fn is_resolved_addr_forbidden(cfg: &AppConfig, host: &str, addr: SocketAddr) -> Option<String> {
     let ip = normalize_ip_addr(addr.ip());
@@ -1949,7 +1949,7 @@ fn is_resolved_addr_forbidden(cfg: &AppConfig, host: &str, addr: SocketAddr) -> 
         && is_self_control_or_proxy_target(cfg, &ip.to_string(), addr.port())
     {
         return Some(format!(
-            "refused upstream connection to own Glassgate listener ({addr})"
+            "refused upstream connection to own Glasstap listener ({addr})"
         ));
     }
     let settings = upstream::transport_settings_from_config(cfg);
@@ -2426,10 +2426,17 @@ where
                 .read()
                 .unwrap_or_else(|er| er.into_inner())
                 .clone();
+            let proc_label = if proc_info.pid > 0 {
+                format!("{} (pid {})", proc_info.name, proc_info.pid)
+            } else {
+                proc_info.name.clone()
+            };
+            let mut promoted_to_passthrough = false;
             let note = if cfg_snap.auto_passthrough_on_tls_error && !sni_host.is_empty() {
                 if let Some(count) = ctx.record_tls_failure_scoped(sni_host, tls_profile, &e_str) {
+                    promoted_to_passthrough = true;
                     format!(
-                        "TLS accept failed ({e}); reached threshold {count}/{}; cached '{sni_host}' in session auto-passthrough for retries",
+                        "TLS accept failed ({e}) from {proc_label}; reached threshold {count}/{}; cached '{sni_host}' in session auto-passthrough for retries (content inspection disabled for this session)",
                         ctx.tls_fail_threshold
                     )
                 } else {
@@ -2440,17 +2447,17 @@ where
                         .unwrap_or(0);
                     if count > 0 {
                         format!(
-                            "TLS accept failed ({e}); failure {count}/{} for '{sni_host}'",
+                            "TLS accept failed ({e}) from {proc_label}; failure {count}/{} for '{sni_host}'",
                             ctx.tls_fail_threshold
                         )
                     } else {
-                        format!("TLS accept failed ({e}) for '{sni_host}'")
+                        format!("TLS accept failed ({e}) from {proc_label} for '{sni_host}'")
                     }
                 }
             } else {
-                format!("TLS accept failed ({e})")
+                format!("TLS accept failed ({e}) from {proc_label}")
             };
-            if e_str.to_ascii_lowercase().contains("eof") {
+            if !promoted_to_passthrough && e_str.to_ascii_lowercase().contains("eof") {
                 debug!("{note}");
             } else {
                 warn!("{note}");
@@ -3043,7 +3050,7 @@ async fn process_http_exchange_inner(
                 rule_name: eval.rule_name,
                 reason: eval.reason,
                 req_headers,
-                resp_headers: vec![("x-glassgate-verdict".into(), "BLOCKED".into())],
+                resp_headers: vec![("x-glasstap-verdict".into(), "BLOCKED".into())],
                 req_body_preview: req_preview,
                 resp_body_preview: String::new(),
                 req_body_b64: if req_decoded_for_inspect.len() <= 131_072 {
@@ -3338,7 +3345,7 @@ async fn process_http_exchange_inner(
             rule_name: block_rule_name.clone(),
             reason: block_reason.clone(),
             req_headers,
-            resp_headers: vec![("x-glassgate-verdict".into(), "BLOCKED".into())],
+            resp_headers: vec![("x-glasstap-verdict".into(), "BLOCKED".into())],
             req_body_preview: req_preview,
             resp_body_preview: String::new(),
             req_body_b64: if req_dissect_bytes.len() <= 131_072 {
@@ -4737,7 +4744,7 @@ fn rule_local_response(rules: &[RewriteRule], rule_id: &str, host: &str, path: &
     if let Some(local) = rules.iter().find(|r| r.id == rule_id).and_then(|r| r.local_response.as_ref()) {
         let body = local.body.as_bytes().to_vec();
         let mut headers = local.headers.clone();
-        headers.push(("x-glassgate-flow-id".into(), flow_id.into()));
+        headers.push(("x-glasstap-flow-id".into(), flow_id.into()));
         let mut builder = Response::builder().status(local.status);
         for (k,v) in &headers { builder = builder.header(k,v); }
         let wire = if method == "HEAD" { Vec::new() } else { body.clone() };
@@ -4765,14 +4772,14 @@ fn sinkhole_response(
         let body = vec![0x08, 0xe0, 0xd4, 0x03];
         let hdrs = vec![
             ("content-type".into(), "application/x-protobuf".into()),
-            ("x-glassgate-verdict".into(), "SINKHOLED".into()),
-            ("x-glassgate-rule".into(), rule.to_string()),
+            ("x-glasstap-verdict".into(), "SINKHOLED".into()),
+            ("x-glasstap-rule".into(), rule.to_string()),
         ];
         let resp = Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "application/x-protobuf")
-            .header("x-glassgate-verdict", "SINKHOLED")
-            .header("x-glassgate-rule", rule)
+            .header("x-glasstap-verdict", "SINKHOLED")
+            .header("x-glasstap-rule", rule)
             .body(ProxyBody::from_bytes(Bytes::from(body.clone())))
             .unwrap_or_else(|_| Response::new(ProxyBody::empty()));
         return (resp, body, hdrs);
@@ -4787,14 +4794,14 @@ fn sinkhole_response(
     .into_bytes();
     let hdrs = vec![
         ("content-type".into(), "application/json".into()),
-        ("x-glassgate-verdict".into(), "SINKHOLED".into()),
-        ("x-glassgate-rule".into(), rule.to_string()),
+        ("x-glasstap-verdict".into(), "SINKHOLED".into()),
+        ("x-glasstap-rule".into(), rule.to_string()),
     ];
     let resp = Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "application/json")
-        .header("x-glassgate-verdict", "SINKHOLED")
-        .header("x-glassgate-rule", rule)
+        .header("x-glasstap-verdict", "SINKHOLED")
+        .header("x-glasstap-rule", rule)
         .body(ProxyBody::from_bytes(Bytes::from(body.clone())))
         .unwrap_or_else(|_| Response::new(ProxyBody::empty()));
     (resp, body, hdrs)
@@ -4810,7 +4817,7 @@ fn blocked_response(rule: &str, reason: &str) -> Response<ProxyBody> {
     Response::builder()
         .status(StatusCode::FORBIDDEN)
         .header("content-type", "application/json")
-        .header("x-glassgate-verdict", "BLOCKED")
+        .header("x-glasstap-verdict", "BLOCKED")
         .body(ProxyBody::from_bytes(Bytes::from(body)))
         .unwrap_or_else(|_| Response::new(ProxyBody::empty()))
 }

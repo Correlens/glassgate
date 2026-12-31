@@ -5,8 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
-REPO_SLUG="Correlens/glassgate"
-RUST_BUILDER_IMAGE="${GLASSGATE_BUILDER_IMAGE:-rust:1.100-bookworm}"
+REPO_SLUG="Correlens/glasstap"
+RUST_BUILDER_IMAGE="${GLASSTAP_BUILDER_IMAGE:-rust:1.100-bookworm}"
 ARCH="all"
 FROM_ARTIFACT=""
 UPLOAD_EXISTING=0
@@ -18,11 +18,11 @@ Usage: ./scripts/release.sh [OPTIONS]
 
 Build (or verify prebuilt Bookworm artifacts), tag v<VERSION>, push main + tag,
 and publish stripped Linux binary tarballs + SHA-256 checksums to GitHub Releases
-on Correlens/glassgate.
+on Correlens/glasstap.
 
 Options:
   --arch ARCH           Target arch: all (default: x86_64 + arm64), x86_64 (amd64), or arm64 (aarch64)
-  --from-artifact PATH  Publish an existing glassgate-v<ver>-linux-<arch>.tar.gz
+  --from-artifact PATH  Publish an existing glasstap-v<ver>-linux-<arch>.tar.gz
                         (requires explicit --arch x86_64|arm64; skips container cargo build)
   --upload-existing     Upload built artifacts to existing tag v<VERSION> (skips re-tagging;
                         verifies code matches v<VERSION> outside scripts/ and docs)
@@ -132,7 +132,7 @@ HOST_ARCH="$(uname -m)"
 
 build_and_package_arch() {
   local target_arch="$1"
-  local asset_name="glassgate-${TAG}-linux-${target_arch}.tar.gz"
+  local asset_name="glasstap-${TAG}-linux-${target_arch}.tar.gz"
   local tarball="$TMP_DIR/$asset_name"
   local sha_file="${tarball}.sha256"
 
@@ -159,7 +159,7 @@ build_and_package_arch() {
         -v "$out_dir:/out" \
         -w /src \
         "$RUST_BUILDER_IMAGE" \
-        bash -c 'set -euo pipefail; cargo test --locked; cargo build --release --locked; strip /tmp/target/release/glassgate; cp /tmp/target/release/glassgate /out/glassgate'
+        bash -c 'set -euo pipefail; cargo test --locked; cargo build --release --locked; strip /tmp/target/release/glasstap; cp /tmp/target/release/glasstap /out/glasstap'
     else
       echo "==> Cross-compiling stripped Debian Bookworm arm64 (aarch64) binary (${VERSION}) in ${RUST_BUILDER_IMAGE}..."
       docker run --rm \
@@ -175,10 +175,10 @@ build_and_package_arch() {
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
           export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
           cargo build --release --locked --target aarch64-unknown-linux-gnu
-          aarch64-linux-gnu-strip /tmp/target/aarch64-unknown-linux-gnu/release/glassgate
-          cp /tmp/target/aarch64-unknown-linux-gnu/release/glassgate /out/glassgate'
+          aarch64-linux-gnu-strip /tmp/target/aarch64-unknown-linux-gnu/release/glasstap
+          cp /tmp/target/aarch64-unknown-linux-gnu/release/glasstap /out/glasstap'
     fi
-    tar -czf "$tarball" -C "$out_dir" glassgate
+    tar -czf "$tarball" -C "$out_dir" glasstap
   fi
 
   (cd "$TMP_DIR" && sha256sum "$asset_name" > "${asset_name}.sha256")
@@ -187,9 +187,9 @@ build_and_package_arch() {
 
   local verify_dir="$TMP_DIR/verify-${target_arch}"
   mkdir -p "$verify_dir"
-  tar -xzf "$tarball" -C "$verify_dir" glassgate
-  chmod +x "$verify_dir/glassgate"
-  verify_elf_arch "$verify_dir/glassgate" "$target_arch"
+  tar -xzf "$tarball" -C "$verify_dir" glasstap
+  chmod +x "$verify_dir/glasstap"
+  verify_elf_arch "$verify_dir/glasstap" "$target_arch"
 
   local can_exec=0
   if [[ "$target_arch" == "x86_64" && "$HOST_ARCH" == "x86_64" ]]; then
@@ -199,7 +199,7 @@ build_and_package_arch() {
   fi
   if [[ "$can_exec" -eq 1 ]]; then
     local bin_version
-    bin_version="$("$verify_dir/glassgate" --version)"
+    bin_version="$("$verify_dir/glasstap" --version)"
     echo "==> Verified ${target_arch} binary: $bin_version (sha256: $sha_value)"
     if [[ "$bin_version" != *"$VERSION"* ]]; then
       echo "ERROR: extracted binary --version ($bin_version) does not contain $VERSION" >&2
@@ -259,7 +259,7 @@ else
   echo "==> Creating GitHub Release ${TAG} on ${REPO_SLUG}..."
   gh release create "$TAG" "${ASSETS[@]}" \
     --repo "$REPO_SLUG" \
-    --title "Glassgate ${TAG}" \
+    --title "Glasstap ${TAG}" \
     --notes-file "$NOTES_FILE"
 fi
 

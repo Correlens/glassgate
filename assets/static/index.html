@@ -4,8 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
-  <title>Glassgate</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e131b'/%3E%3Ctext x='16' y='21' font-family='monospace' font-size='14' font-weight='700' text-anchor='middle' fill='%2338d39f'%3Egg%3C/text%3E%3C/svg%3E" />
+  <title>Glasstap</title>
+  <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
+  <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
@@ -13,9 +14,9 @@
   <div id="auth-overlay" class="modal-backdrop auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-app-name">
     <div class="modal auth-card">
       <div class="brand">
-        <span class="brand-mark">gg</span>
+        <img class="brand-mark" src="/brand/logo.svg" alt="" width="30" height="30" />
         <div class="brand-text">
-          <h1 id="auth-app-name" class="modal-title">Glassgate</h1>
+          <h1 id="auth-app-name" class="modal-title">Glasstap</h1>
           <p id="auth-tagline" class="subtle" style="margin:0.1rem 0 0">Enter your local bearer token to unlock the inspector.</p>
         </div>
       </div>
@@ -30,7 +31,7 @@
       <div class="field" style="margin-top:0.2rem">
         <span class="subtle">Retrieve your token anytime in terminal:</span>
         <div class="cmd-box">
-          <code id="auth-cli-hint">ggate token show</code>
+          <code id="auth-cli-hint">gtap token show</code>
           <button type="button" class="btn btn-sm copy-path-btn" data-copy-target="auth-cli-hint">Copy</button>
         </div>
       </div>
@@ -45,9 +46,9 @@
     <aside id="sidebar" class="sidebar" aria-label="Navigation">
       <div class="sb-head">
         <div class="brand">
-          <span class="brand-mark">gg</span>
+          <img class="brand-mark" src="/brand/logo.svg" alt="" width="30" height="30" />
           <div class="brand-text">
-            <span id="brand-name" class="brand-title">Glassgate</span>
+            <span id="brand-name" class="brand-title">Glasstap</span>
             <span id="brand-version" class="brand-sub">v0.1.0</span>
           </div>
           <button type="button" id="sidebar-collapse-btn" class="btn btn-icon btn-ghost sb-collapse-btn" aria-label="Collapse sidebar to icon rail (Shortcut: [)" data-tip-title="Collapse / Expand Sidebar (Shortcut: [)" data-tip-inline="Toggle between the full sidebar and a compact icon-only rail with hover hints.">
@@ -165,7 +166,7 @@
       </div>
 
       <div class="sb-foot">
-        <button type="button" id="btn-ai-drawer-toggle" class="btn btn-sm sb-foot-btn" data-tip-title="Docked AI Analyst (Shortcut: j)" data-tip-inline="Open the context-aware AI Analyst chat drawer. The LLM invokes native Glassgate tools to filter/highlight traffic, fingerprint patterns, replay flows, and draft exact rules.">
+        <button type="button" id="btn-ai-drawer-toggle" class="btn btn-sm sb-foot-btn" data-tip-title="Docked AI Analyst (Shortcut: j)" data-tip-inline="Open the context-aware AI Analyst chat drawer. The LLM invokes native Glasstap tools to filter/highlight traffic, fingerprint patterns, replay flows, and draft exact rules.">
           <span class="sb-foot-left">
             <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
             <span>AI Analyst</span>
@@ -324,7 +325,7 @@
                 </table>
                 <div id="flows-empty" class="empty-state">
                   <p><strong>No flows captured yet.</strong></p>
-                  <p class="subtle">Route traffic via <code class="mono">eval "$(ggate env)"</code>, <code class="mono">ggate run -- curl https://api.github.com/zen</code>, or enable Transparent mode in Control Center.</p>
+                  <p class="subtle">Route traffic via <code class="mono">eval "$(gtap env)"</code>, <code class="mono">gtap run -- curl https://api.github.com/zen</code>, or enable Transparent mode in Control Center.</p>
                 </div>
               </div>
 
@@ -812,7 +813,7 @@
                   </div>
                   <div class="cmd-box file-path-bar">
                     <span class="file-path-label">.proto Dir:</span>
-                    <code id="dissector-protos-dir" class="file-path-val">~/.config/glassgate/protos</code>
+                    <code id="dissector-protos-dir" class="file-path-val">~/.config/glasstap/protos</code>
                     <button type="button" class="btn btn-xs copy-path-btn" data-copy-target="dissector-protos-dir">Copy Path</button>
                   </div>
                   <div id="dissector-cards" class="card-list"></div>
@@ -942,7 +943,7 @@
                       <div class="btn-row wrap">
                         <button type="button" id="cc-ca-install" class="btn btn-sm btn-primary" data-tip-title="Trust CA in OS &amp; Browsers" data-tip-inline="Installs the local Root CA into your OS trust store and detected browser NSS stores via certutil.">Trust System &amp; Browsers CA</button>
                         <button type="button" id="cc-download-ca" class="btn btn-sm" data-tip-title="Download Local Root CA" data-tip-inline="Downloads the local Root CA certificate (.crt) for manual import.">Download CA</button>
-                        <button type="button" id="cc-ca-uninstall" class="btn btn-sm btn-danger-ghost" data-tip-title="Untrust CA" data-tip-inline="Cleanly removes Glassgate's Root CA from OS and browser trust stores.">Untrust CA</button>
+                        <button type="button" id="cc-ca-uninstall" class="btn btn-sm btn-danger-ghost" data-tip-title="Untrust CA" data-tip-inline="Cleanly removes Glasstap's Root CA from OS and browser trust stores.">Untrust CA</button>
                       </div>
                     </div>
 
@@ -968,7 +969,7 @@
                         <div>
                           <div class="title-with-tip">
                             <h2 class="card-title">Host Routing Mode</h2>
-                            <button type="button" class="tip-btn" data-tip-title="Which Mode Routes All System Traffic?" data-tip="Use Transparent Host (or Transparent + Containers) to enforce routing all outbound system traffic through Glassgate via an isolated nftables/iptables table (never modifies UFW or firewalld).">?</button>
+                            <button type="button" class="tip-btn" data-tip-title="Which Mode Routes All System Traffic?" data-tip="Use Transparent Host (or Transparent + Containers) to enforce routing all outbound system traffic through Glasstap via an isolated nftables/iptables table (never modifies UFW or firewalld).">?</button>
                           </div>
                           <span id="cc-runtime-badge" class="badge">Probing runtime...</span>
                         </div>
@@ -978,7 +979,7 @@
                       <p class="subtle" id="cc-runtime-summary" style="margin:0"></p>
                       <div class="mode-grid mt-12">
                         <button type="button" class="btn btn-sm mode-btn" data-route-mode="direct" data-tip-title="Direct (Firewall Off)" data-tip-inline="Turns off kernel firewall interception.">Direct (Firewall Off)</button>
-                        <button type="button" class="btn btn-sm mode-btn" data-route-mode="proxy" data-tip-title="Explicit Proxy (Selected Apps)" data-tip-inline="Only apps using HTTP_PROXY or ggate run route through Glassgate.">Explicit Proxy</button>
+                        <button type="button" class="btn btn-sm mode-btn" data-route-mode="proxy" data-tip-title="Explicit Proxy (Selected Apps)" data-tip-inline="Only apps using HTTP_PROXY or gtap run route through Glasstap.">Explicit Proxy</button>
                         <button type="button" class="btn btn-sm mode-btn" data-route-mode="transparent" data-tip-title="Transparent Host (All System Traffic)" data-tip-inline="Enforces kernel redirection for ALL host traffic on configured TCP ports.">Transparent Host</button>
                         <button type="button" class="btn btn-sm mode-btn" data-route-mode="transparent-containers" data-tip-title="Transparent + Containers" data-tip-inline="Intercepts BOTH host and bridged Docker/Podman container TCP traffic.">Transparent + Containers</button>
                       </div>
@@ -997,18 +998,18 @@
                       <div class="step-list">
                         <div class="step-item">
                           <div class="step-label">Shell proxy export (explicit proxy mode)</div>
-                          <div class="cmd-box"><code id="cc-cmd-env">eval "$(ggate env)"</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-env">Copy</button></div>
+                          <div class="cmd-box"><code id="cc-cmd-env">eval "$(gtap env)"</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-env">Copy</button></div>
                         </div>
                         <div class="step-item">
                           <div class="step-label">Single-command wrapper (auto-uses live proxy port &amp; CA)</div>
-                          <div class="cmd-box"><code id="cc-cmd-run">ggate run -- curl https://api.github.com/zen</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-run">Copy</button></div>
+                          <div class="cmd-box"><code id="cc-cmd-run">gtap run -- curl https://api.github.com/zen</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-run">Copy</button></div>
                         </div>
                         <div class="step-item">
                           <div class="step-label title-with-tip">
                             <span>Container HTTPS trust (for bridged Docker / Podman containers)</span>
                             <button type="button" class="tip-btn" data-tip-title="Why Containers Need CA Trust" data-tip="Containers have isolated filesystem trust stores and cannot read host CA databases. Copy ca.crt into any running container so HTTPS decrypts cleanly instead of falling back to TLS-PASSTHROUGH.">?</button>
                           </div>
-                          <div class="cmd-box"><code id="cc-cmd-docker-ca">docker cp ~/.config/glassgate/creds/ca/ca.crt &lt;container&gt;:/usr/local/share/ca-certificates/glassgate-ca.crt &amp;&amp; docker exec -u 0 &lt;container&gt; update-ca-certificates</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-docker-ca">Copy</button></div>
+                          <div class="cmd-box"><code id="cc-cmd-docker-ca">docker cp ~/.config/glasstap/creds/ca/ca.crt &lt;container&gt;:/usr/local/share/ca-certificates/glasstap-ca.crt &amp;&amp; docker exec -u 0 &lt;container&gt; update-ca-certificates</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="cc-cmd-docker-ca">Copy</button></div>
                         </div>
                       </div>
                     </section>
@@ -1034,9 +1035,9 @@
                     <div class="form-grid">
                       <div class="form-row-3">
                         <label>
-                          <span class="label-head">HTTP/HTTPS Port <button type="button" class="tip-btn" data-tip-title="HTTP/HTTPS Proxy Port" data-tip="Local listener for explicit proxy mode (HTTP_PROXY / ggate run).">?</button></span>
+                          <span class="label-head">HTTP/HTTPS Port <button type="button" class="tip-btn" data-tip-title="HTTP/HTTPS Proxy Port" data-tip="Local listener for explicit proxy mode (HTTP_PROXY / gtap run).">?</button></span>
                           <input id="cc-http-port" type="number" min="1" max="65535" value="8080" />
-                          <span class="field-hint">For <code class="mono">HTTP_PROXY</code> / <code class="mono">ggate run</code>.</span>
+                          <span class="field-hint">For <code class="mono">HTTP_PROXY</code> / <code class="mono">gtap run</code>.</span>
                         </label>
                         <label>
                           <span class="label-head">SOCKS5 Port (0 = off) <button type="button" class="tip-btn" data-tip-title="SOCKS5 Listener Port" data-tip="Local SOCKS5 proxy for socks5h:// clients. Set to 0 to disable.">?</button></span>
@@ -1062,7 +1063,11 @@
                         <label class="check-inline check-tile">
                           <input id="cc-auto-passthrough" type="checkbox" checked />
                           <span>Auto-passthrough cert-pinned / mTLS hosts on TLS handshake error</span>
-                          <button type="button" class="tip-btn" data-tip-title="Session Auto-Bypass on TLS Error" data-tip="Fail-open safety guard: when a client rejects Glassgate's Root CA, Glassgate caches the hostname in RAM so retries splice as raw encrypted TLS tunnels.">?</button>
+                          <button type="button" class="tip-btn" data-tip-title="Session Auto-Bypass on TLS Error" data-tip="Fail-open guard: when a client rejects Glasstap's Root CA, Glasstap caches the hostname in RAM so retries splice as raw encrypted TLS tunnels. Domain policy still runs on SNI, but content/DLP inspection is disabled for bypassed hosts until cleared or restarted.">?</button>
+                        </label>
+                        <label class="field-inline">
+                          <span>Auto-passthrough failure threshold (0 disables, restart to apply)</span>
+                          <input id="cc-tls-fail-threshold" type="number" min="0" max="20" step="1" value="3" style="width:80px" />
                         </label>
                       </div>
                       <div id="cc-session-bypass-row" class="notice hidden">
@@ -1148,7 +1153,7 @@
                       </div>
                     </div>
                     <code id="cc-dns-pass-value" class="dns-pass-val">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</code>
-                    <div class="dns-creds-hint subtle">CLI: <code id="cc-dns-creds-cli">ggate dns creds</code></div>
+                    <div class="dns-creds-hint subtle">CLI: <code id="cc-dns-creds-cli">gtap dns creds</code></div>
                   </div>
                   <div id="cc-dns-msg" class="status-banner hidden mt-12"></div>
                 </section>
@@ -1357,14 +1362,14 @@
                     <div>
                       <div class="title-with-tip">
                         <h2 class="card-title">Host Cache, Install Manifest &amp; System Doctor</h2>
-                        <button type="button" class="tip-btn" data-tip-title="Manifest &amp; System Doctor" data-tip="manifest.json records every file or system setting Glassgate touched so Rollback Runtime and ggate uninstall leave zero leftovers.">?</button>
+                        <button type="button" class="tip-btn" data-tip-title="Manifest &amp; System Doctor" data-tip="manifest.json records every file or system setting Glasstap touched so Rollback Runtime and gtap uninstall leave zero leftovers.">?</button>
                       </div>
                       <p class="subtle" id="cc-cache-summary">Ephemeral packets, logs, and scratch live in ~/.cache; config, creds, and manifest.json live in ~/.config.</p>
                     </div>
                     <div class="btn-row wrap">
                       <button type="button" id="cc-run-doctor" class="btn btn-sm btn-primary" data-tip-title="Run System Doctor" data-tip-inline="Checks binary install, directory permissions, Root CA trust, firewall backend, DNS sidecar, sharkd, AI config, and active listeners.">Run Doctor</button>
                       <button type="button" id="cc-run-doctor-probe" class="btn btn-sm" data-tip-title="Doctor + Live AI Probe" data-tip-inline="Runs full System Doctor plus live network probes against enabled AI providers.">Doctor + AI Probe</button>
-                      <button type="button" id="cc-doctor-fix" class="btn btn-sm" data-tip-title="Fix Manifest Drift" data-tip-inline="Drops stale manifest.json records for items removed or reverted externally without touching host files (same as ggate doctor --fix).">Fix Manifest Drift</button>
+                      <button type="button" id="cc-doctor-fix" class="btn btn-sm" data-tip-title="Fix Manifest Drift" data-tip-inline="Drops stale manifest.json records for items removed or reverted externally without touching host files (same as gtap doctor --fix).">Fix Manifest Drift</button>
                       <button type="button" id="cc-rollback" class="btn btn-sm" data-tip-title="Rollback Runtime Alterations" data-tip-inline="Reverts active runtime host changes tracked in manifest.json without removing your binary or Root CA.">Rollback Runtime</button>
                       <button type="button" id="cc-clean-cache" class="btn btn-sm btn-danger-ghost" data-tip-title="Clean Ephemeral Cache" data-tip-inline="Deletes temporary logs, PCAP captures, backups, and archived flows in ~/.cache.">Clean Cache</button>
                     </div>
@@ -1407,7 +1412,7 @@
                 <div class="card-head">
                   <div>
                     <h2 class="card-title">Protect File or Folder (Opaque-UID Picker)</h2>
-                    <p class="subtle">Browse safe user folders or drives by ephemeral in-memory UID handles (never raw paths). Clicking Apply invokes your OS root/admin privilege prompt (Polkit / macOS Admin / Windows UAC). Live file approvals stay isolated on <code>:8091</code> or <code>ggate vault watch</code>.</p>
+                    <p class="subtle">Browse safe user folders or drives by ephemeral in-memory UID handles (never raw paths). Clicking Apply invokes your OS root/admin privilege prompt (Polkit / macOS Admin / Windows UAC). Live file approvals stay isolated on <code>:8091</code> or <code>gtap vault watch</code>.</p>
                   </div>
                   <div class="toolbar-actions">
                     <button type="button" id="btn-vault-picker-roots" class="btn btn-sm">Roots</button>
@@ -1439,7 +1444,7 @@
                 <div class="card-head">
                   <div>
                     <h2 class="card-title">Protected Files &amp; Folders</h2>
-                    <p class="subtle">Live status reported over read-only <code>observe.sock</code>. Use <code>ggate vault unprotect &lt;id&gt;</code> (elevated CLI) to unlock and restore plaintext.</p>
+                    <p class="subtle">Live status reported over read-only <code>observe.sock</code>. Use <code>gtap vault unprotect &lt;id&gt;</code> (elevated CLI) to unlock and restore plaintext.</p>
                   </div>
                   <span id="vault-backend-badge" class="badge badge-accent mono">stopped</span>
                 </div>
@@ -1486,7 +1491,7 @@
                 <div class="card-head">
                   <div>
                     <h2 class="card-title">Active Leases &amp; Persistent SHA-256 Rules (Read-Only)</h2>
-                    <p class="subtle">To approve pending requests or revoke leases/rules, run <code>ggate vault panel</code> (isolated <code>:8091</code> console) or <code>ggate vault watch</code> (headless terminal).</p>
+                    <p class="subtle">To approve pending requests or revoke leases/rules, run <code>gtap vault panel</code> (isolated <code>:8091</code> console) or <code>gtap vault watch</code> (headless terminal).</p>
                   </div>
                 </div>
                 <div class="table-wrap-auto">
@@ -1509,7 +1514,7 @@
                   <section class="card panel-card">
                     <div class="card-head">
                       <div>
-                        <h2 id="about-title" class="card-title">Glassgate</h2>
+                        <h2 id="about-title" class="card-title">Glasstap</h2>
                         <p id="about-tagline" class="subtle"></p>
                       </div>
                       <span id="about-version-pill" class="badge badge-accent mono">v0.1.0</span>
@@ -1529,15 +1534,15 @@
                     <div class="step-list mt-12">
                       <div class="step-item">
                         <div class="step-label"><span class="step-num">1</span><span>Upgrade from GitHub Releases (SHA-256 verified)</span></div>
-                        <div class="cmd-box"><code id="about-cmd-upgrade">ggate update</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-upgrade">Copy</button></div>
+                        <div class="cmd-box"><code id="about-cmd-upgrade">gtap update</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-upgrade">Copy</button></div>
                       </div>
                       <div class="step-item">
                         <div class="step-label"><span class="step-num">2</span><span>Check only via CLI</span></div>
-                        <div class="cmd-box"><code id="about-cmd-check">ggate update --check</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-check">Copy</button></div>
+                        <div class="cmd-box"><code id="about-cmd-check">gtap update --check</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-check">Copy</button></div>
                       </div>
                       <div class="step-item">
                         <div class="step-label"><span class="step-num">3</span><span>Upgrade in-place from a local build</span></div>
-                        <div class="cmd-box"><code id="about-cmd-local">ggate update --from-local ./target/release/glassgate</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-local">Copy</button></div>
+                        <div class="cmd-box"><code id="about-cmd-local">gtap update --from-local ./target/release/glasstap</code><button type="button" class="btn btn-xs copy-path-btn" data-copy-target="about-cmd-local">Copy</button></div>
                       </div>
                     </div>
                   </section>

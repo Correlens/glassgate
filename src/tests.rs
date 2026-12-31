@@ -167,7 +167,7 @@ fn test_privilege_sanitization_polkit_and_doctor() {
     );
 
     // Polkit policy generation & XML safety
-    let xml = render_polkit_policy(&cfg, Path::new("/usr/local/bin/glassgate")).unwrap();
+    let xml = render_polkit_policy(&cfg, Path::new("/usr/local/bin/glasstap")).unwrap();
     assert!(xml.contains(&format!("io.{}.privileged", cfg.brand.slug)));
     assert!(xml.contains("auth_admin_keep"));
 
@@ -295,7 +295,7 @@ fn test_policy_preview_block_path_diff() {
         None,
         1000,
         Some("/v1/metrics"),
-        "ggate",
+        "gtap",
     )
     .unwrap();
     assert!(prev.new_yaml.contains("/v1/metrics"));
@@ -311,7 +311,7 @@ fn test_policy_preview_block_path_diff() {
         None,
         1000,
         None,
-        "ggate",
+        "gtap",
     )
     .unwrap();
     assert_eq!(global_prev.service, "global");
@@ -347,7 +347,7 @@ fn test_policy_preview_block_path_diff() {
         None,
         1000,
         None,
-        "ggate",
+        "gtap",
     )
     .unwrap();
     assert_eq!(qa_prev.service, "qa");
@@ -487,7 +487,7 @@ fn test_nftables_ruleset_and_ca_minting() {
     assert!(s2[0] > 0 && s2[0] <= 0x7f);
 
     // Leaf certs must include AuthorityKeyIdentifier so OpenSSL/Node can
-    // disambiguate when two Glassgate CAs (e.g. container CA + host CA)
+    // disambiguate when two Glasstap CAs (e.g. container CA + host CA)
     // share the exact same Subject DN inside one ca-certificates.crt bundle.
     let paths_b = temp_paths();
     let ca_b = CaAuthority::load_or_generate(&paths_b, &Brand::default()).unwrap();
@@ -917,7 +917,7 @@ async fn test_live_https_mitm_find_and_block_and_alt_svc_strip() {
     let supervisor = ProxySupervisor::new(ctx.clone());
     supervisor.start().await.unwrap();
 
-    // Build real TLS client trusting Glassgate's CA (just like Brave/Firefox)
+    // Build real TLS client trusting Glasstap's CA (just like Brave/Firefox)
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(ca.ca_cert_der().to_vec())).unwrap();
     let mut cli_tls_cfg = rustls::ClientConfig::builder()
@@ -1416,7 +1416,7 @@ fn test_cli_rewrites_list_target_formatting() {
         pattern: "LOCAL_418_DEMO".into(),
         local_response: Some(LocalResponse {
             status: 418,
-            headers: vec![("x-glassgate-local".into(), "v052".into())],
+            headers: vec![("x-glasstap-local".into(), "v052".into())],
             body: r#"{"local":"ok"}"#.into(),
         }),
         ..RewriteRule::default()
@@ -1612,7 +1612,7 @@ async fn test_cli_rewrites_add_live_reloads_running_daemon() {
             block: false,
             sinkhole: false,
             status: Some(418),
-            headers: vec!["X-Glassgate-Local: v052".into()],
+            headers: vec!["X-Glasstap-Local: v052".into()],
             body: Some(r#"{"local":"ok"}"#.into()),
             body_file: None,
             pattern: "LOCAL_418_DEMO".into(),
@@ -1667,7 +1667,7 @@ async fn test_cli_rewrites_add_live_reloads_running_daemon() {
     s2.read_to_end(&mut buf2).await.unwrap();
     let txt2 = String::from_utf8_lossy(&buf2);
     assert!(txt2.contains("418"), "respond 418 did not apply live: {txt2}");
-    assert!(txt2.to_ascii_lowercase().contains("x-glassgate-local: v052"), "missing custom header: {txt2}");
+    assert!(txt2.to_ascii_lowercase().contains("x-glasstap-local: v052"), "missing custom header: {txt2}");
     assert!(txt2.contains(r#"{"local":"ok"}"#), "missing custom body: {txt2}");
 
     // 3. Block rule applies immediately without restart
@@ -1821,7 +1821,7 @@ fn test_custom_intercept_ports_and_burp_all_ports_firewall() {
     assert!(parse_port_list("99999").is_err());
     assert!(parse_port_list("abc").is_err());
 
-    // Custom target ports exclude Glassgate's own transparent listener to avoid self-loops
+    // Custom target ports exclude Glasstap's own transparent listener to avoid self-loops
     let mut cfg = AppConfig::default();
     cfg.transparent_port = 8443;
     cfg.transparent_ports = vec![80, 443, 8443, 9443, 50051];
@@ -1844,7 +1844,7 @@ fn test_custom_intercept_ports_and_burp_all_ports_firewall() {
 
     // iptables own-port loop exemption must also be scoped to LOCAL destinations
     for port in cfg.own_listen_ports() {
-        let args = crate::host::firewall::iptables_own_port_return_args("GLASSGATE", port);
+        let args = crate::host::firewall::iptables_own_port_return_args("GLASSTAP", port);
         assert!(args.windows(2).any(|w| w == ["-m", "addrtype"]));
         assert!(args.windows(2).any(|w| w == ["--dst-type", "LOCAL"]));
         assert!(args.windows(2).any(|w| w == ["--dport", &port.to_string()]));
@@ -1927,7 +1927,7 @@ async fn test_websocket_101_mitm_and_passthrough_resilience() {
     let ssh_port = ssh_up.local_addr().unwrap().port();
     tokio::spawn(async move {
         if let Ok((mut s, _)) = ssh_up.accept().await {
-            let _ = s.write_all(b"SSH-2.0-GlassgateTest_1.0\r\n").await;
+            let _ = s.write_all(b"SSH-2.0-GlasstapTest_1.0\r\n").await;
             let mut reply = [0u8; 64];
             if let Ok(n) = s.read(&mut reply).await {
                 let _ = s.write_all(&reply[..n]).await;
@@ -2019,7 +2019,7 @@ async fn test_websocket_101_mitm_and_passthrough_resilience() {
         .await
         .expect("SSH banner timed out")
         .unwrap();
-    assert_eq!(&banner[..bn], b"SSH-2.0-GlassgateTest_1.0\r\n");
+    assert_eq!(&banner[..bn], b"SSH-2.0-GlasstapTest_1.0\r\n");
     drop(s5);
 
     // C) Blast malformed garbage bytes at HTTP & SOCKS5 -> daemon must NOT crash
@@ -2329,11 +2329,11 @@ fn test_ai_secret_resolution_redaction_and_masking() {
     assert!(lit.env_var.is_none());
 
     // Env var reference forms ($VAR, ${VAR}, env:VAR)
-    let missing = resolve_secret_spec("$GLASSGATE_DEFINITELY_UNSET_VAR_XYZ", None);
+    let missing = resolve_secret_spec("$GLASSTAP_DEFINITELY_UNSET_VAR_XYZ", None);
     assert!(missing.value.is_none());
     assert_eq!(
         missing.env_var.as_deref(),
-        Some("GLASSGATE_DEFINITELY_UNSET_VAR_XYZ")
+        Some("GLASSTAP_DEFINITELY_UNSET_VAR_XYZ")
     );
 
     let braced = resolve_secret_spec("${PATH}", None);
@@ -3148,7 +3148,7 @@ fn test_browser_nss_ca_discovery_install_uninstall_and_manifest() {
     assert!(!st_missing.certutil_install_cmd.is_empty());
 
     if let Some(cu) = detect_certutil() {
-        let slug = "test-glassgate";
+        let slug = "test-glasstap";
         let (installed, warns) = install_browser_nss_ca_in_home(
             &ca.cert_path,
             slug,
@@ -3297,7 +3297,7 @@ async fn test_match_and_replace_url_headers_req_body_and_gzip_resp_body_e2e() {
             part: "headers".into(),
             match_type: "regex".into(),
             pattern: r"user-agent:\s*legacy-client/\S+".into(),
-            replacement: "user-agent: glassgate-rewritten/2.0".into(),
+            replacement: "user-agent: glasstap-rewritten/2.0".into(),
             case_sensitive: false,
             max_replacements: 1,
             process: String::new(),
@@ -3409,7 +3409,7 @@ async fn test_match_and_replace_url_headers_req_body_and_gzip_resp_body_e2e() {
     std::io::Read::read_to_string(&mut dec, &mut decoded).unwrap();
     let json_val: serde_json::Value = serde_json::from_str(&decoded).unwrap();
     assert_eq!(json_val["seen_path"], "/v1/chat?trace=1");
-    assert_eq!(json_val["seen_ua"], "glassgate-rewritten/2.0");
+    assert_eq!(json_val["seen_ua"], "glasstap-rewritten/2.0");
     assert_eq!(json_val["seen_body"], r#"{"model":"swe-2-flash(medium)"}"#);
     assert_eq!(json_val["showNotice"], false);
 
@@ -4189,8 +4189,8 @@ async fn test_phase2_sharkd_synthetic_pcap_cleanup_protos_and_graceful_fallback(
 
     // 1. Custom .proto directory discovery & Wireshark config preparation
     std::fs::write(
-        paths.protos_dir.join("glassgate_demo.proto"),
-        "syntax = \"proto3\";\npackage glassgate.demo;\nmessage Ping { string note = 1; }\n",
+        paths.protos_dir.join("glasstap_demo.proto"),
+        "syntax = \"proto3\";\npackage glasstap.demo;\nmessage Ping { string note = 1; }\n",
     )
     .unwrap();
 
@@ -4199,7 +4199,7 @@ async fn test_phase2_sharkd_synthetic_pcap_cleanup_protos_and_graceful_fallback(
         Some(paths.protos_dir.clone()),
     );
     let protos = bridge.list_proto_files();
-    assert_eq!(protos, vec!["glassgate_demo.proto"]);
+    assert_eq!(protos, vec!["glasstap_demo.proto"]);
 
     let xdg_dir = bridge
         .prepare_wireshark_config_dir()
@@ -4305,7 +4305,7 @@ async fn test_phase2_sharkd_synthetic_pcap_cleanup_protos_and_graceful_fallback(
         assert_eq!(v2["available"], true);
         assert!(v1["frame_count"].as_u64().unwrap() >= 5);
         assert!(!v1["frames"].as_array().unwrap().is_empty());
-        assert_eq!(v1["loaded_protos"][0], "glassgate_demo.proto");
+        assert_eq!(v1["loaded_protos"][0], "glasstap_demo.proto");
         // Verify zero leftover temporary .pcap files
         let leftovers: Vec<_> = std::fs::read_dir(&eph_dir)
             .unwrap()
@@ -4614,7 +4614,7 @@ fn test_phase2_tier1_dissectors_fixtures_sub_ms_and_fuzz_safety() {
         &DissectionInput {
             method: "POST",
             host: "github.com",
-            path: "/Correlens/glassgate.git/git-upload-pack",
+            path: "/Correlens/glasstap.git/git-upload-pack",
             req_headers: &[],
             req_content_type: "application/x-git-upload-pack-request",
             req_body: git_req,
@@ -5745,7 +5745,7 @@ fn test_updater_elf_macho_and_cross_os_manifest_alterations() {
     m.upsert(
         "launchd:test",
         AlterationKind::LaunchdPlist,
-        "/tmp/io.glassgate.plist",
+        "/tmp/io.glasstap.plist",
         false,
         Default::default(),
     );
@@ -5777,16 +5777,16 @@ fn test_router_cli_args_and_env_parsing() {
 
     let _guard = ENV_LOCK.lock().unwrap();
     let keys = vec![
-        "GLASSGATE_LISTEN_TRANSPARENT",
-        "GLASSGATE_CA_DIR",
-        "GLASSGATE_FLOWS_JSONL",
-        "GLASSGATE_IGNORE_HOSTS",
-        "GLASSGATE_UPSTREAM_CLIENT_CERTS",
-        "GLASSGATE_TLS_FAIL_THRESHOLD",
-        "GLASSGATE_DNS_LISTEN",
-        "GLASSGATE_UPSTREAM_INSECURE",
-        "GLASSGATE_RAW_TCP",
-        "GLASSGATE_HTTP_ONLY",
+        "GLASSTAP_LISTEN_TRANSPARENT",
+        "GLASSTAP_CA_DIR",
+        "GLASSTAP_FLOWS_JSONL",
+        "GLASSTAP_IGNORE_HOSTS",
+        "GLASSTAP_UPSTREAM_CLIENT_CERTS",
+        "GLASSTAP_TLS_FAIL_THRESHOLD",
+        "GLASSTAP_DNS_LISTEN",
+        "GLASSTAP_UPSTREAM_INSECURE",
+        "GLASSTAP_RAW_TCP",
+        "GLASSTAP_HTTP_ONLY",
     ];
     let _reset = EnvReset(keys.clone());
     for k in &keys {
@@ -5794,10 +5794,10 @@ fn test_router_cli_args_and_env_parsing() {
     }
 
     // 1. Defaults via `router` subcommand
-    let args_default = parse_router_cli_from(["glassgate", "router"]).unwrap();
+    let args_default = parse_router_cli_from(["glasstap", "router"]).unwrap();
     let cfg_default = RouterConfig::from_args(args_default).unwrap();
     assert_eq!(cfg_default.listen_transparent, "0.0.0.0:8080".parse().unwrap());
-    assert_eq!(cfg_default.ca_dir, PathBuf::from("/glassgate-ca"));
+    assert_eq!(cfg_default.ca_dir, PathBuf::from("/glasstap-ca"));
     assert_eq!(cfg_default.flows_jsonl, PathBuf::from("/captures/flows.jsonl"));
     assert!(cfg_default.ignore_hosts.is_empty());
     assert!(cfg_default.upstream_client_certs.is_empty());
@@ -5808,7 +5808,7 @@ fn test_router_cli_args_and_env_parsing() {
 
     // 2. Explicit CLI flags via `--router-mode` alias
     let args_cli = parse_router_cli_from([
-        "glassgate",
+        "glasstap",
         "--router-mode",
         "--listen-transparent",
         "127.0.0.1:9443",
@@ -5851,24 +5851,24 @@ fn test_router_cli_args_and_env_parsing() {
 
     // 3. Env variable configuration
     unsafe {
-        std::env::set_var("GLASSGATE_LISTEN_TRANSPARENT", "0.0.0.0:18080");
-        std::env::set_var("GLASSGATE_CA_DIR", "/var/lib/glassgate-ca");
-        std::env::set_var("GLASSGATE_FLOWS_JSONL", "/var/captures/flows.jsonl");
-        std::env::set_var("GLASSGATE_IGNORE_HOSTS", "alpha.local,beta.local");
+        std::env::set_var("GLASSTAP_LISTEN_TRANSPARENT", "0.0.0.0:18080");
+        std::env::set_var("GLASSTAP_CA_DIR", "/var/lib/glasstap-ca");
+        std::env::set_var("GLASSTAP_FLOWS_JSONL", "/var/captures/flows.jsonl");
+        std::env::set_var("GLASSTAP_IGNORE_HOSTS", "alpha.local,beta.local");
         std::env::set_var(
-            "GLASSGATE_UPSTREAM_CLIENT_CERTS",
+            "GLASSTAP_UPSTREAM_CLIENT_CERTS",
             "*.internal.example=/certs/client.crt.pem:/certs/client.key.pem",
         );
-        std::env::set_var("GLASSGATE_TLS_FAIL_THRESHOLD", "7");
-        std::env::set_var("GLASSGATE_DNS_LISTEN", "0.0.0.0:53");
-        std::env::set_var("GLASSGATE_UPSTREAM_INSECURE", "1");
-        std::env::set_var("GLASSGATE_RAW_TCP", "1");
-        std::env::set_var("GLASSGATE_HTTP_ONLY", "0");
+        std::env::set_var("GLASSTAP_TLS_FAIL_THRESHOLD", "7");
+        std::env::set_var("GLASSTAP_DNS_LISTEN", "0.0.0.0:53");
+        std::env::set_var("GLASSTAP_UPSTREAM_INSECURE", "1");
+        std::env::set_var("GLASSTAP_RAW_TCP", "1");
+        std::env::set_var("GLASSTAP_HTTP_ONLY", "0");
     }
-    let args_env = parse_router_cli_from(["glassgate", "router"]).unwrap();
+    let args_env = parse_router_cli_from(["glasstap", "router"]).unwrap();
     let cfg_env = RouterConfig::from_args(args_env).unwrap();
     assert_eq!(cfg_env.listen_transparent, "0.0.0.0:18080".parse().unwrap());
-    assert_eq!(cfg_env.ca_dir, PathBuf::from("/var/lib/glassgate-ca"));
+    assert_eq!(cfg_env.ca_dir, PathBuf::from("/var/lib/glasstap-ca"));
     assert_eq!(cfg_env.flows_jsonl, PathBuf::from("/var/captures/flows.jsonl"));
     assert_eq!(cfg_env.ignore_hosts, vec!["alpha.local", "beta.local"]);
     assert_eq!(
@@ -5888,7 +5888,7 @@ fn test_router_cli_args_and_env_parsing() {
 #[test]
 fn test_router_ca_dual_file_emission_and_reload() {
     let base = std::env::temp_dir().join(format!("gg-router-ca-{}", Uuid::new_v4().simple()));
-    let ca_dir = base.join("glassgate-ca");
+    let ca_dir = base.join("glasstap-ca");
     let brand = Brand::default();
 
     let ca1 = CaAuthority::load_or_generate_in_dir(&ca_dir, &brand).unwrap();
@@ -6660,7 +6660,7 @@ services:
         None,
         1000,
         None,
-        "ggate",
+        "gtap",
     )
     .unwrap();
     assert!(prev.new_yaml.contains("metrics.googleapis.com"));
@@ -7188,8 +7188,8 @@ async fn test_mcp_server_jsonrpc_boundary_isolation_and_llms_txt() {
     let llms_bytes = res_llms.into_body().collect().await.unwrap().to_bytes();
     let llms_txt = String::from_utf8_lossy(&llms_bytes);
     assert!(llms_txt.contains("/skill.md") && llms_txt.contains("/mcp"));
-    assert!(llms_txt.contains("skills/glassgate.md"));
-    assert!(llms_txt.contains("ggate token mcp"));
+    assert!(llms_txt.contains("skills/glasstap.md"));
+    assert!(llms_txt.contains("gtap token mcp"));
 
     // 2. Unauthenticated /mcp must return 401
     let res_unauth = app
@@ -7956,7 +7956,7 @@ async fn test_self_ui_port_loop_guard_ws_origin_host_rebinding_and_semver_update
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
-    // 1. Replay/control guard must block Glassgate's own Web UI / MCP port (:8090) while keeping proxy browser access intact
+    // 1. Replay/control guard must block Glasstap's own Web UI / MCP port (:8090) while keeping proxy browser access intact
     let cfg = AppConfig {
         ui_port: 8090,
         http_proxy_port: 8080,
@@ -8306,7 +8306,7 @@ fn test_upstream_root_store_excludes_own_ca_der() {
         build_upstream_root_store, clear_own_ca_ders_for_test, is_own_ca_der, register_own_ca_der,
     };
 
-    let fake_der = b"glassgate-test-own-ca-der-bytes-unique-99";
+    let fake_der = b"glasstap-test-own-ca-der-bytes-unique-99";
     register_own_ca_der(fake_der);
     assert!(is_own_ca_der(fake_der));
 
@@ -8325,7 +8325,7 @@ fn test_upstream_root_store_excludes_own_ca_der() {
         "CaAuthority::finish_init must register own CA DER for exclusion"
     );
 
-    // Passing Glassgate's own ca.crt as extra_ca_file MUST NOT trust it upstream
+    // Passing Glasstap's own ca.crt as extra_ca_file MUST NOT trust it upstream
     let before_len = build_upstream_root_store(None, None).len();
     let after_len = build_upstream_root_store(Some(&paths.ca_cert), None).len();
     assert_eq!(
@@ -8341,27 +8341,27 @@ fn test_upstream_root_store_excludes_own_ca_der() {
 #[test]
 fn test_mcp_snippet_formats_and_cli_regressions() {
     let mcp_json =
-        crate::build_mcp_snippet("glassgate", "http://127.0.0.1:8090/mcp", "tok", "mcp-json")
+        crate::build_mcp_snippet("glasstap", "http://127.0.0.1:8090/mcp", "tok", "mcp-json")
             .unwrap();
-    assert_eq!(mcp_json["mcpServers"]["glassgate"]["type"], "http");
+    assert_eq!(mcp_json["mcpServers"]["glasstap"]["type"], "http");
     assert_eq!(
-        mcp_json["mcpServers"]["glassgate"]["headers"]["Authorization"],
+        mcp_json["mcpServers"]["glasstap"]["headers"]["Authorization"],
         "Bearer tok"
     );
 
-    let oc = crate::build_mcp_snippet("glassgate", "http://127.0.0.1:8090/mcp", "tok", "opencode")
+    let oc = crate::build_mcp_snippet("glasstap", "http://127.0.0.1:8090/mcp", "tok", "opencode")
         .unwrap();
-    assert_eq!(oc["mcp"]["glassgate"]["type"], "remote");
+    assert_eq!(oc["mcp"]["glasstap"]["type"], "remote");
     assert_eq!(
-        oc["mcp"]["glassgate"]["url"],
+        oc["mcp"]["glasstap"]["url"],
         "http://127.0.0.1:8090/mcp"
     );
     assert_eq!(
-        oc["mcp"]["glassgate"]["headers"]["Authorization"],
+        oc["mcp"]["glasstap"]["headers"]["Authorization"],
         "Bearer tok"
     );
     assert!(
-        crate::build_mcp_snippet("glassgate", "http://127.0.0.1:8090/mcp", "tok", "bad").is_err()
+        crate::build_mcp_snippet("glasstap", "http://127.0.0.1:8090/mcp", "tok", "bad").is_err()
     );
 
     // Default decision config must use a valid real model + 45s timeout for reasoning models
@@ -8370,11 +8370,11 @@ fn test_mcp_snippet_formats_and_cli_regressions() {
     assert_eq!(ai_cfg.decision.timeout_secs, 45);
 
     // CLI parser must accept panel, token mcp --format opencode, rewrites add --action respond, ai llm/decision set
-    assert!(crate::parse_cli_from(["ggate", "panel", "--no-open"]).is_ok());
-    assert!(crate::parse_cli_from(["ggate", "token", "mcp", "--format", "opencode"]).is_ok());
+    assert!(crate::parse_cli_from(["gtap", "panel", "--no-open"]).is_ok());
+    assert!(crate::parse_cli_from(["gtap", "token", "mcp", "--format", "opencode"]).is_ok());
     assert!(
         crate::parse_cli_from([
-            "ggate",
+            "gtap",
             "rewrites",
             "add",
             "--action",
@@ -8392,7 +8392,7 @@ fn test_mcp_snippet_formats_and_cli_regressions() {
     );
     assert!(
         crate::parse_cli_from([
-            "ggate",
+            "gtap",
             "ai",
             "llm",
             "set",
@@ -8406,7 +8406,7 @@ fn test_mcp_snippet_formats_and_cli_regressions() {
     );
     assert!(
         crate::parse_cli_from([
-            "ggate",
+            "gtap",
             "ai",
             "decision",
             "set",
@@ -8762,7 +8762,7 @@ async fn test_c02_c03_l04_proxy_blocks_ui_port_ipv4_mapped_v6_ai_rebinding_and_w
             &self_ports,
         )
         .is_none(),
-        "explicit local non-Glassgate gateway port (e.g. Ollama/CLIProxyAPI) must stay allowed"
+        "explicit local non-Glasstap gateway port (e.g. Ollama/CLIProxyAPI) must stay allowed"
     );
 
     let pol: EgressPolicy = serde_saphyr::from_str(DEFAULT_POLICY_YAML).unwrap();
@@ -8981,9 +8981,9 @@ async fn test_c05_c06_readonly_config_unwritable_dir_invalid_replay_b64_and_bran
     let paths = temp_paths();
     paths.ensure_dirs().unwrap();
 
-    // 1. Legacy config.yaml with default slug "glassgate" and stale repository URL must normalize to DEFAULT_REPOSITORY
+    // 1. Legacy config.yaml with default slug "glasstap" and stale repository URL must normalize to DEFAULT_REPOSITORY
     let mut legacy_cfg = AppConfig::default();
-    legacy_cfg.brand.repository = "https://example.invalid/old/glassgate".into();
+    legacy_cfg.brand.repository = "https://example.invalid/old/glasstap".into();
     save_config(&legacy_cfg, &paths.config_file).unwrap();
     let (loaded, _) = load_or_init_config(
         Some(&paths.config_file),
@@ -8994,7 +8994,7 @@ async fn test_c05_c06_readonly_config_unwritable_dir_invalid_replay_b64_and_bran
     assert_eq!(
         loaded.brand.repository,
         crate::brand::DEFAULT_REPOSITORY,
-        "default glassgate slug must normalize stale repository URL to DEFAULT_REPOSITORY"
+        "default glasstap slug must normalize stale repository URL to DEFAULT_REPOSITORY"
     );
 
     // Custom white-label fork slug must preserve its own repository URL
@@ -10593,7 +10593,7 @@ async fn test_transparent_tls_passthrough_ignore_hosts_session_and_modes() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let paths = temp_paths();
 
-    // Upstream HTTPS server with its own self-signed cert (NOT signed by Glassgate's MITM CA)
+    // Upstream HTTPS server with its own self-signed cert (NOT signed by Glasstap's MITM CA)
     let up_cert = rcgen::generate_simple_self_signed(vec![
         "allowed.example.test".to_string(),
         "blocked.example.test".to_string(),
@@ -10963,7 +10963,7 @@ fn test_container_ca_install_and_doctor_with_and_without_os_trust_store() {
     let doc_container_installed = evaluate_os_ca_doctor_check(
         &ca.cert_path,
         true,
-        Some("/usr/local/share/ca-certificates/glassgate-ca.crt"),
+        Some("/usr/local/share/ca-certificates/glasstap-ca.crt"),
         true,
         true,
         &cfg.brand.cli_alias,
@@ -11032,13 +11032,13 @@ async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
     }
 
     let (os, arch) = current_release_os_arch().unwrap();
-    let asset_name = format!("glassgate-v99.0.1-{os}-{arch}.tar.gz");
+    let asset_name = format!("glasstap-v99.0.1-{os}-{arch}.tar.gz");
     let sha_name = format!("{asset_name}.sha256");
-    let elf_payload = b"\x7fELF\x02\x01\x01\x00mock-upgraded-glassgate-v99.0.1".to_vec();
+    let elf_payload = b"\x7fELF\x02\x01\x01\x00mock-upgraded-glasstap-v99.0.1".to_vec();
     let archive_bytes = build_tar_gz(&[
         ("../evil-escape", b"ignored"),
         ("LICENSE", b"Apache-2.0\n"),
-        ("glassgate", &elf_payload),
+        ("glasstap", &elf_payload),
     ]);
     let good_sha = hex::encode(digest::digest(&digest::SHA256, &archive_bytes).as_ref());
     let good_sha_body = format!("{good_sha}  {asset_name}\n");
@@ -11049,7 +11049,7 @@ async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
         parse_sha256_checksum(&good_sha_body, &asset_name).unwrap(),
         good_sha
     );
-    let extracted = extract_binary_from_tar_gz(&archive_bytes, "glassgate").unwrap();
+    let extracted = extract_binary_from_tar_gz(&archive_bytes, "glasstap").unwrap();
     assert_eq!(extracted, elf_payload);
 
     // CDN listener on 127.0.0.1 (host "localhost" -> distinct host from "127.0.0.1" for cross-origin test!)
@@ -11095,7 +11095,7 @@ async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
 
     let api_app = axum::Router::new()
         .route(
-            "/repos/Correlens/glassgate/releases/latest",
+            "/repos/Correlens/glasstap/releases/latest",
             get(move |headers: HeaderMap| {
                 let seen = api_auth_ref.clone();
                 let an = asset_name_cl.clone();
@@ -11110,7 +11110,7 @@ async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
                     seen.lock().unwrap().push(auth);
                     axum::Json(serde_json::json!({
                         "tag_name": "v99.0.1",
-                        "html_url": "https://github.com/Correlens/glassgate/releases/tag/v99.0.1",
+                        "html_url": "https://github.com/Correlens/glasstap/releases/tag/v99.0.1",
                         "assets": [
                             { "name": an, "browser_download_url": au },
                             { "name": sn, "browser_download_url": su }
@@ -11153,9 +11153,9 @@ async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
 
     let paths = temp_paths();
     let base = paths.config_dir.parent().unwrap().to_path_buf();
-    let target_bin = base.join("bin/glassgate");
+    let target_bin = base.join("bin/glasstap");
     std::fs::create_dir_all(target_bin.parent().unwrap()).unwrap();
-    let original_bytes = b"\x7fELF\x02\x01\x01\x00old-glassgate-binary".to_vec();
+    let original_bytes = b"\x7fELF\x02\x01\x01\x00old-glasstap-binary".to_vec();
     std::fs::write(&target_bin, &original_bytes).unwrap();
 
     let mut cfg = AppConfig::default();
@@ -11338,7 +11338,7 @@ services:
         Some("203.0.113.5"),
         0,
         None,
-        "ggate",
+        "gtap",
     )
     .unwrap();
     assert_eq!(prev_net.service, "global");
@@ -11367,7 +11367,7 @@ services:
         None,
         1000,
         None,
-        "ggate",
+        "gtap",
     )
     .unwrap();
     let parsed_unblk: EgressPolicy = serde_saphyr::from_str(&prev_unblk.new_yaml).unwrap();
@@ -11397,7 +11397,7 @@ services:
         None,
         0,
         None,
-        "ggate",
+        "gtap",
     )
     .unwrap();
     let parsed_v6: EgressPolicy = serde_saphyr::from_str(&prev_v6.new_yaml).unwrap();
@@ -11465,6 +11465,7 @@ async fn test_vault_rejects_ui_token_and_non_root_admin_sock() {
     let auth = Arc::new(VaultAuthManager::new());
     let (shutdown_tx, _) = tokio::sync::watch::channel(false);
     let (reload_tx, _) = tokio::sync::mpsc::channel(4);
+    let (unmount_tx, _) = tokio::sync::mpsc::channel(4);
     let ctrl = Arc::new(VaultControlContext {
         store,
         auth: Arc::clone(&auth),
@@ -11474,6 +11475,7 @@ async fn test_vault_rejects_ui_token_and_non_root_admin_sock() {
         backend: "linux-fuse3".to_string(),
         shutdown_tx,
         reload_tx,
+        unmount_tx,
     });
 
     // 1. :8091 rejects Plane 1 ui.token (unrelated 64-hex token) with 401.
@@ -11602,7 +11604,7 @@ async fn test_vault_nfs_rejects_unprivileged_peer_port() {
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("alpha.txt"), b"hello-nfs-vault").unwrap();
 
-    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, false)
+    let meta = protect_directory(&target, &paths, None, "glasstap", VaultMode::ReadWrite, false)
         .unwrap();
     let vaults = Arc::new(dashmap::DashMap::new());
     vaults.insert(meta.id.clone(), meta.clone());
@@ -11714,7 +11716,7 @@ async fn test_vault_rule_sha256_mismatch_and_interpreter_guard() {
     let target = base.join("secrets");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join(".env"), b"SECRET=1").unwrap();
-    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, false).unwrap();
+    let meta = protect_directory(&target, &paths, None, "glasstap", VaultMode::ReadWrite, false).unwrap();
     let store = Arc::new(VaultStore::open(&paths, Duration::from_millis(250)).unwrap());
 
     // 1. Interpreter guard blocks bash/python3/cat persistent allow unless forced.
@@ -11803,7 +11805,7 @@ fn test_vault_path_normalization_hardlink_and_symlink_defenses() {
     fs::hard_link(&secret, &external_hl).unwrap();
     assert_eq!(fs::metadata(&secret).unwrap().ino(), fs::metadata(&external_hl).unwrap().ino());
 
-    let meta = protect_target(&dir, &paths, None, "glassgate", VaultMode::ReadWrite, false, false).unwrap();
+    let meta = protect_target(&dir, &paths, None, "glasstap", VaultMode::ReadWrite, false, false).unwrap();
     let backing_file = meta.backing_data_dir.join("key.pem");
     assert_ne!(
         fs::metadata(&backing_file).unwrap().ino(),
@@ -11826,10 +11828,10 @@ fn test_vault_path_normalization_hardlink_and_symlink_defenses() {
     fs::create_dir_all(&sf_dir).unwrap();
     let env_file = sf_dir.join(".env");
     fs::write(&env_file, b"API_KEY=single-file-secret\n").unwrap();
-    let sf_meta = protect_target(&env_file, &paths, None, "glassgate", VaultMode::ReadWrite, false, false).unwrap();
+    let sf_meta = protect_target(&env_file, &paths, None, "glasstap", VaultMode::ReadWrite, false, false).unwrap();
     assert!(sf_meta.is_single_file());
     assert!(fs::symlink_metadata(&env_file).unwrap().file_type().is_symlink());
-    unprotect_directory(&sf_meta.id, &paths, None, "glassgate").unwrap();
+    unprotect_directory(&sf_meta.id, &paths, None, "glasstap").unwrap();
     assert!(fs::symlink_metadata(&env_file).unwrap().file_type().is_file());
     assert_eq!(fs::read(&env_file).unwrap(), b"API_KEY=single-file-secret\n");
 
@@ -11846,7 +11848,7 @@ async fn test_vault_audit_trail_and_eviction() {
     let target = base.join("audit-dir");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("data.txt"), b"payload").unwrap();
-    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, false).unwrap();
+    let meta = protect_directory(&target, &paths, None, "glasstap", VaultMode::ReadWrite, false).unwrap();
     let store = Arc::new(VaultStore::open(&paths, Duration::from_millis(120)).unwrap());
 
     // 1. Timeout fails closed and logs AuditOutcome::Timeout.
@@ -11906,7 +11908,7 @@ async fn test_vault_observe_sock_readonly_and_dlp_no_secret_leak() {
     assert!(tags.iter().any(|t| t == "aws_access_key"), "got tags: {tags:?}");
     assert!(!tags.iter().any(|t| t.contains(&fake_aws)));
 
-    let meta = protect_directory(&target, &paths, None, "glassgate", VaultMode::ReadWrite, true).unwrap();
+    let meta = protect_directory(&target, &paths, None, "glasstap", VaultMode::ReadWrite, true).unwrap();
     let store = Arc::new(VaultStore::open(&paths, Duration::from_millis(80)).unwrap());
     let caller = make_test_caller(6100, Some("/usr/local/bin/my-app"), Some(&"c".repeat(64)));
     let _ = store
@@ -11915,6 +11917,7 @@ async fn test_vault_observe_sock_readonly_and_dlp_no_secret_leak() {
 
     let (sh_tx, _) = tokio::sync::watch::channel(false);
     let (rl_tx, _) = tokio::sync::mpsc::channel(4);
+    let (um_tx, _) = tokio::sync::mpsc::channel(4);
     let ctrl = Arc::new(VaultControlContext {
         store: Arc::clone(&store),
         auth: Arc::new(VaultAuthManager::new()),
@@ -11924,6 +11927,7 @@ async fn test_vault_observe_sock_readonly_and_dlp_no_secret_leak() {
         backend: "linux-fuse3".to_string(),
         shutdown_tx: sh_tx,
         reload_tx: rl_tx,
+        unmount_tx: um_tx,
     });
     let obs_sock = paths.observe_sock();
     let listener = bind_observe_socket(&obs_sock, None).unwrap();
@@ -12105,6 +12109,7 @@ async fn test_vault_web_csrf_and_dns_rebinding_rejected() {
     let store = Arc::new(VaultStore::open(&paths, Duration::from_secs(5)).unwrap());
     let (sh_tx, _) = tokio::sync::watch::channel(false);
     let (rl_tx, _) = tokio::sync::mpsc::channel(4);
+    let (um_tx, _) = tokio::sync::mpsc::channel(4);
     let ctrl = Arc::new(VaultControlContext {
         store,
         auth: Arc::new(VaultAuthManager::new()),
@@ -12114,6 +12119,7 @@ async fn test_vault_web_csrf_and_dns_rebinding_rejected() {
         backend: "linux-fuse3".to_string(),
         shutdown_tx: sh_tx,
         reload_tx: rl_tx,
+        unmount_tx: um_tx,
     });
     let router = build_vault_router(ctrl);
 
@@ -12189,7 +12195,7 @@ async fn test_vault_encrypted_backing_and_volume_guards() {
     let big_payload: Vec<u8> = (0..140_000usize).map(|i| ((i * 31) & 0xFF) as u8).collect();
     fs::write(usb_dir.join("big.bin"), &big_payload).unwrap();
 
-    let meta = protect_target(&usb_dir, &paths, None, "glassgate", VaultMode::ReadWrite, false, true).unwrap();
+    let meta = protect_target(&usb_dir, &paths, None, "glasstap", VaultMode::ReadWrite, false, true).unwrap();
     assert_eq!(meta.storage_backend, VaultStorageBackend::OnVolumeEncrypted);
     assert!(paths.key_file(&meta.id).is_file());
     let blob_path = meta.backing_data_dir.join("big.bin");
@@ -12227,7 +12233,7 @@ async fn test_vault_encrypted_backing_and_volume_guards() {
 
     // Restore valid ciphertext and verify lossless unprotect.
     fs::write(&blob_path, &raw_blob).unwrap();
-    unprotect_directory(&meta.id, &paths, None, "glassgate").unwrap();
+    unprotect_directory(&meta.id, &paths, None, "glasstap").unwrap();
     assert_eq!(fs::read(usb_dir.join("big.bin")).unwrap(), big_payload);
     assert!(!paths.key_file(&meta.id).exists());
 
@@ -12396,4 +12402,469 @@ fn test_vault_windows_cfapi_enum_abi_guard() {
     assert!(plist.contains("io.a&amp;b&lt;c&gt;.vault"));
     assert!(plist.contains("/usr/local/bin/a&amp;b"));
     assert!(!plist.contains("io.a&b<c>.vault"));
+}
+
+#[test]
+fn test_config_sudo_chown() {
+    use crate::config::should_chown_back_to_invoker;
+    let home = Path::new("/opt/sample-home");
+    // Custom --config-dir owned by invoking user (uid 501) -> chown back
+    assert!(should_chown_back_to_invoker(
+        Path::new("/opt/audit/cfg/config.yaml"),
+        home,
+        Some(501),
+        501
+    ));
+    // Inside home or /tmp or /private/tmp -> chown back
+    assert!(should_chown_back_to_invoker(
+        Path::new("/opt/sample-home/.config/glasstap/config.yaml"),
+        home,
+        Some(0),
+        501
+    ));
+    assert!(should_chown_back_to_invoker(
+        Path::new("/private/tmp/gg/config.yaml"),
+        home,
+        Some(0),
+        501
+    ));
+    // Root-owned system directory outside home/tmp -> do NOT chown back
+    assert!(!should_chown_back_to_invoker(
+        Path::new("/etc/glasstap/config.yaml"),
+        home,
+        Some(0),
+        501
+    ));
+    // Root invoking directly (invoker_uid == 0) -> do NOT chown
+    assert!(!should_chown_back_to_invoker(
+        Path::new("/opt/audit/cfg/config.yaml"),
+        home,
+        Some(0),
+        0
+    ));
+}
+
+#[test]
+fn test_vault_elevation_hint() {
+    use crate::host::privilege::root_owned_install_hint;
+    let bin = Path::new("/opt/sample-home/glasstap");
+    let mac = root_owned_install_hint(bin, "glasstap", true);
+    assert!(mac.contains("mkdir -p /usr/local/bin"), "mac hint: {mac}");
+    assert!(mac.contains("-g wheel"), "mac hint: {mac}");
+    assert!(!mac.contains("-g root"), "mac hint must not use -g root: {mac}");
+    let linux = root_owned_install_hint(bin, "glasstap", false);
+    assert!(linux.contains("-g root"), "linux hint: {linux}");
+}
+
+#[test]
+fn test_vault_start_preflight() {
+    use crate::vault::daemon::vault_start_preflight;
+    let err = vault_start_preflight(false, Path::new("/usr/local/bin/glasstap"), false)
+        .expect_err("non-elevated vault start must fail preflight");
+    let msg = err.to_string().to_lowercase();
+    assert!(
+        msg.contains("root") || msg.contains("elevated"),
+        "unexpected preflight error: {msg}"
+    );
+    assert!(vault_start_preflight(true, Path::new("/usr/local/bin/glasstap"), false).is_ok());
+}
+
+#[test]
+fn test_decision_openai_compat() {
+    use crate::ai::decisions::{get_provider, provider_catalog};
+    let meta = provider_catalog()
+        .into_iter()
+        .find(|p| p.id == "openai")
+        .expect("openai provider must exist in catalog");
+    assert!(
+        meta.display_name.to_lowercase().contains("compatible"),
+        "catalog should advertise OpenAI-compatible support: {}",
+        meta.display_name
+    );
+    let p = get_provider("openai").expect("openai provider adapter");
+    assert_eq!(
+        p.request_url("https://llm.example.test", "gpt-4.1-mini", None),
+        "https://llm.example.test/v1/chat/completions"
+    );
+    assert_eq!(
+        p.request_url("https://llm.example.test/v1", "custom-model", None),
+        "https://llm.example.test/v1/chat/completions"
+    );
+    assert_eq!(
+        p.request_url("https://llm.example.test/v1/chat/completions", "custom-model", None),
+        "https://llm.example.test/v1/chat/completions"
+    );
+    let hdrs = p.headers("tok-test");
+    assert!(hdrs.iter().any(|(k, v)| k == "Authorization" && v == "Bearer tok-test"));
+}
+
+#[tokio::test]
+async fn test_rewrites_hot_reload() {
+    use axum::body::Body;
+    use tower::ServiceExt;
+    let (app, token, paths) = build_test_web_app();
+    let payload = serde_json::json!({
+        "rules": [{
+            "id": "rw-hot",
+            "name": "Block hot",
+            "enabled": true,
+            "action": "block",
+            "pattern": "hot.example.test"
+        }]
+    });
+    // Unauthenticated PUT must be rejected (401) without modifying disk or memory
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/rewrites")
+                .header("Host", "127.0.0.1:8090")
+                .header("Origin", "http://127.0.0.1:8090")
+                .header("Content-Type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated PUT persists and live-reloads rules in memory immediately
+    let ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/rewrites")
+                .header("Host", "127.0.0.1:8090")
+                .header("Origin", "http://127.0.0.1:8090")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(ok.into_body(), 1024 * 64).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["rules"][0]["pattern"], "hot.example.test");
+    assert!(paths.rewrites_file.exists());
+
+    let get_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/rewrites")
+                .header("Host", "127.0.0.1:8090")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let gb = axum::body::to_bytes(get_resp.into_body(), 1024 * 64).await.unwrap();
+    let gv: serde_json::Value = serde_json::from_slice(&gb).unwrap();
+    assert_eq!(gv["rules"][0]["pattern"], "hot.example.test");
+}
+
+#[test]
+fn guard_windows_denylist_uses_pure_helper() {
+    let src = std::fs::read_to_string("src/vault/volume.rs").expect("read src/vault/volume.rs");
+    let fn_start = src
+        .find("pub fn is_forbidden_system_path")
+        .expect("is_forbidden_system_path must exist");
+    let fn_end = src[fn_start..]
+        .find("\n/// Windows system roots")
+        .or_else(|| src[fn_start..].find("\npub struct WindowsSystemRoots"))
+        .or_else(|| src[fn_start..].find("\npub fn "))
+        .map(|i| fn_start + i)
+        .unwrap_or(src.len());
+    let body = &src[fn_start..fn_end];
+    assert!(
+        body.contains("windows_path_is_forbidden("),
+        "is_forbidden_system_path must delegate Windows checks to windows_path_is_forbidden"
+    );
+    assert!(
+        !body.contains("C:\\\\WINDOWS") && !body.contains("C:\\WINDOWS"),
+        "is_forbidden_system_path must not compare raw Windows path literals directly"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_g1_nofollow_helpers_refuse_symlinks_and_parent_traversal() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use crate::config::{chmod_no_follow, open_nofollow_for_meta, should_chown_back_to_invoker};
+
+    let home = Path::new("/opt/sample-home");
+    assert!(should_chown_back_to_invoker(
+        Path::new("/opt/sample-home/.config/glasstap/ca.key"),
+        home,
+        Some(1000),
+        1000
+    ));
+    assert!(!should_chown_back_to_invoker(
+        Path::new("/opt/sample-home/../../etc/shadow"),
+        home,
+        Some(1000),
+        1000
+    ));
+    assert!(!should_chown_back_to_invoker(
+        Path::new("/tmp/dir/../etc/passwd"),
+        home,
+        Some(1000),
+        1000
+    ));
+
+    let base = std::env::temp_dir().join(format!("gg-g1-nofollow-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&base).unwrap();
+
+    let target_file = base.join("target.txt");
+    std::fs::write(&target_file, b"secret").unwrap();
+    std::fs::set_permissions(&target_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let file_link = base.join("link.txt");
+    symlink(&target_file, &file_link).unwrap();
+
+    assert!(open_nofollow_for_meta(&file_link, false).is_none());
+    assert!(!chmod_no_follow(&file_link, 0o600, false));
+    assert_eq!(
+        std::fs::symlink_metadata(&target_file).unwrap().permissions().mode() & 0o777,
+        0o644,
+        "chmod_no_follow must never alter symlink target mode"
+    );
+    assert!(chmod_no_follow(&target_file, 0o600, false));
+    assert_eq!(
+        std::fs::symlink_metadata(&target_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let target_dir = base.join("realdir");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir_link = base.join("dirlink");
+    symlink(&target_dir, &dir_link).unwrap();
+
+    assert!(open_nofollow_for_meta(&dir_link, true).is_none());
+    assert!(!chmod_no_follow(&dir_link, 0o700, true));
+    assert_eq!(
+        std::fs::symlink_metadata(&target_dir).unwrap().permissions().mode() & 0o777,
+        0o755,
+        "chmod_no_follow must never alter symlinked directory mode"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_g7_vault_pin_lockout_persists_across_reload() {
+    use crate::vault::auth::{PinError, VaultAuthManager};
+
+    let base = std::env::temp_dir().join(format!("gg-g7-pin-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&base).unwrap();
+    let pin_path = base.join("pin.json");
+
+    let mgr1 = VaultAuthManager::new();
+    mgr1.set_pin("9876", Some(&pin_path)).unwrap();
+    for _ in 0..4 {
+        assert!(matches!(mgr1.verify_pin(Some("0000")), Err(PinError::Invalid { .. })));
+    }
+    assert!(matches!(mgr1.verify_pin(Some("0000")), Err(PinError::LockedOut { .. })));
+
+    let mgr2 = VaultAuthManager::new();
+    mgr2.load_pin_file(&pin_path).unwrap();
+    assert!(
+        matches!(mgr2.verify_pin(Some("9876")), Err(PinError::LockedOut { .. })),
+        "PIN lockout must survive daemon restart / reload"
+    );
+
+    mgr2.set_pin("1234", Some(&pin_path)).unwrap();
+    assert!(mgr2.verify_pin(Some("1234")).is_ok());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn guard_root_chown_chmod_no_follow_symlinks() {
+    for rel in [
+        "src/config.rs",
+        "src/proxy/ca.rs",
+        "src/vault/service.rs",
+        "src/vault/auth.rs",
+    ] {
+        let src = std::fs::read_to_string(rel).unwrap();
+        assert!(
+            !src.contains("libc::chown("),
+            "{rel} must not use symlink-following libc::chown("
+        );
+        assert!(
+            !src.contains("std::os::unix::fs::chown("),
+            "{rel} must not use symlink-following std::os::unix::fs::chown("
+        );
+    }
+    let cfg_src = std::fs::read_to_string("src/config.rs").unwrap();
+    assert!(cfg_src.contains("O_NOFOLLOW"));
+    assert!(cfg_src.contains("libc::fchown("));
+    let ca_src = std::fs::read_to_string("src/proxy/ca.rs").unwrap();
+    assert!(!ca_src.contains(r#"ca-import-{}.crt", std::process::id()"#), "ca.rs must not use predictable PID temp file");
+    let upd_src = std::fs::read_to_string("src/host/updater.rs").unwrap();
+    assert!(!upd_src.contains(r#"with_extension("upgrade.tmp")"#), "updater.rs must not use predictable upgrade.tmp");
+    assert!(upd_src.contains("O_NOFOLLOW"));
+    let inst_src = std::fs::read_to_string("src/host/installer.rs").unwrap();
+    assert!(inst_src.contains("O_NOFOLLOW"));
+    let dns_src = std::fs::read_to_string("src/host/dns.rs").unwrap();
+    assert!(dns_src.contains("atomic_write_text"));
+    let vmod_src = std::fs::read_to_string("src/vault/mod.rs").unwrap();
+    assert!(vmod_src.contains("chmod_no_follow"));
+    assert!(vmod_src.contains("O_NOFOLLOW"));
+    let vstore_src = std::fs::read_to_string("src/vault/store.rs").unwrap();
+    assert!(vstore_src.contains("O_NOFOLLOW"));
+    let vsvc_src = std::fs::read_to_string("src/vault/service.rs").unwrap();
+    assert!(vsvc_src.contains("atomic_write_root_file"));
+}
+
+#[test]
+fn guard_no_unwrap_on_untrusted_llm_json() {
+    let dec = std::fs::read_to_string("src/ai/decisions.rs").unwrap();
+    assert!(!dec.contains("msg.get(\"content\").unwrap()"));
+    assert!(!dec.contains("result.get(\"response\").unwrap()"));
+    let llm = std::fs::read_to_string("src/ai/llm.rs").unwrap();
+    assert!(!llm.contains("raw_args.unwrap()"));
+}
+
+#[test]
+fn guard_linux_installer_enforces_sha256() {
+    let src = std::fs::read_to_string("install.sh").unwrap();
+    let after_macos_if = src
+        .split("if [[ \"$REL_OS\" == \"macos\" ]]; then")
+        .nth(1)
+        .expect("REL_OS macos branch");
+    let linux_branch = after_macos_if
+        .split("\n          else\n")
+        .nth(1)
+        .expect("REL_OS linux else branch");
+    let linux_part = linux_branch.split("chmod +x").next().expect("chmod +x");
+    assert!(linux_part.contains("sha256sum"));
+    assert!(linux_part.contains("Required checksum not available"));
+    assert!(linux_part.contains("Invalid SHA-256 checksum"));
+    assert!(linux_part.contains("SHA-256 checksum mismatch"));
+}
+
+#[test]
+fn test_brand_tagline_and_installer_mention_file_vault() {
+    let brand_toml = std::fs::read_to_string("brand.toml").unwrap();
+    assert!(brand_toml.contains("File Vault"), "brand.toml tagline should mention File Vault");
+
+    let installer = std::fs::read_to_string("install.sh").unwrap();
+    assert!(installer.contains("--vault-service"));
+    assert!(installer.contains("File Vault"));
+    assert!(installer.contains("vault service install"));
+}
+
+#[test]
+fn test_cli_non_start_tracing_writes_to_stderr_and_web_hint_uses_service() {
+    let main_rs = std::fs::read_to_string("src/main.rs").unwrap();
+    assert!(
+        main_rs.contains(".with_writer(std::io::stderr)"),
+        "non-start tracing subscriber must write to stderr so --json stdout stays clean"
+    );
+    let web_rs = std::fs::read_to_string("src/web/mod.rs").unwrap();
+    assert!(
+        web_rs.contains("vault service install"),
+        "web offline banner cli_hint should guide Unix users to persistent vault service install"
+    );
+    let app_js = std::fs::read_to_string("assets/static/app.js").unwrap();
+    assert!(
+        app_js.contains("sudo gtap vault service install"),
+        "app.js offline banner fallback should reference persistent vault service install"
+    );
+}
+
+#[test]
+fn test_vault_single_file_mount_path_matches_unprotect_target() {
+    let meta = crate::vault::VaultMeta {
+        id: "vlt_test1234".to_string(),
+        name: "env".to_string(),
+        target_kind: crate::vault::VaultTargetKind::SingleFile {
+            file_name: ".env".to_string(),
+        },
+        original_path: Some(std::path::PathBuf::from("/tmp/gg-test-project/.env")),
+        backing_data_dir: std::path::PathBuf::from("/var/lib/glasstap-vault/vlt_test1234/data"),
+        mount_path: std::path::PathBuf::from("/run/glasstap-vault/mounts/vlt_test1234"),
+        mode: crate::vault::VaultMode::ReadOnly,
+        hide_names: false,
+        owner_uid: 1000,
+        owner_gid: 1000,
+        fs_type: "ext4".to_string(),
+        storage_backend: crate::vault::VaultStorageBackend::HostPlain0700,
+        dir_mode: 0o700,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+    };
+    assert!(crate::vault::daemon::target_matches_vault(
+        "/run/glasstap-vault/mounts/vlt_test1234/.env",
+        &meta
+    ));
+    assert!(crate::vault::daemon::target_matches_vault(
+        "/tmp/gg-test-project/.env",
+        &meta
+    ));
+    assert!(crate::vault::daemon::target_matches_vault(
+        "vlt_test1234",
+        &meta
+    ));
+    assert!(!crate::vault::daemon::target_matches_vault(
+        "/run/glasstap-vault/mounts/vlt_test1234/other.env",
+        &meta
+    ));
+}
+
+#[test]
+fn test_vault_meta_matches_windows_verbatim_prefix_and_case() {
+    let meta = crate::vault::VaultMeta {
+        id: "vlt_winfile1".to_string(),
+        name: ".env".to_string(),
+        target_kind: crate::vault::VaultTargetKind::SingleFile {
+            file_name: ".env".to_string(),
+        },
+        original_path: Some(std::path::PathBuf::from(r"\\?\C:\gg_qa\vault_test\project\.env")),
+        backing_data_dir: std::path::PathBuf::from(r"C:\ProgramData\glasstap-vault\vlt_winfile1\data"),
+        mount_path: std::path::PathBuf::from(r"C:\ProgramData\glasstap-vault\mounts\vlt_winfile1"),
+        mode: crate::vault::VaultMode::ReadOnly,
+        hide_names: false,
+        owner_uid: 0,
+        owner_gid: 0,
+        dir_mode: 0o700,
+        fs_type: "NTFS".to_string(),
+        storage_backend: crate::vault::VaultStorageBackend::OnVolumeEncrypted,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+    };
+    assert!(crate::vault::vault_meta_matches_target(
+        &meta,
+        r"C:\gg_qa\vault_test\project\.env",
+        None,
+    ));
+    assert!(crate::vault::vault_meta_matches_target(
+        &meta,
+        r"c:/gg_qa/vault_test/project/.ENV",
+        None,
+    ));
+    assert!(crate::vault::vault_meta_matches_target(
+        &meta,
+        r"\\?\C:\ProgramData\glasstap-vault\mounts\vlt_winfile1\.env",
+        None,
+    ));
+    assert!(!crate::vault::vault_meta_matches_target(
+        &meta,
+        r"C:\gg_qa\vault_test\project\other.env",
+        None,
+    ));
+}
+
+#[test]
+fn test_effective_user_passwd_uses_posix_getpwnam_for_macos_opendirectory() {
+    let cfg_rs = std::fs::read_to_string("src/config.rs").unwrap();
+    assert!(cfg_rs.contains("libc::getpwnam"));
+    assert!(cfg_rs.contains("libc::getpwuid"));
 }

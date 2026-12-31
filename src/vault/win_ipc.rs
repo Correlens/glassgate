@@ -1,10 +1,10 @@
-//! Windows privileged IPC & NTFS DACL isolation for Glassgate File Vault.
+//! Windows privileged IPC & NTFS DACL isolation for Glasstap File Vault.
 //!
-//! - `\\.\pipe\glassgate-vault-admin`: Protected with SDDL `"D:P(A;;GA;;;SY)(A;;GA;;;BA)"`
+//! - `\\.\pipe\glasstap-vault-admin`: Protected with SDDL `"D:P(A;;GA;;;SY)(A;;GA;;;BA)"`
 //!   so ONLY `NT AUTHORITY\SYSTEM` and elevated Built-in `Administrators` can connect.
-//! - `\\.\pipe\glassgate-vault-observe`: Strictly read-only observation channel for `:8090`.
+//! - `\\.\pipe\glasstap-vault-observe`: Strictly read-only observation channel for `:8090`.
 //! - `lock_windows_dir_dacl`: Applies `"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"` (protected DACL,
-//!   inheritance stripped) to `C:\ProgramData\Glassgate\vault` backing & key stores.
+//!   inheritance stripped) to `C:\ProgramData\Glasstap\vault` backing & key stores.
 
 use crate::vault::auth::{
     AdminRequest, AdminResponse, ObserveRequest, VaultControlContext, dispatch_admin_request,
@@ -16,8 +16,8 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
 
-pub const ADMIN_PIPE_NAME: &str = r"\\.\pipe\glassgate-vault-admin";
-pub const OBSERVE_PIPE_NAME: &str = r"\\.\pipe\glassgate-vault-observe";
+pub const ADMIN_PIPE_NAME: &str = r"\\.\pipe\glasstap-vault-admin";
+pub const OBSERVE_PIPE_NAME: &str = r"\\.\pipe\glasstap-vault-observe";
 
 const SDDL_ADMIN_ONLY: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
 const SDDL_OBSERVE_RO: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;OW)";
@@ -171,16 +171,44 @@ pub async fn serve_observe_named_pipe(ctx: Arc<VaultControlContext>) {
     }
 }
 
+fn open_pipe_with_busy_retry(
+    pipe_name: &str,
+    ctx_msg: &str,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+    loop {
+        match ClientOptions::new().open(pipe_name) {
+            Ok(c) => return Ok(c),
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(e).with_context(|| ctx_msg.to_string()),
+        }
+    }
+}
+
 pub async fn send_admin_pipe_request(req: &AdminRequest) -> Result<AdminResponse> {
-    let client = ClientOptions::new()
-        .open(ADMIN_PIPE_NAME)
-        .with_context(|| format!("connect to Windows vault admin pipe {ADMIN_PIPE_NAME} (requires Administrator)"))?;
+    let client = open_pipe_with_busy_retry(
+        ADMIN_PIPE_NAME,
+        &format!("connect to Windows vault admin pipe {ADMIN_PIPE_NAME} (requires Administrator)"),
+    )?;
     let (reader, mut writer) = tokio::io::split(client);
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
-    writer.write_all(line.as_bytes()).await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        writer.write_all(line.as_bytes()),
+    )
+    .await
+    .context("timeout writing to Windows vault admin pipe")??;
     let mut buf = String::new();
-    BufReader::new(reader).read_line(&mut buf).await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        BufReader::new(reader).read_line(&mut buf),
+    )
+    .await
+    .context("timeout reading response from Windows vault admin pipe")??;
     if buf.trim().is_empty() {
         anyhow::bail!("empty response from Windows vault admin pipe");
     }
@@ -188,15 +216,26 @@ pub async fn send_admin_pipe_request(req: &AdminRequest) -> Result<AdminResponse
 }
 
 pub async fn send_observe_pipe_request(req: &ObserveRequest) -> Result<serde_json::Value> {
-    let client = ClientOptions::new()
-        .open(OBSERVE_PIPE_NAME)
-        .with_context(|| format!("connect to Windows vault observe pipe {OBSERVE_PIPE_NAME}"))?;
+    let client = open_pipe_with_busy_retry(
+        OBSERVE_PIPE_NAME,
+        &format!("connect to Windows vault observe pipe {OBSERVE_PIPE_NAME}"),
+    )?;
     let (reader, mut writer) = tokio::io::split(client);
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
-    writer.write_all(line.as_bytes()).await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        writer.write_all(line.as_bytes()),
+    )
+    .await
+    .context("timeout writing to Windows vault observe pipe")??;
     let mut buf = String::new();
-    BufReader::new(reader).read_line(&mut buf).await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        BufReader::new(reader).read_line(&mut buf),
+    )
+    .await
+    .context("timeout reading response from Windows vault observe pipe")??;
     let parsed: AdminResponse = serde_json::from_str(buf.trim())?;
     match parsed {
         AdminResponse::Ok { data } => Ok(data),

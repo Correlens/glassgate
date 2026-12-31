@@ -870,7 +870,8 @@ impl VaultStore {
             let mut opts = OpenOptions::new();
             opts.create(true).append(true);
             #[cfg(unix)]
-            opts.mode(0o600);
+            opts.mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
             match opts.open(&self.audit_file) {
                 Ok(mut f) => {
                     if let Err(e) = writeln!(f, "{line}") {
@@ -880,8 +881,7 @@ impl VaultStore {
                         );
                     }
                     #[cfg(unix)]
-                    let _ =
-                        fs::set_permissions(&self.audit_file, fs::Permissions::from_mode(0o600));
+                    let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
                 }
                 Err(e) => {
                     tracing::error!(

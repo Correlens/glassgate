@@ -1,6 +1,6 @@
-# Contributing to Glassgate
+# Contributing to Glasstap
 
-Thanks for contributing to Glassgate. The codebase is organized around clean modular Rust seams and folder-based templates so AI-era egress templates, protocol dissectors, policy rules, and UI updates stay isolated and testable.
+Thanks for contributing to Glasstap. The codebase is organized around clean modular Rust seams and folder-based templates so AI-era egress templates, protocol dissectors, policy rules, and UI updates stay isolated and testable.
 
 ## Repository Seams
 
@@ -10,7 +10,7 @@ Thanks for contributing to Glassgate. The codebase is organized around clean mod
 | **New L7 protocol dissector** | `dissectors/<name>/manifest.json`, `src/dissectors/<name>/mod.rs`, `src/dissectors/mod.rs` | `dissectors/README.md`, `src/dissectors/ws_frames/mod.rs` |
 | **Policy evaluation or merge logic** | `src/policy.rs`, `src/tests.rs` | `evaluate_policy_with_port()`, `apply_telemetry_fixture_from()` |
 | **Match & Replace / Block rule logic** | `src/rewrite.rs`, `src/proxy/mod.rs` | `src/tests.rs` |
-| **MCP / AI tool capability** | `src/ai/tools.rs`, `src/web/mod.rs` (`MCP_BOUNDARY_FORBIDDEN_TOOLS`) | `skills/glassgate.md` |
+| **MCP / AI tool capability** | `src/ai/tools.rs`, `src/web/mod.rs` (`MCP_BOUNDARY_FORBIDDEN_TOOLS`) | `skills/glasstap.md` |
 | **Web UI / documentation / landing site** | `assets/static/`, `README.md`, `docs/site/` | `docs/site/README.md` |
 
 ## Rules for Pull Requests

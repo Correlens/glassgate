@@ -130,6 +130,8 @@ pub async fn run_vault_daemon(cfg: VaultDaemonConfig) -> Result<()> {
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let (reload_tx, mut reload_rx) = tokio::sync::mpsc::channel::<()>(16);
+    let (unmount_tx, mut unmount_rx) =
+        tokio::sync::mpsc::channel::<(String, tokio::sync::oneshot::Sender<Result<String, String>>)>(16);
 
     let backend_name = if cfg!(target_os = "linux") {
         "linux-fuse3"
@@ -150,6 +152,7 @@ pub async fn run_vault_daemon(cfg: VaultDaemonConfig) -> Result<()> {
         backend: backend_name.to_string(),
         shutdown_tx: shutdown_tx.clone(),
         reload_tx: reload_tx.clone(),
+        unmount_tx: unmount_tx.clone(),
     });
 
     // Write PID file
@@ -202,7 +205,7 @@ pub async fn run_vault_daemon(cfg: VaultDaemonConfig) -> Result<()> {
     .await;
 
     tracing::info!(
-        "Glassgate File Vault daemon started (backend={}, ui=http://{}:{}, vaults={})",
+        "Glasstap File Vault daemon started (backend={}, ui=http://{}:{}, vaults={})",
         backend_name,
         actual_addr.ip(),
         actual_addr.port(),
@@ -253,6 +256,15 @@ pub async fn run_vault_daemon(cfg: VaultDaemonConfig) -> Result<()> {
                     &mut mounted,
                     &shutdown_tx,
                 ).await;
+            }
+            Some((target, reply)) = unmount_rx.recv() => {
+                let res = detach_single_vault(
+                    &target,
+                    &core_vaults,
+                    &ctrl_vaults,
+                    &mut mounted,
+                ).await;
+                let _ = reply.send(res);
             }
         }
     }
@@ -354,6 +366,93 @@ async fn reconcile_mounts(
             }
         }
     }
+}
+
+/// Preflight checks before spawning a background File Vault daemon.
+/// Returns an error immediately if the caller lacks elevation or if the target binary
+/// fails root-ownership validation (when `check_root_owned` is enabled on Unix).
+pub fn vault_start_preflight(
+    is_elevated: bool,
+    exe_path: &std::path::Path,
+    check_root_owned: bool,
+) -> Result<()> {
+    if !is_elevated {
+        #[cfg(windows)]
+        anyhow::bail!(
+            "File Vault daemon must run elevated (Administrator / NT AUTHORITY\\SYSTEM) on Windows"
+        );
+        #[cfg(not(windows))]
+        anyhow::bail!(
+            "File Vault daemon must run as root (euid=0) to isolate 0700 backing stores and mount VFS; re-run with `sudo`"
+        );
+    }
+    if check_root_owned {
+        crate::host::privilege::verify_root_owned_binary(exe_path)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn target_matches_vault(target: &str, meta: &VaultMeta) -> bool {
+    let target_trim = target.trim();
+    let single_file_mount_path = match &meta.target_kind {
+        crate::vault::VaultTargetKind::SingleFile { file_name } => Some(meta.mount_path.join(file_name)),
+        crate::vault::VaultTargetKind::Directory => None,
+    };
+    if meta.id == target_trim
+        || meta.name == target_trim
+        || meta.mount_path == std::path::Path::new(target_trim)
+        || meta.logical_target_path() == std::path::Path::new(target_trim)
+        || single_file_mount_path
+            .as_deref()
+            .is_some_and(|p| p == std::path::Path::new(target_trim))
+    {
+        return true;
+    }
+    let tn = crate::vault::volume::normalize_windows_path(target_trim);
+    let mn = crate::vault::volume::normalize_windows_path(&meta.mount_path.to_string_lossy());
+    let ln = crate::vault::volume::normalize_windows_path(&meta.logical_target_path().to_string_lossy());
+    let sn = single_file_mount_path
+        .as_ref()
+        .map(|p| crate::vault::volume::normalize_windows_path(&p.to_string_lossy()))
+        .unwrap_or_default();
+    !tn.is_empty() && (tn == mn || tn == ln || (!sn.is_empty() && tn == sn))
+}
+
+async fn detach_single_vault(
+    target: &str,
+    core_vaults: &Arc<DashMap<String, VaultMeta>>,
+    ctrl_vaults: &Arc<DashMap<String, (VaultMeta, bool)>>,
+    mounted: &mut HashMap<String, MountedVaultGuard>,
+) -> Result<String, String> {
+    let found: Option<(String, PathBuf)> = ctrl_vaults
+        .iter()
+        .find(|entry| target_matches_vault(target, &entry.value().0))
+        .map(|entry| (entry.key().clone(), entry.value().0.mount_path.clone()))
+        .or_else(|| {
+            core_vaults
+                .iter()
+                .find(|entry| target_matches_vault(target, entry.value()))
+                .map(|entry| (entry.key().clone(), entry.value().mount_path.clone()))
+        });
+    let Some((id, mount_path)) = found else {
+        return Err(format!("vault '{target}' is not currently loaded in daemon"));
+    };
+    if let Some(guard) = mounted.remove(&id) {
+        guard.unmount().await;
+    }
+    #[cfg(windows)]
+    {
+        if let Err(e) = crate::vault::windows_cfapi::unregister_sync_root_strict(&mount_path) {
+            ctrl_vaults.remove(&id);
+            core_vaults.remove(&id);
+            return Err(format!("failed to unregister Cloud Filter sync root: {e:#}"));
+        }
+    }
+    let _ = &mount_path;
+    core_vaults.remove(&id);
+    ctrl_vaults.remove(&id);
+    tracing::info!(vault_id = %id, mount = %mount_path.display(), "Detached vault mount for unprotect");
+    Ok(id)
 }
 
 async fn mount_single_vault(

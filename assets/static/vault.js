@@ -218,7 +218,7 @@
   function notifyPending(req) {
     if ("Notification" in window && Notification.permission === "granted") {
       try {
-        new Notification("Glassgate File Vault Approval Needed", {
+        new Notification("Glasstap File Vault Approval Needed", {
           body: req.op + " " + req.rel_path + " by " + req.caller_chain,
         });
       } catch (err) { console.debug("[vault] notification", err); }

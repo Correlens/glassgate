@@ -277,7 +277,7 @@ fn open_private_append(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let f = opts.open(path)?;
     #[cfg(unix)]
@@ -299,7 +299,7 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let f = opts.open(path)?;
     #[cfg(unix)]
@@ -1669,7 +1669,7 @@ fn spawn_persist_worker(
 ) -> std::sync::mpsc::SyncSender<PersistJob> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<PersistJob>(1024);
     let _ = std::thread::Builder::new()
-        .name("ggate-persist".into())
+        .name("gtap-persist".into())
         .spawn(move || {
             while let Ok(job) = rx.recv() {
                 match job {
@@ -1818,11 +1818,11 @@ fn persist_flow_to_pcap(pcap: &Mutex<Option<ActivePcapRecorder>>, flow: &FlowRec
         req_payload.push_str(&format!("Host: {}\r\n", flow.host));
     }
     req_payload.push_str(&format!(
-        "X-Glassgate-Process: {} (pid {})\r\n",
+        "X-Glasstap-Process: {} (pid {})\r\n",
         flow.process, flow.pid
     ));
     req_payload.push_str(&format!(
-        "X-Glassgate-Verdict: {} ({})\r\n",
+        "X-Glasstap-Verdict: {} ({})\r\n",
         flow.verdict, flow.rule_name
     ));
     req_payload.push_str("\r\n");
@@ -2211,7 +2211,7 @@ pub fn synthesize_flow_pcap_bytes(flow: &FlowRecord) -> Vec<u8> {
     }
     let _ = write!(
         req_wire,
-        "X-Glassgate-Process: {} (pid {})\r\nX-Glassgate-Original-Port: {}\r\nContent-Length: {}\r\n\r\n",
+        "X-Glasstap-Process: {} (pid {})\r\nX-Glasstap-Original-Port: {}\r\nContent-Length: {}\r\n\r\n",
         flow.process,
         flow.pid,
         flow.dst_port,
