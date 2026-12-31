@@ -3,7 +3,7 @@
 Every official Glasstap release published from `https://github.com/Correlens/glasstap` ships with:
 
 1. `SHA256SUMS` (and per-asset `.sha256` files)
-2. `SHA256SUMS.sig` and `SHA256SUMS.pem` (keyless Sigstore cosign signature & certificate)
+2. `SHA256SUMS.sigstore.json` (keyless Sigstore cosign v3 bundle containing signature, certificate, and transparency-log proof)
 3. GitHub Artifact Attestations (SLSA build provenance tied to `.github/workflows/release.yml`)
 
 Replace `VERSION` below with the release tag (for example `v0.6.0`) and `ASSET` with your archive/binary filename.
@@ -31,7 +31,11 @@ Get-Content .\SHA256SUMS | Select-String windows-x86_64
 Install `cosign` (https://docs.sigstore.dev/cosign/system_config/installation/), then run:
 
 ```bash
-cosign verify-blob   --certificate SHA256SUMS.pem   --signature SHA256SUMS.sig   --certificate-oidc-issuer https://token.actions.githubusercontent.com   --certificate-identity-regexp '^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/v.*$'   SHA256SUMS
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  SHA256SUMS
 ```
 
 ## 3. Verify GitHub Build Provenance (SLSA)
@@ -51,5 +55,5 @@ gh attestation verify glasstap-VERSION-windows-x86_64.exe --repo Correlens/glass
 ## Notes
 
 - Both `install.sh` and `install.ps1` fail closed on missing or mismatched SHA-256 checksums.
-- When `cosign` is installed on your machine, `install.sh`, `install.ps1`, and `gtap update` automatically verify `SHA256SUMS.sig` + `SHA256SUMS.pem` and refuse to install if signature verification fails.
+- When `cosign` (v3+) is installed on your machine, `install.sh`, `install.ps1`, and `gtap update` automatically verify `SHA256SUMS.sigstore.json` and refuse to install if signature verification fails.
 - The existing local Root CA is preserved across upgrades. To generate a fresh `Glasstap Root CA` explicitly, run `sudo gtap ca rotate && sudo gtap ca install` and restart the daemon.

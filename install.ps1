@@ -133,17 +133,14 @@ try {
     Write-Info "SHA-256 verified ($expectedHash)."
     if (Get-Command cosign -ErrorAction SilentlyContinue) {
         $sumsA = $release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
-        $sigA = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.sig" } | Select-Object -First 1
-        $pemA = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.pem" } | Select-Object -First 1
-        if ($sumsA -and $sigA -and $pemA) {
+        $bundleA = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.sigstore.json" } | Select-Object -First 1
+        if ($sumsA -and $bundleA) {
             $tmpSums = Join-Path $tmpDir "SHA256SUMS"
-            $tmpSig = Join-Path $tmpDir "SHA256SUMS.sig"
-            $tmpPem = Join-Path $tmpDir "SHA256SUMS.pem"
+            $tmpBundle = Join-Path $tmpDir "SHA256SUMS.sigstore.json"
             Invoke-WebRequest -Uri $sumsA.browser_download_url -OutFile $tmpSums -Headers $headers -UseBasicParsing
-            Invoke-WebRequest -Uri $sigA.browser_download_url -OutFile $tmpSig -Headers $headers -UseBasicParsing
-            Invoke-WebRequest -Uri $pemA.browser_download_url -OutFile $tmpPem -Headers $headers -UseBasicParsing
+            Invoke-WebRequest -Uri $bundleA.browser_download_url -OutFile $tmpBundle -Headers $headers -UseBasicParsing
             $idRe = "^https://github\.com/$Repo/\.github/workflows/release\.yml@refs/tags/$tag$"
-            & cosign verify-blob --certificate $tmpPem --signature $tmpSig --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp $idRe $tmpSums
+            & cosign verify-blob --bundle $tmpBundle --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp $idRe $tmpSums
             if ($LASTEXITCODE -ne 0) { throw "cosign signature verification FAILED for $tag; aborting install." }
             Write-Info "cosign keyless signature verified."
         }

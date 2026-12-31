@@ -318,8 +318,13 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
             fi
             echo "==> Verified SHA-256 for ${TAR_NAME}"
             if command -v cosign >/dev/null 2>&1; then
-              if curl -fsSL "${BASE_DL}/SHA256SUMS" -o "${TMP_REL}/SHA256SUMS" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.sig" -o "${TMP_REL}/SHA256SUMS.sig" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.pem" -o "${TMP_REL}/SHA256SUMS.pem" 2>/dev/null; then
-                cosign verify-blob                   --certificate "${TMP_REL}/SHA256SUMS.pem"                   --signature "${TMP_REL}/SHA256SUMS.sig"                   --certificate-oidc-issuer https://token.actions.githubusercontent.com                   --certificate-identity-regexp "^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/${TAG_NAME}$"                   "${TMP_REL}/SHA256SUMS" >/dev/null
+              if curl -fsSL "${BASE_DL}/SHA256SUMS" -o "${TMP_REL}/SHA256SUMS" 2>/dev/null && \
+                 curl -fsSL "${BASE_DL}/SHA256SUMS.sigstore.json" -o "${TMP_REL}/SHA256SUMS.sigstore.json" 2>/dev/null; then
+                cosign verify-blob \
+                  --bundle "${TMP_REL}/SHA256SUMS.sigstore.json" \
+                  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                  --certificate-identity-regexp "^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/${TAG_NAME}$" \
+                  "${TMP_REL}/SHA256SUMS" >/dev/null
                 echo "==> Verified cosign keyless signature for SHA256SUMS"
               fi
             else
@@ -347,8 +352,13 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
             fi
             echo "==> Verified SHA-256 for ${TAR_NAME}"
             if command -v cosign >/dev/null 2>&1; then
-              if curl -fsSL "${BASE_DL}/SHA256SUMS" -o "${TMP_REL}/SHA256SUMS" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.sig" -o "${TMP_REL}/SHA256SUMS.sig" 2>/dev/null &&                  curl -fsSL "${BASE_DL}/SHA256SUMS.pem" -o "${TMP_REL}/SHA256SUMS.pem" 2>/dev/null; then
-                cosign verify-blob                   --certificate "${TMP_REL}/SHA256SUMS.pem"                   --signature "${TMP_REL}/SHA256SUMS.sig"                   --certificate-oidc-issuer https://token.actions.githubusercontent.com                   --certificate-identity-regexp "^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/${TAG_NAME}$"                   "${TMP_REL}/SHA256SUMS" >/dev/null
+              if curl -fsSL "${BASE_DL}/SHA256SUMS" -o "${TMP_REL}/SHA256SUMS" 2>/dev/null && \
+                 curl -fsSL "${BASE_DL}/SHA256SUMS.sigstore.json" -o "${TMP_REL}/SHA256SUMS.sigstore.json" 2>/dev/null; then
+                cosign verify-blob \
+                  --bundle "${TMP_REL}/SHA256SUMS.sigstore.json" \
+                  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                  --certificate-identity-regexp "^https://github\.com/Correlens/glasstap/\.github/workflows/release\.yml@refs/tags/${TAG_NAME}$" \
+                  "${TMP_REL}/SHA256SUMS" >/dev/null
                 echo "==> Verified cosign keyless signature for SHA256SUMS"
               fi
             else

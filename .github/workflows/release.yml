@@ -140,7 +140,7 @@ jobs:
           find . -mindepth 2 -type f -exec mv -t . {} +
           find . -mindepth 1 -type d -empty -delete
           sha256sum glasstap-*.tar.gz glasstap-*.exe > SHA256SUMS
-          cosign sign-blob --yes --output-signature SHA256SUMS.sig --output-certificate SHA256SUMS.pem SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           ls -la
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -182,7 +182,11 @@ jobs:
           set -euo pipefail
           cd verify-dir
           sha256sum -c SHA256SUMS
-          cosign verify-blob             --certificate SHA256SUMS.pem             --signature SHA256SUMS.sig             --certificate-oidc-issuer https://token.actions.githubusercontent.com             --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/release\.yml@refs/tags/${TAG}$"             SHA256SUMS
+          cosign verify-blob \
+            --bundle SHA256SUMS.sigstore.json \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/release\.yml@refs/tags/${TAG}$" \
+            SHA256SUMS
           for f in glasstap-*.tar.gz glasstap-*.exe; do
             gh attestation verify "$f" --repo "$REPO"
           done

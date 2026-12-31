@@ -366,8 +366,7 @@ pub(crate) async fn upgrade_from_release_with_base(
         slug_path,
         raw_tag,
         checksum_manifest_bytes.as_deref(),
-        find_asset_url("SHA256SUMS.sig"),
-        find_asset_url("SHA256SUMS.pem"),
+        find_asset_url("SHA256SUMS.sigstore.json"),
         token,
         cfg.socket_mark,
     ).await?;
@@ -931,38 +930,32 @@ async fn verify_cosign_if_available(
     slug_path: &str,
     raw_tag: &str,
     sums_bytes: Option<&[u8]>,
-    sig_url: Option<String>,
-    pem_url: Option<String>,
+    bundle_url: Option<String>,
     token: Option<&str>,
     socket_mark: u32,
 ) -> Result<String> {
-    let (Some(sums), Some(su), Some(pu)) = (sums_bytes, sig_url, pem_url) else {
+    let (Some(sums), Some(bu)) = (sums_bytes, bundle_url) else {
         return Ok("unsigned_no_bundle".into());
     };
     let Some(cosign) = find_cosign_bin() else {
         return Ok("unverified_cosign_not_installed".into());
     };
-    let (sig_code, sig_bytes) = fetch_url_bytes(&su, token, "application/octet-stream", socket_mark, MAX_CHECKSUM_BODY_BYTES).await?;
-    let (pem_code, pem_bytes) = fetch_url_bytes(&pu, token, "application/octet-stream", socket_mark, MAX_CHECKSUM_BODY_BYTES).await?;
-    if sig_code != 200 || pem_code != 200 {
-        anyhow::bail!("Release signature assets unavailable (sig HTTP {sig_code}, pem HTTP {pem_code}); nothing installed.");
+    let (bundle_code, bundle_bytes) = fetch_url_bytes(&bu, token, "application/octet-stream", socket_mark, MAX_CHECKSUM_BODY_BYTES).await?;
+    if bundle_code != 200 {
+        anyhow::bail!("Release signature bundle unavailable (HTTP {bundle_code}); nothing installed.");
     }
     let tmp_dir = std::env::temp_dir().join(format!("glasstap-verify-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_dir)?;
     let sums_path = tmp_dir.join("SHA256SUMS");
-    let sig_path = tmp_dir.join("SHA256SUMS.sig");
-    let pem_path = tmp_dir.join("SHA256SUMS.pem");
+    let bundle_path = tmp_dir.join("SHA256SUMS.sigstore.json");
     fs::write(&sums_path, sums)?;
-    fs::write(&sig_path, &sig_bytes)?;
-    fs::write(&pem_path, &pem_bytes)?;
+    fs::write(&bundle_path, &bundle_bytes)?;
     let identity_re = format!("^https://github\\.com/{}/\\.github/workflows/release\\.yml@refs/tags/{}$", regex::escape(slug_path), regex::escape(raw_tag));
     let out = Command::new(cosign)
         .args([
             "verify-blob",
-            "--certificate",
-            &pem_path.display().to_string(),
-            "--signature",
-            &sig_path.display().to_string(),
+            "--bundle",
+            &bundle_path.display().to_string(),
             "--certificate-oidc-issuer",
             "https://token.actions.githubusercontent.com",
             "--certificate-identity-regexp",
