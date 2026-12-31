@@ -43,7 +43,7 @@ jobs:
           tar -C target/release -czf "dist/${TAG}/${ARCHIVE}" glasstap
           (cd "dist/${TAG}" && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
           "./target/release/glasstap" --no-banner --version
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glasstap-linux-${{ matrix.arch }}
           path: |
@@ -80,7 +80,7 @@ jobs:
           tar -C target/release -czf "dist/${TAG}/${ARCHIVE}" glasstap
           (cd "dist/${TAG}" && shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
           "./target/release/glasstap" --no-banner --version
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glasstap-macos-${{ matrix.arch }}
           path: |
@@ -111,7 +111,7 @@ jobs:
           Copy-Item "target/release/glasstap.exe" $dest -Force
           $hash = (Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower()
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "$dest.sha256"), "$hash  $exe`n")
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glasstap-windows-x86_64
           path: |
@@ -155,7 +155,7 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
           files: release-assets/*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glasstap-release-signed
           path: release-assets/*
