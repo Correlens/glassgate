@@ -3,26 +3,26 @@
 class Glasstap < Formula
   desc "Per-process L7 egress inspector, secret-redacting proxy, AI/MCP decoder, and File Vault"
   homepage "https://correlens.github.io/glasstap/"
-  version "0.6.0"
+  version "0.6.1"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-macos-arm64.tar.gz"
-      sha256 "ac7bcbd773bc0cb3b43f22be471a54c950e97f29364e62fc11dc3f486f95fcd2"
+      sha256 "44b43b3059030b785d3b1c2f5625cd5d47fdf1891d03fa3f86834d4a0a169a77"
     else
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-macos-x86_64.tar.gz"
-      sha256 "b1ad1f0186b619bdc18d0cdc0f15c269493d373770158a3597e1650d2890cee9"
+      sha256 "349a0a99a126103b76cb66451ce911286bc66ee26ba90d2b2eef3184f1439fcb"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-linux-arm64.tar.gz"
-      sha256 "480ef85ef4bebf68bff4c5e915824f7f4ffce96ec69a63b092331deefa0e7a99"
+      sha256 "a77bc49c2e0a5a1c4013c84f1754aec5af5d986aac737f61d92055fbf992aeba"
     else
       url "https://github.com/Correlens/glasstap/releases/download/v#{version}/glasstap-v#{version}-linux-x86_64.tar.gz"
-      sha256 "57340840c9c47c20c0aa1b9ff2c1f963fc1180ff341353c9d52bf548387bfb37"
+      sha256 "a956fe0aafe03f49a92698eff8f344846723718683a92f81f5a2011f9ef9ee76"
     end
   end
 

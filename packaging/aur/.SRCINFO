@@ -1,6 +1,6 @@
 pkgbase = glasstap-bin
 	pkgdesc = Per-process L7 egress inspector, secret-redacting proxy, AI/MCP decoder, and File Vault
-	pkgver = 0.6.0
+	pkgver = 0.6.1
 	pkgrel = 1
 	url = https://github.com/Correlens/glasstap
 	arch = x86_64
@@ -10,9 +10,9 @@ pkgbase = glasstap-bin
 	provides = glasstap
 	provides = gtap
 	conflicts = glasstap
-	source_x86_64 = https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-v0.6.0-linux-x86_64.tar.gz
-	sha256sums_x86_64 = 57340840c9c47c20c0aa1b9ff2c1f963fc1180ff341353c9d52bf548387bfb37
-	source_aarch64 = https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-v0.6.0-linux-arm64.tar.gz
-	sha256sums_aarch64 = 480ef85ef4bebf68bff4c5e915824f7f4ffce96ec69a63b092331deefa0e7a99
+	source_x86_64 = https://github.com/Correlens/glasstap/releases/download/v0.6.1/glasstap-v0.6.1-linux-x86_64.tar.gz
+	sha256sums_x86_64 = a956fe0aafe03f49a92698eff8f344846723718683a92f81f5a2011f9ef9ee76
+	source_aarch64 = https://github.com/Correlens/glasstap/releases/download/v0.6.1/glasstap-v0.6.1-linux-arm64.tar.gz
+	sha256sums_aarch64 = a77bc49c2e0a5a1c4013c84f1754aec5af5d986aac737f61d92055fbf992aeba
 
 pkgname = glasstap-bin
