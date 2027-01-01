@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Linked the standalone Glasstap `v0.6.0` explainer video (MP4 + `.srt` release assets) from `README.md` and `docs/site/index.html`.
+
 ## [0.6.0] - 2026-12-31
 
 ### Added
