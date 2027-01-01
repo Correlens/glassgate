@@ -73,8 +73,8 @@
 
     var errBox = el("div", "vid-err");
     errBox.hidden = true;
-    errBox.appendChild(el("p", "", "Video stream could not load in this browser."));
-    var fallback = el("a", "btn btn-line", "Download MP4 directly");
+    errBox.appendChild(el("p", "", "Video could not play in this browser."));
+    var fallback = el("a", "btn btn-line", "Download MP4");
     fallback.href = cfg.src;
     fallback.rel = "noopener";
     errBox.appendChild(fallback);
@@ -88,27 +88,24 @@
       requestFull(video.readyState >= 1 ? video : stage);
     });
 
-    var foot = el("div", "vid-foot");
-    foot.appendChild(el("span", "", cfg.note || "Streams directly via HTTP byte ranges - no download required."));
-    var links = el("div", "vid-foot-links");
-    if (cfg.srt) {
-      var srtLink = el("a", "", "Captions (.srt)");
-      srtLink.href = cfg.srt;
-      srtLink.rel = "noopener";
-      links.appendChild(srtLink);
+    if (cfg.guide || cfg.download) {
+      var foot = el("div", "vid-foot");
+      var links = el("div", "vid-foot-links");
+      if (cfg.guide) {
+        var guideLink = el("a", "", "How it was made");
+        guideLink.href = cfg.guide;
+        guideLink.rel = "noopener";
+        links.appendChild(guideLink);
+      }
+      if (cfg.download) {
+        var dlLink = el("a", "", "Download MP4");
+        dlLink.href = cfg.src;
+        dlLink.rel = "noopener";
+        links.appendChild(dlLink);
+      }
+      foot.appendChild(links);
+      win.appendChild(foot);
     }
-    if (cfg.guide) {
-      var guideLink = el("a", "", "How this video was built");
-      guideLink.href = cfg.guide;
-      guideLink.rel = "noopener";
-      links.appendChild(guideLink);
-    }
-    var dlLink = el("a", "", "Download MP4");
-    dlLink.href = cfg.src;
-    dlLink.rel = "noopener";
-    links.appendChild(dlLink);
-    foot.appendChild(links);
-    win.appendChild(foot);
 
     return { win: win, video: video };
   }
@@ -116,13 +113,12 @@
   function readConfig(node) {
     return {
       src: node.getAttribute("data-video-src") || "",
-      title: node.getAttribute("data-video-title") || "Explainer video",
+      title: node.getAttribute("data-video-title") || "Video",
       sub: node.getAttribute("data-video-sub") || "",
       poster: node.getAttribute("data-video-poster") || "",
-      srt: node.getAttribute("data-video-srt") || "",
       guide: node.getAttribute("data-video-guide") || "",
       page: node.getAttribute("data-video-page") || "",
-      note: node.getAttribute("data-video-note") || ""
+      download: node.hasAttribute("data-video-download")
     };
   }
 

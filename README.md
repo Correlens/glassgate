@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://correlens.github.io/glasstap/">Live Demo &amp; Docs</a> ·
-  <a href="https://correlens.github.io/glasstap/player.html">Watch Video (66s)</a> ·
+  <a href="https://correlens.github.io/glasstap/player.html">Watch Demo</a> ·
   <a href="docs/macos.md">macOS Guide</a> ·
   <a href="docs/windows.md">Windows Guide</a> ·
   <a href="docs/VERIFY.md">Verify Releases</a> ·
@@ -54,9 +54,7 @@ irm https://raw.githubusercontent.com/Correlens/glasstap/main/install.ps1 | iex
 </p>
 
 <p align="center">
-  <a href="https://correlens.github.io/glasstap/player.html"><strong>Watch the 66s explainer video</strong></a> ·
-  <a href="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer-captioned.mp4">Download MP4</a> ·
-  <a href="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer.srt">Captions (.srt)</a>
+  <a href="https://correlens.github.io/glasstap/player.html"><strong>Watch the demo (1:06)</strong></a>
 </p>
 
 | In-Flight Secret Redaction (`gtap rewrites`) | Fail-Closed File Vault (`gtap vault watch`) |
