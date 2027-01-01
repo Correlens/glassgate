@@ -29,12 +29,19 @@
 ```bash
 # Linux & macOS (SHA-256 + optional cosign v3 bundle verification)
 curl -fsSL https://raw.githubusercontent.com/Correlens/glasstap/main/install.sh | bash
-gtap start -d && gtap doctor
+# or via Homebrew:
+brew install correlens/tap/glasstap
 ```
 
 ```powershell
 # Windows (native .exe, SHA-256 + optional cosign v3 bundle verification)
 irm https://raw.githubusercontent.com/Correlens/glasstap/main/install.ps1 | iex
+```
+
+```text
+# Claude Code plugin (skill + /glasstap command + SessionStart/Stop egress summary hooks)
+/plugin marketplace add Correlens/claude-plugins
+/plugin install glasstap@correlens-plugins
 ```
 
 > **What Glasstap does not do:** Certificate-pinned clients pass through after repeated TLS handshake failures (logged visibly with process attribution); Linux transparent mode and the File Vault daemon require root / `CAP_NET_ADMIN`; macOS and Windows support is younger than Linux; and Glasstap is an egress tap & file gate, not an OS sandbox.
@@ -130,10 +137,14 @@ Install and configure Glasstap from https://github.com/Correlens/glasstap on thi
 5. Register the local loopback /mcp server using `gtap token mcp` (never echo or log the bearer token in chat output).
 ```
 
-### Option 2: macOS & Linux
+### Option 2: macOS & Linux (Shell Installer or Homebrew)
 
 ```bash
+# Shell installer
 curl -fsSL https://raw.githubusercontent.com/Correlens/glasstap/main/install.sh | bash
+
+# Homebrew (macOS arm64/x86_64 & Linux)
+brew install correlens/tap/glasstap
 ```
 
 On both Linux and macOS this installs the latest published archive for your architecture and requires its matching SHA-256 file (failing closed on missing/mismatched checksums, and verifying the keyless cosign v3 bundle `SHA256SUMS.sigstore.json` when `cosign` is installed). See [`docs/VERIFY.md`](docs/VERIFY.md) for manual verification commands.
@@ -174,6 +185,15 @@ sudo gtap ca install
 gtap start -d
 gtap doctor
 gtap status
+```
+
+### Option 5: Claude Code Plugin
+
+Installs the [`glasstap`](https://github.com/Correlens/claude-plugins) skill, `/glasstap` egress summary command, and `SessionStart` / `Stop` hooks (passes bearer token strictly over stdin via `curl -K -`):
+
+```text
+/plugin marketplace add Correlens/claude-plugins
+/plugin install glasstap@correlens-plugins
 ```
 
 ---
