@@ -2835,6 +2835,8 @@ struct FlowsParams {
     rewritten: Option<bool>,
     min_up: Option<usize>,
     limit: Option<usize>,
+    format: Option<String>,
+    mask: Option<bool>,
 }
 
 async fn api_flows(
@@ -2845,6 +2847,13 @@ async fn api_flows(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
+    let mask_secrets = p
+        .mask
+        .unwrap_or_else(|| state.mask_secrets.load(Ordering::Relaxed));
+    let want_har = p
+        .format
+        .as_deref()
+        .is_some_and(|fmt| fmt.eq_ignore_ascii_case("har"));
     let flow_q = FlowQuery {
         q: p.q,
         host: p.host,
@@ -2857,9 +2866,37 @@ async fn api_flows(
         rewritten_only: p.rewritten.unwrap_or(false),
         min_up: p.min_up.unwrap_or(0),
         limit: p.limit.unwrap_or(300),
-        mask_secrets: state.mask_secrets.load(Ordering::Relaxed),
+        mask_secrets,
     };
     let collector = state.collector.clone();
+    if want_har {
+        let app_name = state
+            .config
+            .read()
+            .map(|c| c.brand.app_name.clone())
+            .unwrap_or_else(|_| crate::brand::DEFAULT_APP_NAME.to_string());
+        let records = tokio::task::spawn_blocking(move || collector.query_flow_records(&flow_q))
+            .await
+            .unwrap_or_default();
+        // `query_flow_records` already applied `mask_secrets` when true; keep `false` here to avoid double-masking.
+        let har = crate::collector::to_har(&records, &app_name, crate::brand::APP_VERSION, false);
+        let body = serde_json::to_vec_pretty(&har).unwrap_or_else(|_| b"{}".to_vec());
+        return (
+            StatusCode::OK,
+            [
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json; charset=utf-8"),
+                ),
+                (
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("attachment; filename=\"glasstap-flows.har\""),
+                ),
+            ],
+            body,
+        )
+            .into_response();
+    }
     let flows = tokio::task::spawn_blocking(move || collector.query_flows(&flow_q))
         .await
         .unwrap_or_default();

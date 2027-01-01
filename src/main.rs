@@ -382,6 +382,30 @@ enum Commands {
         #[arg(short = 'y', long = "yes")]
         yes: bool,
     },
+    /// Export captured HTTP/HTTPS flows (supports HAR 1.2)
+    Export {
+        /// Export format: har
+        #[arg(long, default_value = "har")]
+        format: String,
+        /// Write output to a file path instead of stdout
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+        /// Maximum number of flows to export
+        #[arg(short = 'n', long, default_value_t = 300)]
+        limit: usize,
+        /// Optional host filter
+        #[arg(long)]
+        host: Option<String>,
+        /// Optional process filter
+        #[arg(long)]
+        process: Option<String>,
+        /// Optional verdict filter (ALLOWED, BLOCKED, SINKHOLED, REWRITTEN, DLP_ALERT)
+        #[arg(long)]
+        verdict: Option<String>,
+        /// Include unmasked secrets (default masks secrets for safe sharing)
+        #[arg(long)]
+        unmasked: bool,
+    },
     /// Display brand identity, version, build metadata, and changelog
     About,
     /// Run headless container router mode (transparent proxy + optional DNS forwarder + flows.jsonl)
@@ -1234,6 +1258,7 @@ async fn async_main() -> Result<()> {
         cli.command,
         Commands::Status
             | Commands::Version { .. }
+            | Commands::Export { .. }
             | Commands::Completions { .. }
             | Commands::Manifest { .. }
             | Commands::Cache {
@@ -3391,6 +3416,124 @@ File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
                         );
                     }
                 }
+            }
+        }
+
+        Commands::Export {
+            format,
+            output,
+            limit,
+            host,
+            process,
+            verdict,
+            unmasked,
+        } => {
+            if !format.eq_ignore_ascii_case("har") {
+                anyhow::bail!("Unsupported export format '{format}' (supported: har)");
+            }
+            let mask = !unmasked;
+            let (eff, inst) = effective_runtime_config(&cfg, &paths);
+            let svc = probe_service_status(&eff);
+            let running = inst.is_some() || svc.active;
+            let har_bytes: Vec<u8> = if running && paths.token_file.is_file() {
+                let tok = std::fs::read_to_string(&paths.token_file)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let ui_host = if eff.ui_bind == "0.0.0.0" || eff.ui_bind == "::" {
+                    "127.0.0.1"
+                } else {
+                    eff.ui_bind.as_str()
+                };
+                let enc_q = |s: &str| -> String {
+                    s.bytes()
+                        .map(|b| {
+                            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                                (b as char).to_string()
+                            } else {
+                                format!("%{b:02X}")
+                            }
+                        })
+                        .collect()
+                };
+                let mut qs = vec![
+                    "format=har".to_string(),
+                    format!("limit={}", limit.clamp(1, 2000)),
+                    format!("mask={}", if mask { "true" } else { "false" }),
+                ];
+                if let Some(ref h) = host {
+                    qs.push(format!("host={}", enc_q(h)));
+                }
+                if let Some(ref p) = process {
+                    qs.push(format!("process={}", enc_q(p)));
+                }
+                if let Some(ref v) = verdict {
+                    qs.push(format!("verdict={}", enc_q(v)));
+                }
+                let url = format!("http://{ui_host}:{}/api/flows?{}", eff.ui_port, qs.join("&"));
+                let auth_hdr = vec![("Authorization".into(), format!("Bearer {tok}"))];
+                let resp = crate::ai::http_request(
+                    http::Method::GET,
+                    &url,
+                    &auth_hdr,
+                    None,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+                .context("query local Glasstap daemon for HAR export")?;
+                if resp.status != 200 {
+                    anyhow::bail!(
+                        "daemon returned HTTP {} exporting HAR: {}",
+                        resp.status,
+                        String::from_utf8_lossy(&resp.body)
+                    );
+                }
+                resp.body
+            } else {
+                let mut archived: Vec<crate::collector::FlowRecord> = Vec::new();
+                if let Ok(rd) = std::fs::read_dir(&paths.archive_flows_dir) {
+                    let mut files: Vec<PathBuf> = rd
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+                        .collect();
+                    files.sort();
+                    for fpath in files.into_iter().rev().take(limit.clamp(1, 2000)) {
+                        if let Ok(raw) = std::fs::read_to_string(&fpath)
+                            && let Ok(rec) = serde_json::from_str::<crate::collector::FlowRecord>(&raw)
+                        {
+                            if let Some(ref h) = host
+                                && !rec.host.to_ascii_lowercase().contains(&h.to_ascii_lowercase())
+                            {
+                                continue;
+                            }
+                            if let Some(ref p) = process
+                                && !rec.process.to_ascii_lowercase().contains(&p.to_ascii_lowercase())
+                            {
+                                continue;
+                            }
+                            if let Some(ref v) = verdict
+                                && !rec.verdict.eq_ignore_ascii_case(v)
+                            {
+                                continue;
+                            }
+                            archived.push(rec);
+                        }
+                    }
+                }
+                let har = crate::collector::to_har(
+                    &archived,
+                    &cfg.brand.app_name,
+                    crate::brand::APP_VERSION,
+                    mask,
+                );
+                serde_json::to_vec_pretty(&har)?
+            };
+            if let Some(out_path) = output {
+                std::fs::write(&out_path, &har_bytes)
+                    .with_context(|| format!("write HAR export {}", out_path.display()))?;
+                println!("Exported HAR 1.2 archive -> {}", out_path.display());
+            } else {
+                println!("{}", String::from_utf8_lossy(&har_bytes));
             }
         }
 

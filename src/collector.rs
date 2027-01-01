@@ -1303,7 +1303,7 @@ impl FlowCollector {
         serde_json::from_str::<FlowRecord>(&raw).ok()
     }
 
-    pub fn query_flows(&self, q: &FlowQuery) -> Vec<Value> {
+    pub fn query_flow_records(&self, q: &FlowQuery) -> Vec<FlowRecord> {
         let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let q_lower =
             q.q.as_deref()
@@ -1350,9 +1350,11 @@ impl FlowCollector {
                 }
             }
             if let Some(code) = q.status_code
-                && code > 0 && f.status_code != code {
-                    return false;
-                }
+                && code > 0
+                && f.status_code != code
+            {
+                return false;
+            }
             if let Some(ref p) = q.process {
                 let p_trim = p.trim();
                 if !p_trim.is_empty()
@@ -1366,35 +1368,39 @@ impl FlowCollector {
                 }
             }
             if let Some(ref v) = q.verdict
-                && !v.is_empty() {
-                    if v.eq_ignore_ascii_case("REWRITTEN") {
-                        if f.rewrites.is_empty() {
-                            return false;
-                        }
-                    } else if v.eq_ignore_ascii_case("DLP_ALERT") {
-                        if f.dlp_alerts.is_empty() {
-                            return false;
-                        }
-                    } else if !f.verdict.eq_ignore_ascii_case(v) {
+                && !v.is_empty()
+            {
+                if v.eq_ignore_ascii_case("REWRITTEN") {
+                    if f.rewrites.is_empty() {
                         return false;
                     }
-                }
-            if let Some(ref m) = q.method
-                && !m.is_empty() && !f.method.eq_ignore_ascii_case(m) {
+                } else if v.eq_ignore_ascii_case("DLP_ALERT") {
+                    if f.dlp_alerts.is_empty() {
+                        return false;
+                    }
+                } else if !f.verdict.eq_ignore_ascii_case(v) {
                     return false;
                 }
+            }
+            if let Some(ref m) = q.method
+                && !m.is_empty()
+                && !f.method.eq_ignore_ascii_case(m)
+            {
+                return false;
+            }
             if let Some(ref d) = q.dissector
-                && !d.is_empty() {
-                    let fd = f
-                        .dissection
-                        .as_ref()
-                        .and_then(|v| v.get("dissector"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if !fd.eq_ignore_ascii_case(d) {
-                        return false;
-                    }
+                && !d.is_empty()
+            {
+                let fd = f
+                    .dissection
+                    .as_ref()
+                    .and_then(|v| v.get("dissector"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !fd.eq_ignore_ascii_case(d) {
+                    return false;
                 }
+            }
             if q.rewritten_only && f.rewrites.is_empty() {
                 return false;
             }
@@ -1402,9 +1408,10 @@ impl FlowCollector {
                 return false;
             }
             if let Some(ref ql) = q_lower
-                && !flow_matches_deep_search(f, ql, q_regex.as_ref()) {
-                    return false;
-                }
+                && !flow_matches_deep_search(f, ql, q_regex.as_ref())
+            {
+                return false;
+            }
             true
         };
 
@@ -1415,19 +1422,18 @@ impl FlowCollector {
                 continue;
             }
             seen_ids.insert(f.id.clone());
-            let item = if q.mask_secrets {
-                flow_to_summary_json(&mask_flow(f.clone()))
+            let rec = if q.mask_secrets {
+                mask_flow(f.clone())
             } else {
-                flow_to_summary_json(f)
+                f.clone()
             };
-            out.push(item);
+            out.push(rec);
             if out.len() >= limit {
                 break;
             }
         }
         drop(g);
 
-        // If a filter is active and we haven't filled `limit`, also search archived flows on disk
         let has_filter = q_lower.is_some()
             || q.host.as_ref().is_some_and(|s| !s.trim().is_empty())
             || q.path.as_ref().is_some_and(|s| !s.trim().is_empty())
@@ -1466,15 +1472,18 @@ impl FlowCollector {
                     continue;
                 }
                 seen_ids.insert(f.id.clone());
-                let item = if q.mask_secrets {
-                    flow_to_summary_json(&mask_flow(f))
-                } else {
-                    flow_to_summary_json(&f)
-                };
-                out.push(item);
+                let rec = if q.mask_secrets { mask_flow(f) } else { f };
+                out.push(rec);
             }
         }
         out
+    }
+
+    pub fn query_flows(&self, q: &FlowQuery) -> Vec<Value> {
+        self.query_flow_records(q)
+            .iter()
+            .map(flow_to_summary_json)
+            .collect()
     }
 
     pub fn list_processes(&self) -> Vec<String> {
@@ -1934,6 +1943,179 @@ fn flow_matches_deep_search(f: &FlowRecord, q_lower: &str, rx: Option<&Regex>) -
         }
     }
     false
+}
+
+fn parse_har_query_string(path: &str) -> Vec<Value> {
+    let Some((_, qs)) = path.split_once('?') else {
+        return Vec::new();
+    };
+    qs.split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            serde_json::json!({ "name": k, "value": v })
+        })
+        .collect()
+}
+
+fn find_header_ci<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn har_http_version(proto: &str) -> &'static str {
+    let p = proto.to_ascii_lowercase();
+    if p.contains("h2") || p.contains("2") {
+        "HTTP/2.0"
+    } else if p.contains("1.0") {
+        "HTTP/1.0"
+    } else {
+        "HTTP/1.1"
+    }
+}
+
+/// Serializes captured `FlowRecord`s into a valid HAR 1.2 (HTTP Archive) JSON document.
+/// When `mask_secrets` is `true`, each flow passes through `mask_flow` before serialization so
+/// redacted credentials and secrets are never exported in plaintext.
+pub fn to_har(
+    flows: &[FlowRecord],
+    creator_name: &str,
+    creator_version: &str,
+    mask_secrets: bool,
+) -> Value {
+    let entries: Vec<Value> = flows
+        .iter()
+        .map(|raw_flow| {
+            let owned;
+            let f = if mask_secrets {
+                owned = mask_flow(raw_flow.clone());
+                &owned
+            } else {
+                raw_flow
+            };
+            let scheme = if f.scheme.trim().is_empty() {
+                "https"
+            } else {
+                f.scheme.as_str()
+            };
+            let path = if f.path.starts_with('/') {
+                f.path.as_str()
+            } else if f.path.is_empty() {
+                "/"
+            } else {
+                f.path.as_str()
+            };
+            let default_port = if scheme.eq_ignore_ascii_case("http") {
+                80
+            } else {
+                443
+            };
+            let authority = if f.dst_port != 0 && f.dst_port != default_port {
+                format!("{}:{}", f.host, f.dst_port)
+            } else {
+                f.host.clone()
+            };
+            let url = if path.starts_with("http://") || path.starts_with("https://") {
+                path.to_string()
+            } else if path.starts_with('/') {
+                format!("{scheme}://{authority}{path}")
+            } else {
+                format!("{scheme}://{authority}/{path}")
+            };
+
+            let http_ver = har_http_version(&f.proto);
+            let req_headers: Vec<Value> = f
+                .req_headers
+                .iter()
+                .map(|(k, v)| serde_json::json!({ "name": k, "value": v }))
+                .collect();
+            let resp_headers: Vec<Value> = f
+                .resp_headers
+                .iter()
+                .map(|(k, v)| serde_json::json!({ "name": k, "value": v }))
+                .collect();
+            let req_mime = find_header_ci(&f.req_headers, "content-type")
+                .unwrap_or("application/octet-stream");
+            let resp_mime = find_header_ci(&f.resp_headers, "content-type")
+                .unwrap_or("application/octet-stream");
+            let redirect_url = find_header_ci(&f.resp_headers, "location").unwrap_or("");
+            let status_text = http::StatusCode::from_u16(f.status_code)
+                .ok()
+                .and_then(|s| s.canonical_reason())
+                .unwrap_or("");
+
+            let mut request = serde_json::json!({
+                "method": if f.method.is_empty() { "GET" } else { f.method.as_str() },
+                "url": url,
+                "httpVersion": http_ver,
+                "cookies": [],
+                "headers": req_headers,
+                "queryString": parse_har_query_string(&f.path),
+                "headersSize": -1,
+                "bodySize": f.req_bytes as i64,
+            });
+            if !f.req_body_preview.is_empty() {
+                request["postData"] = serde_json::json!({
+                    "mimeType": req_mime,
+                    "text": f.req_body_preview,
+                });
+            }
+
+            let response = serde_json::json!({
+                "status": f.status_code,
+                "statusText": status_text,
+                "httpVersion": http_ver,
+                "cookies": [],
+                "headers": resp_headers,
+                "content": {
+                    "size": f.resp_bytes as i64,
+                    "mimeType": resp_mime,
+                    "text": f.resp_body_preview,
+                },
+                "redirectURL": redirect_url,
+                "headersSize": -1,
+                "bodySize": f.resp_bytes as i64,
+            });
+
+            serde_json::json!({
+                "startedDateTime": f.timestamp,
+                "time": f.duration_ms,
+                "request": request,
+                "response": response,
+                "cache": {},
+                "timings": {
+                    "send": 0,
+                    "wait": f.duration_ms,
+                    "receive": 0,
+                },
+                "serverIPAddress": f.dst_ip,
+                "_glasstap": {
+                    "id": f.id,
+                    "process": f.process,
+                    "pid": f.pid,
+                    "verdict": f.verdict,
+                    "rule_name": f.rule_name,
+                    "dlp_alerts": f.dlp_alerts,
+                    "rewrite_count": f.rewrites.len(),
+                    "vault_tainted": f.vault_taint.is_some(),
+                },
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "log": {
+            "version": "1.2",
+            "creator": {
+                "name": creator_name,
+                "version": creator_version,
+            },
+            "pages": [],
+            "entries": entries,
+        }
+    })
 }
 
 pub fn flow_to_summary_json(f: &FlowRecord) -> Value {
