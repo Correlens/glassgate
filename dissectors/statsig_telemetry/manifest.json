@@ -1,0 +1,9 @@
+{
+  "id": "statsig_telemetry",
+  "name": "Statsig Feature Flags & Telemetry",
+  "priority": 16,
+  "category": "telemetry",
+  "enabled": true,
+  "builtin": true,
+  "description": "Decodes Statsig feature-gate evaluations and event telemetry batches (/v1/rgstr, /v1/log_event, /v1/initialize) used by AI coding agents without logging raw API keys."
+}

@@ -415,7 +415,7 @@ pub fn published_tool_defs() -> Vec<LlmToolDef> {
                 "required": ["name", "plugin", "hosts"],
                 "properties": {
                     "name": { "type": "string" },
-                    "plugin": { "type": "string", "enum": ["clearcut", "otlp_telemetry", "connect_rpc", "llm_api", "google_checkin", "google_rpc", "ws_frames", "oauth_jwt", "form_git", "generic"] },
+                    "plugin": { "type": "string", "enum": ["clearcut", "otlp_telemetry", "statsig_telemetry", "connect_rpc", "llm_api", "google_checkin", "google_rpc", "ws_frames", "oauth_jwt", "form_git", "generic"] },
                     "hosts": { "type": "array", "items": { "type": "string" } },
                     "paths": { "type": "array", "items": { "type": "string" }, "default": [] }
                 }

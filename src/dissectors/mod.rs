@@ -9,6 +9,7 @@ pub mod llm_api;
 pub mod oauth_jwt;
 pub mod otlp_telemetry;
 pub mod protobuf_wire;
+pub mod statsig_telemetry;
 pub mod ws_frames;
 
 use crate::config::atomic_write_text;
@@ -503,6 +504,7 @@ fn builtin_matches(id: &str, inp: &DissectionInput<'_>) -> bool {
     match id {
         "clearcut" => clearcut::matches(inp),
         "otlp_telemetry" => otlp_telemetry::matches(inp),
+        "statsig_telemetry" => statsig_telemetry::matches(inp),
         "connect_rpc" => connect_rpc::matches(inp),
         "llm_api" => llm_api::matches(inp),
         "google_checkin" => google_checkin::matches(inp),
@@ -519,6 +521,7 @@ fn run_plugin(plugin_id: &str, inp: &DissectionInput<'_>) -> Value {
     match plugin_id {
         "clearcut" => clearcut::dissect(inp),
         "otlp_telemetry" => otlp_telemetry::dissect(inp),
+        "statsig_telemetry" => statsig_telemetry::dissect(inp),
         "connect_rpc" => connect_rpc::dissect(inp),
         "llm_api" => llm_api::dissect(inp),
         "google_checkin" => google_checkin::dissect(inp),
