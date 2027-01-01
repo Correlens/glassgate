@@ -1,6 +1,6 @@
 [package]
 name = "glasstap"
-version = "0.6.0"
+version = "0.6.1"
 rust-version = "1.91"
 edition = "2024"
 description = "L7 egress inspector, policy/rewrite proxy, AI & DNS guard, and fail-closed File Vault"

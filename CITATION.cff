@@ -3,8 +3,8 @@ message: "If you use Glasstap in research, security testing, or engineering work
 title: "Glasstap"
 abstract: "A standalone Rust L7 egress inspector, transparent nftables proxy, AI-era telemetry guard, modular protocol dissector engine, and boundary-isolated MCP server."
 type: software
-version: "0.6.0"
-date-released: "2026-12-31"
+version: "0.6.1"
+date-released: "2027-01-01"
 license: Apache-2.0
 repository-code: "https://github.com/Correlens/glasstap"
 url: "https://correlens.com"

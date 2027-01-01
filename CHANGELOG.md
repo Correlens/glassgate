@@ -3,11 +3,23 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.1] - 2027-01-01
 
 ### Added
 
-- Linked the standalone Glasstap `v0.6.0` explainer video (MP4 + `.srt` release assets) from `README.md` and `docs/site/index.html`.
+- **Statsig L7 telemetry dissector (`statsig_telemetry`)**: Added built-in decoder (`dissectors/statsig_telemetry/` + `src/dissectors/statsig_telemetry/mod.rs`, priority `16`) for `/v1/rgstr`, `/v1/log_event`, and `/v1/initialize` with gzip decompression, API-key/email/token sanitization, and malformed-JSON handling.
+- **HAR 1.2 flow export**: Added `collector::to_har(...)`, `GET /api/flows?format=har`, and CLI `gtap export --format har [-o file] [--host/--process/--verdict]` preserving secret masking by default.
+- **Platform walkthroughs & CLI demos**: Added `docs/macos.md` (LaunchAgent, CA rotation, NFSv3 File Vault), `docs/windows.md` (native PowerShell installer, proxy/CA env setup, Cloud Filter File Vault), and 3 VHS demo tapes/GIFs under `docs/demo/`.
+- **Explainer video & packaging docs**: Linked the standalone `v0.6.0` explainer video (MP4 + `.srt` release assets) from `README.md` and `docs/site/index.html`, documented Homebrew tap, Claude Code plugin, and `crates.io` install paths, and added an idempotent `publish-crates-io` job to `.github/workflows/release.yml`.
+
+### Changed
+
+- **Decision schema & UI polish**: Renamed `convient.decision v1` schema and UI badges to `glasstap.decision v1`, refreshed all 8 product screenshots and `docs/site/assets/social-preview.png` from live `glasstap`, tightened the `README.md` top screen, and parameterized `GH_BIN` in `scripts/release.sh`.
+- **Dependencies & CI actions**: Updated `base64` (`0.23`), `brotli` (`9.1`), `libc` (`0.2.192`), `tokio` (`1.55.1`), `x509-parser` (`0.18`), `actions/upload-pages-artifact` (`v5.0.1`), and `actions/upload-artifact` (`v7.0.2`).
+
+### Tests
+
+- Added 9 unit tests covering `statsig_telemetry`, HAR 1.2 export & secret redaction, and rewrite/redaction validation edge cases (invalid regex, empty pattern, multi-rule UTF-8 preservation, case-insensitive headers, binary/gzip safety, and malformed hex/base64/framing headers).
 
 ## [0.6.0] - 2026-12-31
 
