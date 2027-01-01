@@ -7054,7 +7054,7 @@ fn test_extensible_templates_and_dissector_folder_toggles() {
 
     // 2. Dissector folder catalog: enable/disable built-ins + custom declarative folder
     let cat0 = load_dissector_catalog(&paths.dissectors_dir);
-    assert_eq!(cat0.len(), 10);
+    assert_eq!(cat0.len(), 11);
     assert!(cat0.iter().find(|d| d.id == "oauth_jwt").unwrap().enabled);
 
     let (_, cat_disabled) = set_dissector_enabled(&paths.dissectors_dir, "oauth_jwt", false).unwrap();
@@ -7318,7 +7318,7 @@ async fn test_mcp_server_jsonrpc_boundary_isolation_and_llms_txt() {
     let dis_json: serde_json::Value =
         serde_json::from_slice(&res_dis.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(dis_json["result"]["isError"], false);
-    assert_eq!(dis_json["result"]["structuredContent"]["count"].as_u64().unwrap(), 10);
+    assert_eq!(dis_json["result"]["structuredContent"]["count"].as_u64().unwrap(), 11);
     assert!(dis_json["result"]["structuredContent"]["optional_plugins"].as_array().unwrap().len() >= 2);
 
     // 5. Boundary isolation: host/privilege tools (e.g. firewall_enable) must be rejected over /mcp
@@ -12867,4 +12867,374 @@ fn test_effective_user_passwd_uses_posix_getpwnam_for_macos_opendirectory() {
     let cfg_rs = std::fs::read_to_string("src/config.rs").unwrap();
     assert!(cfg_rs.contains("libc::getpwnam"));
     assert!(cfg_rs.contains("libc::getpwuid"));
+}
+
+// --- Issue #26: Statsig L7 telemetry dissector unit tests ---
+
+#[test]
+fn test_statsig_telemetry_dissector_happy_path_gzip_and_secret_sanitization() {
+    use crate::dissectors::{DissectionInput, dissect_flow_with_catalog};
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+
+    let payload = serde_json::json!({
+        "statsigMetadata": {
+            "sdkType": "js-client",
+            "sdkVersion": "6.14.0",
+            "stableID": "anon-stable-id-001",
+            "sessionID": "sess-001"
+        },
+        "events": [
+            {
+                "eventName": "statsig::gate_exposure",
+                "user": { "userID": "u-1", "email": "alice@example.com" },
+                "metadata": { "gate": "tengu_tool_search", "api_key": "sk-secret-must-redact" }
+            },
+            {
+                "eventName": "tengu_api_success",
+                "metadata": { "model": "claude-sonnet-4" }
+            }
+        ]
+    });
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(payload.to_string().as_bytes()).unwrap();
+    let gz_bytes = gz.finish().unwrap();
+
+    let req_headers = vec![
+        ("statsig-api-key".to_string(), "client-SECRET-STATSIG-KEY-999".to_string()),
+        ("content-encoding".to_string(), "gzip".to_string()),
+    ];
+    let inp = DissectionInput {
+        method: "POST",
+        host: "statsig.anthropic.com",
+        path: "/v1/rgstr?k=client-SECRET",
+        req_headers: &req_headers,
+        req_content_type: "application/json",
+        req_body: &gz_bytes,
+        resp_content_type: "application/json",
+        resp_body: br#"{"success":true}"#,
+    };
+    let res = dissect_flow_with_catalog(&inp, &[], &[]);
+    assert_eq!(res["dissector"], "statsig_telemetry");
+    assert_eq!(res["category"], "telemetry");
+    assert_eq!(res["fields"]["gzip_compressed"], true);
+    assert_eq!(res["fields"]["api_key_present"], true);
+    assert_eq!(res["fields"]["sdk_type"], "js-client");
+    assert_eq!(res["fields"]["event_count"], 2);
+    assert_eq!(res["fields"]["exposure_count"], 1);
+    let dumped = res.to_string();
+    assert!(!dumped.contains("client-SECRET-STATSIG-KEY-999"), "raw statsig-api-key must never be emitted");
+    assert!(!dumped.contains("sk-secret-must-redact"), "nested api_key must be redacted");
+    assert!(!dumped.contains("alice@example.com"), "user email must be redacted");
+}
+
+#[test]
+fn test_statsig_telemetry_dissector_malformed_json_and_non_matching_hosts() {
+    use crate::dissectors::{DissectionInput, statsig_telemetry};
+
+    let malformed_inp = DissectionInput {
+        method: "POST",
+        host: "events.statsigapi.net",
+        path: "/v1/log_event",
+        req_headers: &[],
+        req_content_type: "application/json",
+        req_body: b"{not valid json!!!",
+        resp_content_type: "",
+        resp_body: b"",
+    };
+    assert!(statsig_telemetry::matches(&malformed_inp));
+    let res = statsig_telemetry::dissect(&malformed_inp);
+    assert_eq!(res["dissector"], "statsig_telemetry");
+    assert_eq!(res["fields"]["parse_error"], "invalid_json");
+
+    let unrelated = DissectionInput {
+        method: "POST",
+        host: "api.github.com",
+        path: "/repos/Correlens/glasstap/issues",
+        req_headers: &[],
+        req_content_type: "application/json",
+        req_body: br#"{"title":"hello"}"#,
+        resp_content_type: "application/json",
+        resp_body: b"{}",
+    };
+    assert!(!statsig_telemetry::matches(&unrelated));
+}
+
+// --- Issue #29: HAR 1.2 export unit tests ---
+
+#[test]
+fn test_har_1_2_export_structure_and_secret_redaction_preservation() {
+    use crate::collector::{FlowRecord, to_har};
+
+    let secret_tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    let flow = FlowRecord {
+        id: "fl-har-001".to_string(),
+        timestamp: "2026-12-31T18:00:00Z".to_string(),
+        ts_epoch: 1798740000.0,
+        proto: "http1".to_string(),
+        method: "POST".to_string(),
+        scheme: "https".to_string(),
+        host: "api.openai.com".to_string(),
+        sni: "api.openai.com".to_string(),
+        path: "/v1/chat/completions?stream=false&api_version=1".to_string(),
+        dst_ip: "104.18.7.192".to_string(),
+        dst_port: 443,
+        src_port: 51234,
+        process: "claude".to_string(),
+        pid: 4242,
+        status_code: 200,
+        duration_ms: 145,
+        req_bytes: 96,
+        resp_bytes: 128,
+        verdict: "ALLOWED".to_string(),
+        req_headers: vec![
+            ("Authorization".to_string(), format!("Bearer {secret_tok}")),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ],
+        resp_headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        req_body_preview: format!(r#"{{"token":"{secret_tok}","prompt":"audit"}}"#),
+        resp_body_preview: r#"{"ok":true}"#.to_string(),
+        dlp_alerts: vec!["github_pat".to_string()],
+        ..Default::default()
+    };
+
+    let har = to_har(&[flow], "Glasstap", "0.6.0", true);
+    assert_eq!(har["log"]["version"], "1.2");
+    assert_eq!(har["log"]["creator"]["name"], "Glasstap");
+    assert_eq!(har["log"]["creator"]["version"], "0.6.0");
+    let entries = har["log"]["entries"].as_array().expect("entries array");
+    assert_eq!(entries.len(), 1);
+    let e = &entries[0];
+    assert_eq!(e["startedDateTime"], "2026-12-31T18:00:00Z");
+    assert_eq!(e["time"], 145);
+    assert_eq!(e["request"]["method"], "POST");
+    assert_eq!(
+        e["request"]["url"],
+        "https://api.openai.com/v1/chat/completions?stream=false&api_version=1"
+    );
+    assert_eq!(e["request"]["httpVersion"], "HTTP/1.1");
+    assert_eq!(e["request"]["queryString"].as_array().unwrap().len(), 2);
+    assert_eq!(e["response"]["status"], 200);
+    assert_eq!(e["response"]["statusText"], "OK");
+    assert_eq!(e["response"]["content"]["mimeType"], "application/json");
+    assert_eq!(e["_glasstap"]["process"], "claude");
+
+    // Masked HAR must NEVER contain raw secret token
+    let serialized = har.to_string();
+    assert!(
+        !serialized.contains(secret_tok),
+        "masked HAR export must preserve secret redaction"
+    );
+
+    // CLI parser accepts `gtap export --format har -o out.har`
+    assert!(crate::parse_cli_from(["gtap", "export", "--format", "har", "-o", "out.har"]).is_ok());
+}
+
+// --- Issue #30: Custom rewrite & redaction rule validation edge cases ---
+
+#[test]
+fn test_rewrite_edge_invalid_regex_returns_error_no_panic() {
+    use crate::rewrite::{RewriteRule, normalize_rule};
+    let bad = RewriteRule {
+        name: "Bad Regex".into(),
+        action: "replace".into(),
+        direction: "request".into(),
+        part: "body".into(),
+        match_type: "regex".into(),
+        pattern: "(unclosed[group".into(),
+        replacement: "[REDACTED]".into(),
+        ..Default::default()
+    };
+    let err = normalize_rule(bad).expect_err("invalid regex must fail cleanly");
+    assert!(
+        err.to_string().contains("Invalid regex"),
+        "expected actionable regex error, got: {err}"
+    );
+}
+
+#[test]
+fn test_rewrite_edge_empty_pattern_rejected() {
+    use crate::rewrite::{RewriteRule, normalize_rule};
+    let empty = RewriteRule {
+        name: "Empty Pattern".into(),
+        action: "block".into(),
+        direction: "both".into(),
+        part: "any".into(),
+        match_type: "plain".into(),
+        pattern: String::new(),
+        ..Default::default()
+    };
+    let err = normalize_rule(empty).expect_err("empty pattern must be rejected");
+    assert!(err.to_string().contains("cannot be empty"));
+}
+
+#[test]
+fn test_rewrite_edge_overlapping_multi_rule_redactions_preserve_utf8_and_length() {
+    use crate::rewrite::{RewriteRule, apply_rule_to_bytes, normalize_rule};
+    let r1 = normalize_rule(RewriteRule {
+        name: "Redact Secret Prefix".into(),
+        enabled: true,
+        action: "replace".into(),
+        direction: "request".into(),
+        part: "body".into(),
+        match_type: "plain".into(),
+        pattern: "sk-live-αβγ-9999".into(),
+        replacement: "[REDACTED_KEY]".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let r2 = normalize_rule(RewriteRule {
+        name: "Redact Nested Token".into(),
+        enabled: true,
+        action: "replace".into(),
+        direction: "request".into(),
+        part: "body".into(),
+        match_type: "regex".into(),
+        pattern: r"tok_[a-z0-9]{6}".into(),
+        replacement: "[MASK]".into(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let input = "note=héllo key=sk-live-αβγ-9999 secondary=tok_ab12cd end=✓".as_bytes();
+    let (step1, c1, _, _, _) = apply_rule_to_bytes(input, &r1).unwrap();
+    let (step2, c2, _, _, _) = apply_rule_to_bytes(&step1, &r2).unwrap();
+    assert_eq!(c1, 1);
+    assert_eq!(c2, 1);
+    let final_str = std::str::from_utf8(&step2).expect("output must stay valid UTF-8");
+    assert_eq!(
+        final_str,
+        "note=héllo key=[REDACTED_KEY] secondary=[MASK] end=✓"
+    );
+    assert_eq!(step2.len(), final_str.len());
+}
+
+#[test]
+fn test_rewrite_edge_case_insensitive_header_matching() {
+    use crate::rewrite::{RewriteRule, apply_rule_to_bytes, normalize_rule};
+    let rule = normalize_rule(RewriteRule {
+        name: "Mask Auth Header CI".into(),
+        enabled: true,
+        action: "replace".into(),
+        direction: "request".into(),
+        part: "headers".into(),
+        match_type: "regex".into(),
+        pattern: r"authorization:\s*bearer\s+\S+".into(),
+        replacement: "Authorization: Bearer [REDACTED]".into(),
+        case_sensitive: false,
+        ..Default::default()
+    })
+    .unwrap();
+
+    let hdr_upper = b"Host: example.com\r\nAuthorization: Bearer super_secret_123\r\n";
+    let hdr_lower = b"host: example.com\r\nauthorization: bearer super_secret_456\r\n";
+    let (out1, c1, _, _, _) = apply_rule_to_bytes(hdr_upper, &rule).unwrap();
+    let (out2, c2, _, _, _) = apply_rule_to_bytes(hdr_lower, &rule).unwrap();
+    assert_eq!(c1, 1);
+    assert_eq!(c2, 1);
+    assert!(String::from_utf8_lossy(&out1).contains("Authorization: Bearer [REDACTED]"));
+    assert!(!String::from_utf8_lossy(&out1).contains("super_secret_123"));
+    assert!(String::from_utf8_lossy(&out2).contains("Authorization: Bearer [REDACTED]"));
+    assert!(!String::from_utf8_lossy(&out2).contains("super_secret_456"));
+}
+
+#[test]
+fn test_rewrite_edge_binary_and_gzip_payloads_not_corrupted() {
+    use crate::rewrite::{RewriteRule, apply_rule_to_bytes, normalize_rule};
+    use flate2::Compression;
+    use flate2::read::GzDecoder;
+    use flate2::write::GzEncoder;
+    use std::io::{Read as _, Write as _};
+
+    // 1. Non-matching text rule over arbitrary binary + gzip bytes must leave bytes bit-for-bit intact
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(b"{\"status\":\"ok\",\"payload\":\"clean\"}").unwrap();
+    let gz_bytes = gz.finish().unwrap();
+
+    let rule = normalize_rule(RewriteRule {
+        name: "No Match Binary".into(),
+        enabled: true,
+        action: "replace".into(),
+        direction: "response".into(),
+        part: "body".into(),
+        match_type: "plain".into(),
+        pattern: "NEVER_PRESENT_SECRET".into(),
+        replacement: "[MASKED]".into(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let (out, count, _, _, _) = apply_rule_to_bytes(&gz_bytes, &rule).unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(out, gz_bytes, "binary/gzip payload must remain byte-identical");
+    let mut dec = GzDecoder::new(&out[..]);
+    let mut plain = String::new();
+    dec.read_to_string(&mut plain).unwrap();
+    assert_eq!(plain, "{\"status\":\"ok\",\"payload\":\"clean\"}");
+
+    // 2. Binary hex replacement works cleanly without UTF-8 corruption
+    let hex_rule = normalize_rule(RewriteRule {
+        name: "Patch Magic Bytes".into(),
+        enabled: true,
+        action: "replace".into(),
+        direction: "response".into(),
+        part: "body".into(),
+        match_type: "hex".into(),
+        pattern: "deadbeef".into(),
+        replacement: "cafebabe".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let raw_bin = vec![0x00, 0xff, 0xde, 0xad, 0xbe, 0xef, 0x80, 0x01];
+    let (patched, hcnt, _, _, _) = apply_rule_to_bytes(&raw_bin, &hex_rule).unwrap();
+    assert_eq!(hcnt, 1);
+    assert_eq!(patched, vec![0x00, 0xff, 0xca, 0xfe, 0xba, 0xbe, 0x80, 0x01]);
+}
+
+#[test]
+fn test_rewrite_edge_malformed_hex_base64_and_forbidden_local_response_headers() {
+    use crate::rewrite::{LocalResponse, RewriteRule, normalize_rule};
+
+    let odd_hex = RewriteRule {
+        name: "Odd Hex".into(),
+        match_type: "hex".into(),
+        pattern: "abc".into(),
+        ..Default::default()
+    };
+    assert!(normalize_rule(odd_hex).is_err());
+
+    let bad_b64 = RewriteRule {
+        name: "Bad B64".into(),
+        match_type: "base64".into(),
+        pattern: "!!!not-base64!!!".into(),
+        ..Default::default()
+    };
+    assert!(normalize_rule(bad_b64).is_err());
+
+    let bad_framing = RewriteRule {
+        name: "Bad Local Header".into(),
+        action: "respond".into(),
+        pattern: "match".into(),
+        local_response: Some(LocalResponse {
+            status: 200,
+            headers: vec![("Content-Length".into(), "999".into())],
+            body: "hi".into(),
+        }),
+        ..Default::default()
+    };
+    assert!(normalize_rule(bad_framing).is_err());
+
+    let bad_upgrade = RewriteRule {
+        name: "Bad Upgrade Status".into(),
+        action: "respond".into(),
+        pattern: "match".into(),
+        local_response: Some(LocalResponse {
+            status: 101,
+            headers: vec![],
+            body: String::new(),
+        }),
+        ..Default::default()
+    };
+    assert!(normalize_rule(bad_upgrade).is_err());
 }
