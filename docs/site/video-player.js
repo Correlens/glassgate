@@ -89,7 +89,7 @@
     });
 
     var foot = el("div", "vid-foot");
-    foot.appendChild(el("span", "", cfg.note || "Streams directly via HTTP byte ranges \u2014 no download required."));
+    foot.appendChild(el("span", "", cfg.note || "Streams directly via HTTP byte ranges - no download required."));
     var links = el("div", "vid-foot-links");
     if (cfg.srt) {
       var srtLink = el("a", "", "Captions (.srt)");
