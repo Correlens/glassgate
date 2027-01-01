@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Reusable in-page streaming `<video>` window player (`docs/site/video-player.{js,css}`) and full-size standalone page (`docs/site/player.html`) with `Open in new tab`, `Full screen`, and HTTP byte-range streaming (no download required, strict CSP `media-src`).
+
 ## [0.6.1] - 2027-01-01
 
 ### Added

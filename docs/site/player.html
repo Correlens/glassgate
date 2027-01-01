@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self' data:; media-src 'self' https://github.com https://*.githubusercontent.com; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Glasstap — Explainer Video (66s)</title>
+  <meta name="description" content="Watch the 66-second Glasstap explainer video directly in your browser — no download required.">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <meta property="og:title" content="Glasstap — Explainer Video (66s)">
+  <meta property="og:image" content="https://correlens.github.io/glasstap/assets/video-poster.jpg">
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="video-player.css">
+</head>
+<body class="vid-page">
+  <header class="vid-page-nav">
+    <a class="vid-page-back" href="index.html">
+      <svg viewBox="0 0 64 64" width="22" height="22" aria-hidden="true" focusable="false"><path d="M49 17.5 A22 22 0 1 0 54 32" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/><path d="M32 32 H62" fill="none" stroke="var(--accent)" stroke-width="6.5" stroke-linecap="round"/><circle cx="32" cy="32" r="6" fill="var(--accent)"/></svg>
+      <span>&larr; Back to Glasstap</span>
+    </a>
+    <button type="button" class="theme-switch" id="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme">
+      <span class="theme-switch-track" aria-hidden="true"><span class="theme-switch-knob"></span></span>
+      <span class="theme-switch-label">Dark</span>
+    </button>
+  </header>
+
+  <main class="vid-page-main">
+    <div id="video-player-mount" class="vid-page-mount"
+      data-video-src="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer-captioned.mp4"
+      data-video-title="Glasstap — Explainer Video (66s)"
+      data-video-sub="1280×720 · Captioned · Apache-2.0"
+      data-video-poster="assets/video-poster.jpg"
+      data-video-srt="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer.srt"></div>
+  </main>
+
+  <script src="site.js" defer></script>
+  <script src="video-player.js" defer></script>
+</body>
+</html>

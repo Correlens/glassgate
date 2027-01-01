@@ -1,0 +1,202 @@
+/* Reusable Video Window Player (modal + standalone full-size page).
+   Shares the site's .win / .win-bar chrome. Zero external dependencies. */
+.vid-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(6, 9, 13, 0.78);
+  backdrop-filter: blur(4px);
+}
+.vid-win {
+  width: min(1040px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius, 14px);
+  overflow: hidden;
+  border: 1px solid var(--dark-line, #2a2f3a);
+  background: #070a0e;
+  box-shadow: 0 40px 90px -28px rgba(0, 0, 0, 0.85);
+}
+.vid-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #05070a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vid-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #05070a;
+  object-fit: contain;
+}
+.vid-err {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  background: rgba(5, 7, 10, 0.92);
+  color: #e2e8f0;
+  font-size: 0.95rem;
+}
+.vid-err[hidden] { display: none; }
+.vid-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 16px;
+  background: var(--dark-bg, #0d1117);
+  border-top: 1px solid var(--dark-line, #2a2f3a);
+  color: #9aa3b2;
+  font-size: 0.82rem;
+}
+.vid-foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.vid-foot a {
+  color: #d8dee9;
+  text-decoration: none;
+  font-weight: 600;
+}
+.vid-foot a:hover { color: #4cc38a; text-decoration: underline; }
+
+/* Standalone player.html layout */
+.vid-page {
+  min-height: 100dvh;
+  margin: 0;
+  background: var(--bg, #0d1117);
+  color: var(--ink, #f3f4f6);
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-body, system-ui, -apple-system, sans-serif);
+}
+.vid-page-main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(12px, 3vw, 28px);
+}
+.vid-page-mount {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+.vid-page .vid-win {
+  width: min(1240px, 100%);
+  max-height: none;
+}
+.vid-page-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px clamp(14px, 3vw, 28px);
+  border-bottom: 1px solid var(--line, #242933);
+}
+.vid-page-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink, #f3f4f6);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.92rem;
+  white-space: nowrap;
+}
+.vid-page-back svg {
+  flex-shrink: 0;
+  display: block;
+}
+.vid-win .win-id {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.vid-win .win-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vid-page-back:hover { color: var(--accent, #4cc38a); }
+
+/* Clickable poster card option */
+.vid-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  border-radius: var(--radius, 14px);
+  overflow: hidden;
+  border: 1px solid var(--line-strong, var(--line, #2a2f3a));
+  background: #070a0e;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+  box-shadow: 0 24px 60px -30px rgba(0, 0, 0, 0.55);
+}
+.vid-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  transition: transform 220ms ease, opacity 220ms ease;
+}
+.vid-card:hover img, .vid-card:focus-visible img {
+  transform: scale(1.02);
+  opacity: 0.92;
+}
+.vid-play-badge {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.vid-play-circle {
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  background: rgba(8, 12, 16, 0.82);
+  border: 2px solid #4cc38a;
+  display: grid;
+  place-items: center;
+  color: #f8fafc;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  transition: transform 160ms ease, background 160ms ease;
+}
+.vid-card:hover .vid-play-circle, .vid-card:focus-visible .vid-play-circle {
+  transform: scale(1.08);
+  background: rgba(16, 185, 129, 0.92);
+  color: #06130d;
+}
+.vid-win-bar-btn {
+  text-decoration: none;
+}
+
+@media (max-width: 640px) {
+  .vid-modal { padding: 0; align-items: center; }
+  .vid-win { border-radius: 0; border-left: 0; border-right: 0; max-height: 100dvh; }
+  .vid-win .win-address { display: none; }
+  .vid-win .win-bar { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
+  .vid-foot { padding: 10px 12px; }
+  .vid-page-main { padding: 10px 0; }
+}

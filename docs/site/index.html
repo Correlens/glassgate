@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; frame-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; frame-src 'self'; img-src 'self' data:; font-src 'self' data:; media-src 'self' https://github.com https://*.githubusercontent.com; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Glasstap | See what your apps and AI agents send</title>
   <meta name="description" content="Glasstap (formerly Glassgate): an open-source local proxy that shows what apps and AI agents send, redacts secrets in flight and gates sensitive files.">
   <link rel="canonical" href="https://correlens.github.io/glasstap/">
@@ -20,6 +20,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="color-scheme" content="light dark">
   <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="video-player.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -67,12 +68,18 @@
           <p class="hero-lead">Glasstap is a local proxy that sits between your machine and the internet, like a network tap you can read. It shows every outbound request in plain language, lets you block or redact secrets before they leave, and puts sensitive folders behind an approval prompt.</p>
           <div class="hero-actions">
             <a class="btn btn-solid" href="#install">Install Glasstap</a>
-            <a class="btn btn-line" href="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer-captioned.mp4" rel="noopener">Watch video (66s)</a>
+            <a class="btn btn-line" href="player.html" data-open-video
+              data-video-src="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer-captioned.mp4"
+              data-video-title="Glasstap — Explainer Video (66s)"
+              data-video-sub="1280×720 · Captioned · Apache-2.0"
+              data-video-poster="assets/video-poster.jpg"
+              data-video-srt="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer.srt"
+              data-video-page="player.html">Watch video (66s)</a>
           </div>
           <ul class="hero-points">
             <li>One binary, no kernel extensions, no cloud account.</li>
             <li>Works with browsers, SDKs, build tools and coding agents.</li>
-            <li>Everything stays local. <a href="#screenshots">Screenshots</a> · <a href="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer.srt" rel="noopener">Captions&nbsp;(.srt)</a></li>
+            <li>Everything stays local. <a href="#screenshots">Screenshots</a> · <a href="player.html" target="_blank" rel="noopener">Full-size player</a> · <a href="https://github.com/Correlens/glasstap/releases/download/v0.6.0/glasstap-explainer.srt" rel="noopener">Captions&nbsp;(.srt)</a></li>
           </ul>
         </div>
 
@@ -423,5 +430,6 @@
 
   <script src="site.js" defer></script>
   <script src="tui.js" defer></script>
+  <script src="video-player.js" defer></script>
 </body>
 </html>
