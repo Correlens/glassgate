@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Correlens/glasstap/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Correlens/glasstap?color=0f6b3f" /></a>
+  <a href="https://crates.io/crates/glasstap"><img alt="crates.io" src="https://img.shields.io/crates/v/glasstap?color=0f6b3f" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0f6b3f.svg" /></a>
   <a href="https://github.com/Correlens/glasstap/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/badge/CI-Rust%20%2B%20Hygiene-15171c.svg" /></a>
   <a href="docs/VERIFY.md"><img alt="Signed Releases: Cosign + SLSA" src="https://img.shields.io/badge/releases-Cosign%20%2B%20SLSA-15171c.svg" /></a>
@@ -29,8 +30,9 @@
 ```bash
 # Linux & macOS (SHA-256 + optional cosign v3 bundle verification)
 curl -fsSL https://raw.githubusercontent.com/Correlens/glasstap/main/install.sh | bash
-# or via Homebrew:
+# or via Homebrew / Cargo:
 brew install correlens/tap/glasstap
+cargo install glasstap
 ```
 
 ```powershell
@@ -167,9 +169,13 @@ irm https://raw.githubusercontent.com/Correlens/glasstap/main/install.ps1 | iex
 
 To install inside WSL2 instead, download `install.ps1` and pass `-Wsl`.
 
-### Option 4: From Source
+### Option 4: Cargo (`crates.io`) or From Source
 
 ```bash
+# From crates.io
+cargo install glasstap
+
+# Or build from source
 git clone https://github.com/Correlens/glasstap.git
 cd glasstap
 cargo build --release
