@@ -18,11 +18,12 @@
 
 <p align="center">
   <a href="https://correlens.github.io/glasstap/">Live Demo &amp; Docs</a> ·
+  <a href="docs/macos.md">macOS Guide</a> ·
+  <a href="docs/windows.md">Windows Guide</a> ·
   <a href="docs/VERIFY.md">Verify Releases</a> ·
   <a href="SECURITY.md">Security</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="skills/glasstap.md">Agent Skill</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a>
+  <a href="skills/glasstap.md">Agent Skill</a>
 </p>
 
 ```bash
@@ -39,8 +40,12 @@ irm https://raw.githubusercontent.com/Correlens/glasstap/main/install.ps1 | iex
 > **What Glasstap does not do:** Certificate-pinned clients pass through after repeated TLS handshake failures (logged visibly with process attribution); Linux transparent mode and the File Vault daemon require root / `CAP_NET_ADMIN`; macOS and Windows support is younger than Linux; and Glasstap is an egress tap & file gate, not an OS sandbox.
 
 <p align="center">
-  <img src="docs/screenshots/01-live-traffic.png" alt="Glasstap Live Traffic & Tier-1 LLM Dissector" width="100%" />
+  <img src="docs/demo/01-overview.gif" alt="Glasstap CLI live proxy & LLM dissection demo" width="100%" />
 </p>
+
+| In-Flight Secret Redaction (`gtap rewrites`) | Fail-Closed File Vault (`gtap vault watch`) |
+| --- | --- |
+| ![Secret Redaction Demo](docs/demo/02-redact.gif) | ![File Vault Approval Demo](docs/demo/03-vault.gif) |
 
 ---
 
@@ -53,6 +58,10 @@ Glasstap (`glasstap`, short alias `gtap`) is a single native Rust binary by [Cor
 > **Educational & Authorized Use Disclaimer**: Glasstap is provided strictly for educational purposes, defensive engineering, local observability, and authorized security testing on systems and networks you own or have explicit written permission to inspect. **Correlens and Glasstap contributors accept no responsibility or liability for misuse, unauthorized traffic interception, or damage caused by this software.**
 
 ## Gallery (100% Offline Web Inspector)
+
+<p align="center">
+  <img src="docs/screenshots/01-live-traffic.png" alt="Glasstap Live Traffic & Tier-1 LLM Dissector" width="100%" />
+</p>
 
 | Egress Policy & AI-Era Templates | Modular L7 Dissectors (`dissectors/`) |
 | --- | --- |
