@@ -637,7 +637,59 @@ impl VaultStore {
             request: pending_req,
         });
 
+        // If the caller aborts mid-wait (e.g. Ctrl-C -> FUSE_INTERRUPT drops this future),
+        // immediately remove the pending slot, broadcast PendingResolved, and record audit.
+        struct PendingCancelGuard<'a> {
+            store: &'a VaultStore,
+            vault: &'a VaultMeta,
+            rel_path: &'a str,
+            op: VaultOp,
+            caller: &'a CallerIdentity,
+            dlp_tags: &'a [String],
+            req_id: String,
+            armed: bool,
+        }
+        impl Drop for PendingCancelGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let removed = {
+                    let mut g = self.store.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    g.remove(&self.req_id).is_some()
+                };
+                if removed {
+                    let _ = self.store.tx.send(VaultEvent::PendingResolved {
+                        id: self.req_id.clone(),
+                        outcome: AuditOutcome::Denied,
+                    });
+                    let _ = self.store.record_audit(
+                        self.vault,
+                        self.rel_path,
+                        self.op,
+                        AuditOutcome::Denied,
+                        "caller_interrupted",
+                        self.caller,
+                        self.dlp_tags,
+                        None,
+                    );
+                }
+            }
+        }
+        let mut cancel_guard = PendingCancelGuard {
+            store: self,
+            vault,
+            rel_path,
+            op,
+            caller: &caller,
+            dlp_tags: &dlp_tags,
+            req_id: req_id.clone(),
+            armed: true,
+        };
+
         let wait_res = tokio::time::timeout(self.request_timeout, rx).await;
+        cancel_guard.armed = false;
+        drop(cancel_guard);
         match wait_res {
             Ok(Ok(res)) => {
                 let entry = self.record_audit(

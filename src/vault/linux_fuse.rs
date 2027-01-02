@@ -62,15 +62,48 @@ fn stat_to_file_attr(stat: &VaultStat) -> FileAttr {
 pub struct LinuxVaultFuse {
     vault_id: String,
     core: Arc<VaultFsCore>,
+    inflight: Arc<dashmap::DashMap<u64, tokio::sync::oneshot::Sender<()>>>,
+}
+
+struct InflightGuard {
+    inflight: Arc<dashmap::DashMap<u64, tokio::sync::oneshot::Sender<()>>>,
+    unique: u64,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.inflight.remove(&self.unique);
+    }
 }
 
 impl LinuxVaultFuse {
     pub fn new(vault_id: String, core: Arc<VaultFsCore>) -> Self {
-        Self { vault_id, core }
+        Self {
+            vault_id,
+            core,
+            inflight: Arc::new(dashmap::DashMap::new()),
+        }
     }
 
     fn caller(&self, req: Request) -> crate::vault::proc_tree::CallerIdentity {
         inspect_caller_pid(req.pid, req.uid, req.gid, self.core.hash_cache())
+    }
+
+    async fn run_interruptible<F, T>(&self, unique: u64, fut: F) -> fuse3::Result<T>
+    where
+        F: std::future::Future<Output = fuse3::Result<T>>,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.inflight.insert(unique, tx);
+        let _guard = InflightGuard {
+            inflight: Arc::clone(&self.inflight),
+            unique,
+        };
+        tokio::select! {
+            biased;
+            _ = rx => Err(libc::EINTR.into()),
+            res = fut => res,
+        }
     }
 }
 
@@ -131,10 +164,13 @@ impl PathFilesystem for LinuxVaultFuse {
         let rel = path.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let caller = self.caller(req);
         let st = self
-            .core
-            .setattr_path(&self.vault_id, &rel, fh, set_attr.size, set_attr.mode, caller)
-            .await
-            .map_err(fuse3::Errno::from)?;
+            .run_interruptible(req.unique, async {
+                self.core
+                    .setattr_path(&self.vault_id, &rel, fh, set_attr.size, set_attr.mode, caller)
+                    .await
+                    .map_err(fuse3::Errno::from)
+            })
+            .await?;
         Ok(ReplyAttr {
             ttl: ATTR_TTL,
             attr: stat_to_file_attr(&st),
@@ -178,10 +214,13 @@ impl PathFilesystem for LinuxVaultFuse {
         let rel = join_fuse_path(parent, name);
         let caller = self.caller(req);
         let st = self
-            .core
-            .mkdir_path(&self.vault_id, &rel, mode, caller)
-            .await
-            .map_err(fuse3::Errno::from)?;
+            .run_interruptible(req.unique, async {
+                self.core
+                    .mkdir_path(&self.vault_id, &rel, mode, caller)
+                    .await
+                    .map_err(fuse3::Errno::from)
+            })
+            .await?;
         Ok(ReplyEntry {
             ttl: ATTR_TTL,
             attr: stat_to_file_attr(&st),
@@ -191,19 +230,25 @@ impl PathFilesystem for LinuxVaultFuse {
     async fn unlink(&self, req: Request, parent: &OsStr, name: &OsStr) -> fuse3::Result<()> {
         let rel = join_fuse_path(parent, name);
         let caller = self.caller(req);
-        self.core
-            .unlink_file(&self.vault_id, &rel, caller)
-            .await
-            .map_err(fuse3::Errno::from)
+        self.run_interruptible(req.unique, async {
+            self.core
+                .unlink_file(&self.vault_id, &rel, caller)
+                .await
+                .map_err(fuse3::Errno::from)
+        })
+        .await
     }
 
     async fn rmdir(&self, req: Request, parent: &OsStr, name: &OsStr) -> fuse3::Result<()> {
         let rel = join_fuse_path(parent, name);
         let caller = self.caller(req);
-        self.core
-            .rmdir_path(&self.vault_id, &rel, caller)
-            .await
-            .map_err(fuse3::Errno::from)
+        self.run_interruptible(req.unique, async {
+            self.core
+                .rmdir_path(&self.vault_id, &rel, caller)
+                .await
+                .map_err(fuse3::Errno::from)
+        })
+        .await
     }
 
     async fn rename(
@@ -217,10 +262,13 @@ impl PathFilesystem for LinuxVaultFuse {
         let from_rel = join_fuse_path(origin_parent, origin_name);
         let to_rel = join_fuse_path(parent, name);
         let caller = self.caller(req);
-        self.core
-            .rename_path(&self.vault_id, &from_rel, &to_rel, caller)
-            .await
-            .map_err(fuse3::Errno::from)
+        self.run_interruptible(req.unique, async {
+            self.core
+                .rename_path(&self.vault_id, &from_rel, &to_rel, caller)
+                .await
+                .map_err(fuse3::Errno::from)
+        })
+        .await
     }
 
     async fn rename2(
@@ -265,10 +313,13 @@ impl PathFilesystem for LinuxVaultFuse {
         let rel = path.to_string_lossy().into_owned();
         let caller = self.caller(req);
         let fh = self
-            .core
-            .open_file(&self.vault_id, &rel, flags as i32, caller)
-            .await
-            .map_err(fuse3::Errno::from)?;
+            .run_interruptible(req.unique, async {
+                self.core
+                    .open_file(&self.vault_id, &rel, flags as i32, caller)
+                    .await
+                    .map_err(fuse3::Errno::from)
+            })
+            .await?;
         // Set FOPEN_DIRECT_IO so every open/read goes through VaultFsCore rather than stale page cache.
         Ok(ReplyOpen {
             fh,
@@ -288,10 +339,13 @@ impl PathFilesystem for LinuxVaultFuse {
         let caller = self.caller(req);
         let exclusive = (flags as i32 & libc::O_EXCL) != 0;
         let (fh, st) = self
-            .core
-            .create_file(&self.vault_id, &rel, mode, exclusive, caller)
-            .await
-            .map_err(fuse3::Errno::from)?;
+            .run_interruptible(req.unique, async {
+                self.core
+                    .create_file(&self.vault_id, &rel, mode, exclusive, caller)
+                    .await
+                    .map_err(fuse3::Errno::from)
+            })
+            .await?;
         Ok(ReplyCreated {
             ttl: ATTR_TTL,
             attr: stat_to_file_attr(&st),
@@ -299,6 +353,17 @@ impl PathFilesystem for LinuxVaultFuse {
             fh,
             flags: 1, // FOPEN_DIRECT_IO
         })
+    }
+
+    async fn interrupt(&self, _req: Request, unique: u64) -> fuse3::Result<()> {
+        if let Some((_, cancel_tx)) = self.inflight.remove(&unique) {
+            let _ = cancel_tx.send(());
+            Ok(())
+        } else {
+            // Return EAGAIN (never ENOSYS) so the Linux FUSE kernel keeps delivering
+            // future Ctrl-C / SIGINT interrupts on this mount.
+            Err(libc::EAGAIN.into())
+        }
     }
 
     async fn read(

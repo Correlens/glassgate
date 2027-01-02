@@ -13858,8 +13858,11 @@ async fn test_vault_web_unprotect_and_open_console_enforce_guards() {
 fn guard_vault_hitl_journey_and_fuse_readdirplus() {
     let fuse_rs = std::fs::read_to_string("src/vault/linux_fuse.rs").unwrap();
     assert!(
-        fuse_rs.contains("async fn readdirplus") && fuse_rs.contains("async fn listxattr"),
-        "linux_fuse.rs must implement readdirplus and listxattr so uutils/GNU ls -al never fails with ENOSYS"
+        fuse_rs.contains("async fn readdirplus")
+            && fuse_rs.contains("async fn listxattr")
+            && fuse_rs.contains("async fn interrupt")
+            && fuse_rs.contains("libc::EINTR"),
+        "linux_fuse.rs must implement readdirplus, listxattr, and FUSE_INTERRUPT -> EINTR so ls -al and Ctrl-C work cleanly"
     );
     let svc_rs = std::fs::read_to_string("src/vault/service.rs").unwrap();
     assert!(
@@ -13872,10 +13875,11 @@ fn guard_vault_hitl_journey_and_fuse_readdirplus() {
             && daemon_rs.contains("\"_vault-notify\"")
             && daemon_rs.contains("open_approval_console_on_linux_click")
             && daemon_rs.contains("vault-mint-session")
-            && daemon_rs.contains("xdg-open")
+            && daemon_rs.contains("KillMode=none")
+            && daemon_rs.contains("gio open")
             && daemon_rs.contains("XDG_ACTIVATION_TOKEN")
             && daemon_rs.contains("tokio::time::timeout(Duration::from_secs(2), h.unmount())"),
-        "vault daemon must send clickable OS notifications via pure-Rust _vault-notify D-Bus helper (bypassing Ubuntu notify-send AppArmor) -> pkexec -> vault-mint-session -> xdg-open and bound FUSE unmount teardown"
+        "vault daemon must send clickable OS notifications via pure-Rust _vault-notify D-Bus helper -> pkexec -> vault-mint-session -> KillMode=none gio/xdg-open (stdin URL) and bound FUSE unmount teardown"
     );
     let dbus_rs = std::fs::read_to_string("src/vault/linux_dbus_notify.rs").unwrap();
     assert!(
@@ -13944,4 +13948,105 @@ fn test_linux_dbus_notify_address_parsing_and_wire_encoding() {
     let hay = String::from_utf8_lossy(&body);
     assert!(hay.contains("Open Approval Console"));
     assert!(hay.contains("urgency"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_linux_fuse_interrupt_aborts_pending_open_with_eintr() {
+    use crate::vault::fs_core::VaultFsCore;
+    use crate::vault::linux_fuse::LinuxVaultFuse;
+    use crate::vault::proc_tree::ExeHashCache;
+    use crate::vault::store::VaultStore;
+    use crate::vault::{VaultMode, VaultPaths, protect_target};
+    use fuse3::path::PathFilesystem;
+    use fuse3::raw::Request as FuseReq;
+    use std::ffi::OsStr;
+
+    let base = std::env::temp_dir().join(format!("glasstap-fuse-intr-{}", uuid::Uuid::new_v4()));
+    let state_dir = base.join("state");
+    let run_dir = base.join("run");
+    let target = base.join("secret_dir");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("pw.txt"), b"top-secret-1234").unwrap();
+
+    let vpaths = VaultPaths {
+        state_dir,
+        run_dir,
+    };
+    let meta = protect_target(
+        &target,
+        &vpaths,
+        None,
+        "glasstap",
+        VaultMode::ReadWrite,
+        false,
+        false,
+    )
+    .unwrap();
+
+    let vaults = Arc::new(dashmap::DashMap::new());
+    vaults.insert(meta.id.clone(), meta.clone());
+    // 30s approval timeout so if interrupt failed this test would hang/timeout.
+    let store = Arc::new(VaultStore::open(&vpaths, Duration::from_secs(30)).unwrap());
+    let core = Arc::new(
+        VaultFsCore::new(vaults, Arc::clone(&store), Arc::new(ExeHashCache::new()))
+            .with_paths(vpaths.clone()),
+    );
+    let fuse_fs = Arc::new(LinuxVaultFuse::new(meta.id.clone(), core));
+
+    let open_req = FuseReq {
+        unique: 4242,
+        uid: 1000,
+        gid: 1000,
+        pid: std::process::id(),
+    };
+    let fs_open = Arc::clone(&fuse_fs);
+    let open_handle = tokio::spawn(async move {
+        fs_open
+            .open(open_req, OsStr::new("pw.txt"), libc::O_RDONLY as u32)
+            .await
+    });
+
+    // Wait briefly for the pending approval to be queued.
+    let mut queued = false;
+    for _ in 0..40 {
+        if !store.list_pending().is_empty() {
+            queued = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(queued, "open() must queue a pending approval request");
+
+    // Simulate Linux kernel sending FUSE_INTERRUPT on Ctrl-C (SIGINT).
+    let intr_req = FuseReq {
+        unique: 4243,
+        uid: 1000,
+        gid: 1000,
+        pid: std::process::id(),
+    };
+    fuse_fs
+        .interrupt(intr_req, 4242)
+        .await
+        .expect("interrupt of active inflight request must succeed");
+
+    let open_res = tokio::time::timeout(Duration::from_secs(2), open_handle)
+        .await
+        .expect("interrupted open() must abort immediately instead of hanging 30s")
+        .unwrap();
+    let err = open_res.expect_err("interrupted open() must return EINTR");
+    assert_eq!(i32::from(err).abs(), libc::EINTR);
+
+    // Pending slot must be cleared and audit log must record caller_interrupted.
+    assert!(
+        store.list_pending().is_empty(),
+        "interrupted request must be removed from pending queue"
+    );
+    let audit = store.list_audit(10);
+    assert!(
+        audit.iter().any(|e| e.actor == "caller_interrupted"),
+        "audit trail must record caller_interrupted, got: {audit:?}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
 }

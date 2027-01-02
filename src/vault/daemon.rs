@@ -502,29 +502,65 @@ fn open_approval_console_on_linux_click(
         tracing::warn!("Notification click: refusing non-loopback approval console URL");
         return;
     }
-    let Some(xdg_open) = ["/usr/bin/xdg-open", "/bin/xdg-open"]
-        .iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .copied()
-    else {
-        tracing::warn!("Notification click: xdg-open not found on host");
-        return;
+    // Open the minted URL inside the user's desktop session:
+    // 1. Pass `-p KillMode=none` so `systemd --user` does NOT kill the spawned browser
+    //    (Brave/Chrome/Firefox) the instant `gio open` / `xdg-open` returns 0.
+    // 2. Pipe the URL over stdin with a neutral `--description` so the 60s `#vault_token`
+    //    is NEVER written to systemd unit descriptions or `journalctl`.
+    let runtime_bus = format!("/run/user/{owner_uid}/bus");
+    let use_systemd_run = owner_uid > 0
+        && std::path::Path::new("/usr/bin/systemd-run").is_file()
+        && std::path::Path::new(&runtime_bus).exists();
+    let open_script = "IFS= read -r url && if [ -x /usr/bin/gio ]; then exec /usr/bin/gio open \"$url\"; elif [ -x /usr/bin/xdg-open ]; then exec /usr/bin/xdg-open \"$url\"; else exit 127; fi";
+    let mut open_cmd = if use_systemd_run {
+        let mut c = std::process::Command::new("/usr/bin/systemd-run");
+        c.args([
+            "--user",
+            "--quiet",
+            "--collect",
+            "--wait",
+            "--pipe",
+            "--description=Open Glasstap File Vault Approval Console",
+            "-p",
+            "KillMode=none",
+        ]);
+        if let Some(tok) = activation_token.filter(|t| !t.is_empty()) {
+            c.arg(format!("--setenv=XDG_ACTIVATION_TOKEN={tok}"));
+        }
+        c.args(["--", "/bin/sh", "-c", open_script]);
+        c
+    } else {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", open_script]);
+        if let Some(tok) = activation_token.filter(|t| !t.is_empty()) {
+            c.env("XDG_ACTIVATION_TOKEN", tok);
+        }
+        c
     };
-    let mut open_cmd = build_linux_user_session_cmd(
-        xdg_open,
-        &[&url],
-        owner_uid,
-        owner_gid,
-        false,
-        activation_token,
-    );
+    apply_linux_desktop_env(&mut open_cmd, owner_uid, owner_gid);
     open_cmd
-        .stdin(std::process::Stdio::null())
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Wait briefly so systemd-run / xdg-open never leaves a <defunct> zombie child behind.
-    if let Ok(child) = open_cmd.spawn() {
-        let _ = wait_child_output_bounded(child, Duration::from_secs(5));
+        .stderr(std::process::Stdio::piped());
+    match open_cmd.spawn() {
+        Ok(mut child) => {
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = writeln!(stdin, "{url}");
+            }
+            if let Some(out) = wait_child_output_bounded(child, Duration::from_secs(10))
+                && !out.status.success()
+            {
+                tracing::warn!(
+                    code = ?out.status.code(),
+                    stderr = %String::from_utf8_lossy(&out.stderr).trim(),
+                    "Notification click: browser launcher failed"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!("Notification click: failed to launch browser helper: {e}");
+        }
     }
 }
 
