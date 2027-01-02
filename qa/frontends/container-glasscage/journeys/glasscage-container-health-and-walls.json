@@ -45,8 +45,8 @@
     }
   ],
   "evidence_checkpoints": [
-    "glasscage-health",
-    "glasscage-walls"
+    "glasscage-health-200",
+    "glasscage-auth-wall-401"
   ],
   "execution": {
     "mutations": "forbidden"

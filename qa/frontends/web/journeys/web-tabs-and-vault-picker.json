@@ -58,8 +58,9 @@
     }
   ],
   "evidence_checkpoints": [
-    "vault-picker-loaded",
-    "about-tab-loaded"
+    "vault-heading-visible",
+    "vault-no-overflow",
+    "about-no-overflow"
   ],
   "execution": {
     "mutations": "forbidden"

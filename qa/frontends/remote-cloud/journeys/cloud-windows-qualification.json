@@ -37,7 +37,8 @@
     }
   ],
   "evidence_checkpoints": [
-    "cloud-windows-qual-result"
+    "windows-qualify-passed",
+    "windows-qualify-zero-orphans"
   ],
   "execution": {
     "mutations": "allowed",

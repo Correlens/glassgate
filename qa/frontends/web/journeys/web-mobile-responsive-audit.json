@@ -44,8 +44,8 @@
     }
   ],
   "evidence_checkpoints": [
-    "mobile-vault",
-    "mobile-about"
+    "mobile-vault-no-overflow",
+    "mobile-about-no-overflow"
   ],
   "execution": {
     "mutations": "forbidden"

@@ -39,7 +39,8 @@
     }
   ],
   "evidence_checkpoints": [
-    "cloud-qual-result"
+    "qualify-passed",
+    "qualify-zero-orphans"
   ],
   "execution": {
     "mutations": "allowed",

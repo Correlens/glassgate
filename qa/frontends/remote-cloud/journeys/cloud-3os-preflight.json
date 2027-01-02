@@ -41,7 +41,8 @@
     }
   ],
   "evidence_checkpoints": [
-    "cloud-preflight"
+    "preflight-zero-orphans",
+    "preflight-exit-zero"
   ],
   "execution": {
     "mutations": "forbidden"

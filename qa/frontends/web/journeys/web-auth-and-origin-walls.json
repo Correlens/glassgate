@@ -29,7 +29,7 @@
     }
   ],
   "evidence_checkpoints": [
-    "unauth-root"
+    "auth-gate-present"
   ],
   "execution": {
     "mutations": "forbidden",

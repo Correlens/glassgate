@@ -70,9 +70,10 @@
     }
   ],
   "evidence_checkpoints": [
-    "host-services",
-    "dbus-notify",
-    "fuse-interrupt"
+    "host-doctor-zero-fail",
+    "host-root-alias-linked",
+    "dbus-click-roundtrip-ok",
+    "fuse-and-uninstall-ok"
   ],
   "execution": {
     "mutations": "forbidden"

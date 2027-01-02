@@ -37,7 +37,8 @@
     }
   ],
   "evidence_checkpoints": [
-    "cloud-macos-qual-result"
+    "macos-qualify-passed",
+    "macos-qualify-zero-orphans"
   ],
   "execution": {
     "mutations": "allowed",
