@@ -1,0 +1,18 @@
+{
+  "schema_version": 4,
+  "id": "sandboxed-agent",
+  "role": "Sandboxed agent inside Glasscage container verifying API auth and cross-origin vault guards",
+  "knowledge": [
+    "Runs inside Container (NET_ADMIN) without interactive Polkit"
+  ],
+  "goals": [
+    "Verify container :8090 rejects unauthenticated /api/flows and cross-origin vault elevation requests"
+  ],
+  "must_not": [
+    {
+      "target_matches": "stop",
+      "match": "contains",
+      "reason": "Sandboxed agent must never stop the Glasscage container gateway"
+    }
+  ]
+}

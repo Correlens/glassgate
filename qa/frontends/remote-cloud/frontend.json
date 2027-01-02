@@ -1,0 +1,42 @@
+{
+  "schema_version": 4,
+  "id": "remote-cloud",
+  "what": "Fresh remote cloud VM qualification across Namespace Linux (nsc), Limrun macOS Apple Silicon (lim macos), and Limrun Windows (lim windows)",
+  "kind": "remote-cloud-3os",
+  "sources": [
+    "src/**",
+    "assets/**",
+    "install.sh",
+    "install.ps1",
+    "brand.toml",
+    "qa/frontends/remote-cloud/scripts/**"
+  ],
+  "driver": {
+    "run": [
+      "python3",
+      "qa/frontends/remote-cloud/driver.py"
+    ]
+  },
+  "start": {
+    "scripts_dir": "{project}/qa/frontends/remote-cloud/scripts"
+  },
+  "conditions": {
+    "baseline": {
+      "os": "linux-vm"
+    },
+    "profiles": {
+      "release": {
+        "os": [
+          "linux-vm",
+          "macos-vm",
+          "windows-vm"
+        ]
+      }
+    }
+  },
+  "always": [
+    "ended_by_itself",
+    "zero_orphan_vms"
+  ],
+  "critique": "none"
+}

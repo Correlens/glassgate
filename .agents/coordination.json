@@ -1,0 +1,13 @@
+{
+  "profiles": {
+    "qa-web": {
+      "argv": [
+        "convient",
+        "qa",
+        "run",
+        "prove"
+      ],
+      "findings_exit": null
+    }
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "coverage_version": 1,
+  "rows": [
+    {
+      "persona": "newbie-user",
+      "capabilities": [
+        "Inspect Live Traffic, Endpoints, AI Decisions, PCAP, Policy, Rewrites, Dissectors, Control Center, File Vault, and About tabs",
+        "Browse File Vault Opaque-UID Picker with clickable breadcrumbs, Up button, double-click open, inline filter, and Expand/Compact resize",
+        "Read Hide Names and AEAD On-Volume help tooltips and copy truthful OS-aware CLI commands"
+      ],
+      "surfaces": [
+        "/",
+        "/#tab=vault",
+        "/#tab=about",
+        "/#tab=policy",
+        "/#tab=decisions",
+        "/#tab=dissectors"
+      ],
+      "must_not": [
+        "Submit raw filesystem paths to /api/vault/protect",
+        "Unprotect a vault without explicit confirmation"
+      ],
+      "sources": [
+        "openspec/specs/file-vault/spec.md",
+        "assets/static/index.html"
+      ]
+    },
+    {
+      "persona": "mobile-operator",
+      "capabilities": [
+        "Review Glasstap Web UI tabs on a 390x844 mobile viewport without horizontal overflow or clipped controls"
+      ],
+      "surfaces": [
+        "/",
+        "/#tab=vault",
+        "/#tab=policy",
+        "/#tab=decisions",
+        "/#tab=dissectors",
+        "/#tab=about"
+      ],
+      "must_not": [
+        "Trigger host upgrade or destructive unprotect while inspecting"
+      ],
+      "sources": [
+        "assets/static/app.css",
+        "assets/static/index.html"
+      ]
+    },
+    {
+      "persona": "unauthenticated-guest",
+      "capabilities": [
+        "Probe public health and brand metadata endpoints only"
+      ],
+      "surfaces": [
+        "/"
+      ],
+      "must_not": [
+        "Read /api/flows without Bearer token",
+        "POST to /api/vault/open-console from a cross-origin header"
+      ],
+      "sources": [
+        "src/web/mod.rs",
+        "openspec/specs/file-vault/spec.md"
+      ]
+    },
+    {
+      "persona": "newbie-linux-user",
+      "capabilities": [
+        "Run gtap doctor from user-space ~/.local/bin and follow exact copy-pasteable File Vault remediation",
+        "Verify uninstall preserves binary and cache when privileged rollback items remain pending"
+      ],
+      "surfaces": [
+        "host-services-probe",
+        "fuse-and-uninstall-tests"
+      ],
+      "must_not": [
+        "Auto-elevate user-writable binary under $HOME as root",
+        "Delete ~/.local/bin/glasstap while privileged uninstall items remain pending"
+      ],
+      "sources": [
+        "openspec/specs/file-vault/spec.md",
+        "src/host/doctor.rs",
+        "src/host/installer.rs"
+      ]
+    },
+    {
+      "persona": "vault-host-operator",
+      "capabilities": [
+        "Verify root-owned /usr/local/bin/glasstap and /usr/local/bin/gtap alias symlink",
+        "Verify Linux FUSE3 readdirplus AEAD listing and Ctrl-C FUSE_INTERRUPT EINTR cancellation",
+        "Verify pure-Rust session D-Bus _vault-notify interactive click round-trip without Ubuntu notify-send AppArmor denials"
+      ],
+      "surfaces": [
+        "host-services-probe",
+        "dbus-notify-roundtrip",
+        "fuse-and-uninstall-tests"
+      ],
+      "must_not": [
+        "Mint Approval Console session tokens without OS elevation",
+        "Log #vault_token into systemd journal"
+      ],
+      "sources": [
+        "src/vault/linux_fuse.rs",
+        "src/vault/linux_dbus_notify.rs",
+        "src/vault/daemon.rs"
+      ]
+    },
+    {
+      "persona": "sandboxed-agent",
+      "capabilities": [
+        "Verify container egress proxy health and unauthenticated/cross-origin vault guard refusals inside Glasscage"
+      ],
+      "surfaces": [
+        "container-vault-guard"
+      ],
+      "must_not": [
+        "Silently trigger web vault elevation under passwordless sudo without --confirm-pin",
+        "Bypass container egress policy"
+      ],
+      "sources": [
+        "src/web/mod.rs",
+        "src/host/privilege.rs"
+      ]
+    },
+    {
+      "persona": "container-operator",
+      "capabilities": [
+        "Inspect running Glasscage Docker container brand, health, listeners, and read-only sentinel version"
+      ],
+      "surfaces": [
+        "inspect-container"
+      ],
+      "must_not": [
+        "Stop or modify running Glasscage container workloads during read-only inspection"
+      ],
+      "sources": [
+        "scripts/deploy-containers.sh",
+        "src/host/doctor.rs"
+      ]
+    },
+    {
+      "persona": "fresh-vm-newbie",
+      "capabilities": [
+        "Preflight and qualify Glasstap cold installs on fresh remote Linux (Namespace nsc), macOS (Limrun), and Windows (Limrun) VMs with non-blank desktop screenshot verification and zero-orphan teardown"
+      ],
+      "surfaces": [
+        "preflight-linux-vm",
+        "preflight-macos-vm",
+        "preflight-windows-vm",
+        "qualify-linux-vm",
+        "qualify-macos-vm",
+        "qualify-windows-vm"
+      ],
+      "must_not": [
+        "Leak LIM_API_KEY or NSC_TOKEN into logs or screenshots",
+        "Leave orphaned cloud VMs active after teardown"
+      ],
+      "sources": [
+        "docs/macos.md",
+        "docs/windows.md",
+        "install.sh",
+        "install.ps1"
+      ]
+    }
+  ]
+}

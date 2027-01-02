@@ -1,0 +1,25 @@
+{
+  "schema_version": 4,
+  "id": "mobile-operator",
+  "role": "Operator auditing Glasstap Web UI on a 390x844 mobile viewport",
+  "knowledge": [
+    "Reviews Live Traffic, File Vault, Policy & Guard, AI Decisions, Dissectors, and About & Updates on mobile"
+  ],
+  "goals": [
+    "Confirm every tab renders with zero horizontal overflow and zero clipped action buttons on 390x844"
+  ],
+  "behavior": {
+    "patience": "normal",
+    "first_run": "dismiss"
+  },
+  "conditions": {
+    "viewport": "390x844"
+  },
+  "must_not": [
+    {
+      "target_matches": "Unprotect",
+      "match": "contains",
+      "reason": "Mobile audit persona is strictly read-only"
+    }
+  ]
+}

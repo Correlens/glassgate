@@ -1,0 +1,153 @@
+{
+  "done_trace": {
+    "mode": "advisory"
+  },
+  "qa": {
+    "qa_root": "qa",
+    "app_roots": [
+      "assets/static",
+      "src/web",
+      "src/vault",
+      "src/host",
+      "src/proxy",
+      "qa/frontends"
+    ],
+    "personas": "qa/personas.json",
+    "explorer": "qa/explore",
+    "run": {
+      "reasoned_budget": 40,
+      "capture_limit": 8,
+      "max_cells": 40,
+      "deadline_s": 1200,
+      "max_model_launches": 30,
+      "tiers": {
+        "driver": "light"
+      }
+    },
+    "replay": {
+      "certify": "auto",
+      "stale": "heal"
+    },
+    "telemetry": {
+      "enabled": true,
+      "retain_runs": 20
+    },
+    "auth": {
+      "state_ttl_hours": 12
+    },
+    "mutations": {
+      "write_patterns": [
+        {
+          "url": "**/api/vault/protect",
+          "method": "POST",
+          "forbidden": {
+            "status": 403,
+            "body": "{\"blocked\": \"qa-mutation-policy\"}"
+          }
+        },
+        {
+          "url": "**/api/vault/unprotect",
+          "method": "POST",
+          "forbidden": {
+            "status": 403,
+            "body": "{\"blocked\": \"qa-mutation-policy\"}"
+          }
+        },
+        {
+          "url": "**/api/vault/open-console",
+          "method": "POST",
+          "forbidden": {
+            "status": 403,
+            "body": "{\"blocked\": \"qa-mutation-policy\"}"
+          }
+        },
+        {
+          "url": "**/api/upgrade",
+          "method": "POST",
+          "forbidden": {
+            "status": 403,
+            "body": "{\"blocked\": \"qa-mutation-policy\"}"
+          }
+        },
+        {
+          "url": "**/api/policy*",
+          "method": "POST",
+          "forbidden": {
+            "status": 403,
+            "body": "{\"blocked\": \"qa-mutation-policy\"}"
+          }
+        },
+        {
+          "url": "**/api/rewrites*",
+          "method": "POST",
+          "forbidden": {
+            "status": 403,
+            "body": "{\"blocked\": \"qa-mutation-policy\"}"
+          }
+        },
+        {
+          "url": "**/api/control/*",
+          "method": "POST",
+          "forbidden": {
+            "status": 403,
+            "body": "{\"blocked\": \"qa-mutation-policy\"}"
+          }
+        }
+      ]
+    },
+    "impact": {
+      "ignore": [
+        "packaging/**",
+        "docs/site/**",
+        "CHANGELOG.md"
+      ],
+      "non_rendered_defaults": true
+    },
+    "catalog": {
+      "routes_inventory": "qa/routes.json",
+      "coverage": "qa/coverage.json",
+      "secrets": [
+        {
+          "kind": "json-key",
+          "path": "qa/config/canary.json",
+          "key": "canary"
+        },
+        {
+          "kind": "fixture-env",
+          "optional": true
+        }
+      ],
+      "evidence_roots": [
+        "qa/evidence"
+      ]
+    }
+  },
+  "routes": {
+    "adapter": "command",
+    "command": [
+      "python3",
+      "qa/gen_glasstap_routes.py"
+    ],
+    "out": "qa/routes.json",
+    "sources": [
+      "assets/static/index.html",
+      "src/web/mod.rs"
+    ],
+    "preserve": [
+      "h1",
+      "auth",
+      "sample"
+    ],
+    "exclude": []
+  },
+  "derived_files": [
+    {
+      "path": "qa/routes.json",
+      "command": [
+        "convient",
+        "qa",
+        "gen_routes"
+      ]
+    }
+  ]
+}

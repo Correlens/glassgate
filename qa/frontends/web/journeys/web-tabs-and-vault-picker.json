@@ -1,0 +1,67 @@
+{
+  "schema_version": 4,
+  "id": "web-tabs-and-vault-picker",
+  "title": "Desktop Web UI tabs, File Vault Opaque-UID Picker, tooltips, and About banner",
+  "critical": true,
+  "intent": "Verify a desktop newbie user can navigate the key Glasstap Web UI tabs, inspect the File Vault Opaque-UID Picker (horizontal toolbar buttons, clickable breadcrumbs, Up/Expand/Filter controls, Hide Names & AEAD On-Volume tooltips, Open Approval Console button), and view About & Updates with zero horizontal overflow.",
+  "personas": [
+    "newbie-user"
+  ],
+  "places": [
+    "/",
+    "/#tab=vault",
+    "/#tab=policy",
+    "/#tab=decisions",
+    "/#tab=dissectors",
+    "/#tab=about"
+  ],
+  "interactions": [
+    {
+      "id": "open-vault-tab",
+      "intent": "Navigate to the File Vault tab (/#tab=vault) and inspect the Opaque-UID Picker toolbar, breadcrumbs, tooltips, and Open Approval Console button"
+    },
+    {
+      "id": "toggle-picker-expand",
+      "intent": "Click the Expand button on the File Vault picker and confirm the picker expands cleanly without clipping or horizontal overflow"
+    },
+    {
+      "id": "inspect-other-tabs",
+      "intent": "Switch across Policy & Guard, AI Decisions, Dissectors, and About & Updates tabs and verify zero clipped controls or overflowing status banners"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "vault-heading-visible",
+      "source_ref": "openspec/specs/file-vault/spec.md",
+      "authority": "requirement",
+      "assertion_ref": "text_present",
+      "args": {
+        "text": "File Vault"
+      },
+      "after": "open-vault-tab"
+    },
+    {
+      "id": "vault-no-overflow",
+      "source_ref": "assets/static/app.css",
+      "authority": "requirement",
+      "assertion_ref": "no_horizontal_overflow",
+      "args": {},
+      "after": "toggle-picker-expand"
+    },
+    {
+      "id": "about-no-overflow",
+      "source_ref": "assets/static/app.css",
+      "authority": "requirement",
+      "assertion_ref": "no_horizontal_overflow",
+      "args": {},
+      "after": "inspect-other-tabs"
+    }
+  ],
+  "evidence_checkpoints": [
+    "vault-picker-loaded",
+    "about-tab-loaded"
+  ],
+  "execution": {
+    "mutations": "forbidden"
+  }
+}

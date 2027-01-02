@@ -1,0 +1,348 @@
+{
+ "journeys": {
+  "web-auth-and-origin-walls": {
+   "state": "draft",
+   "file": "qa/frontends/web/journeys/web-auth-and-origin-walls.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "auth-gate-present",
+     "source_ref": "src/web/mod.rs",
+     "authority": "requirement",
+     "assertion_ref": "text_present",
+     "args": {
+      "text": "Glasstap"
+     },
+     "after": "visit-root-unauthenticated"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "visit-root-unauthenticated",
+     "intent": "Open / without a Bearer token and verify the authentication gate blocks protected API data"
+    }
+   ],
+   "places": [
+    "/"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T11:30:03Z",
+     "from": null,
+     "to": "draft",
+     "event": "register"
+    }
+   ]
+  },
+  "web-mobile-responsive-audit": {
+   "state": "draft",
+   "file": "qa/frontends/web/journeys/web-mobile-responsive-audit.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "mobile-vault-no-overflow",
+     "source_ref": "assets/static/app.css",
+     "authority": "requirement",
+     "assertion_ref": "no_horizontal_overflow",
+     "args": {},
+     "after": "audit-mobile-vault"
+    },
+    {
+     "id": "mobile-about-no-overflow",
+     "source_ref": "assets/static/app.css",
+     "authority": "requirement",
+     "assertion_ref": "no_horizontal_overflow",
+     "args": {},
+     "after": "audit-mobile-policy-and-about"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "audit-mobile-vault",
+     "intent": "Open /#tab=vault at 390x844 and check File Vault picker and cards for horizontal overflow"
+    },
+    {
+     "id": "audit-mobile-policy-and-about",
+     "intent": "Open Policy & Guard, AI Decisions, Dissectors, and About & Updates at 390x844 and verify every toolbar wraps cleanly inside its card"
+    }
+   ],
+   "places": [
+    "/",
+    "/#tab=vault",
+    "/#tab=policy",
+    "/#tab=decisions",
+    "/#tab=dissectors",
+    "/#tab=about"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T11:30:03Z",
+     "from": null,
+     "to": "draft",
+     "event": "register"
+    }
+   ]
+  },
+  "web-tabs-and-vault-picker": {
+   "state": "draft",
+   "file": "qa/frontends/web/journeys/web-tabs-and-vault-picker.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "vault-heading-visible",
+     "source_ref": "openspec/specs/file-vault/spec.md",
+     "authority": "requirement",
+     "assertion_ref": "text_present",
+     "args": {
+      "text": "File Vault"
+     },
+     "after": "open-vault-tab"
+    },
+    {
+     "id": "vault-no-overflow",
+     "source_ref": "assets/static/app.css",
+     "authority": "requirement",
+     "assertion_ref": "no_horizontal_overflow",
+     "args": {},
+     "after": "toggle-picker-expand"
+    },
+    {
+     "id": "about-no-overflow",
+     "source_ref": "assets/static/app.css",
+     "authority": "requirement",
+     "assertion_ref": "no_horizontal_overflow",
+     "args": {},
+     "after": "inspect-other-tabs"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "open-vault-tab",
+     "intent": "Navigate to the File Vault tab (/#tab=vault) and inspect the Opaque-UID Picker toolbar, breadcrumbs, tooltips, and Open Approval Console button"
+    },
+    {
+     "id": "toggle-picker-expand",
+     "intent": "Click the Expand button on the File Vault picker and confirm the picker expands cleanly without clipping or horizontal overflow"
+    },
+    {
+     "id": "inspect-other-tabs",
+     "intent": "Switch across Policy & Guard, AI Decisions, Dissectors, and About & Updates tabs and verify zero clipped controls or overflowing status banners"
+    }
+   ],
+   "places": [
+    "/",
+    "/#tab=vault",
+    "/#tab=policy",
+    "/#tab=decisions",
+    "/#tab=dissectors",
+    "/#tab=about"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T11:30:03Z",
+     "from": null,
+     "to": "draft",
+     "event": "register"
+    }
+   ]
+  }
+ },
+ "personas": {
+  "mobile-operator": {
+   "state": "active",
+   "file": "qa/frontends/web/personas/mobile-operator.json",
+   "digest": "b829f74d5fc8a1ab8469a4c2c46783e66501f32b17ccbef42b567719123bf8f1",
+   "content": {
+    "id": "web/mobile-operator",
+    "role": "Operator auditing Glasstap Web UI on a 390x844 mobile viewport",
+    "knowledge": [
+     "Reviews Live Traffic, File Vault, Policy & Guard, AI Decisions, Dissectors, and About & Updates on mobile"
+    ],
+    "goals": [
+     "Confirm every tab renders with zero horizontal overflow and zero clipped action buttons on 390x844"
+    ],
+    "behavior": {
+     "patience": "normal",
+     "first_run": "dismiss"
+    },
+    "conditions": {
+     "viewport": "390x844"
+    },
+    "must_not": [
+     {
+      "target_matches": "Unprotect",
+      "match": "contains",
+      "reason": "Mobile audit persona is strictly read-only"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "review glasstap web ui tabs on a 390x844 mobile viewport without horizontal overflow or clipped controls"
+     ],
+     "surfaces": [
+      "/",
+      "/#tab=about",
+      "/#tab=decisions",
+      "/#tab=dissectors",
+      "/#tab=policy",
+      "/#tab=vault"
+     ],
+     "must_not": [
+      "trigger host upgrade or destructive unprotect while inspecting"
+     ]
+    }
+   },
+   "source_refs": [
+    "assets/static/app.css",
+    "assets/static/index.html"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  },
+  "newbie-user": {
+   "state": "active",
+   "file": "qa/frontends/web/personas/newbie-user.json",
+   "digest": "faa36087d2430d266748688981ab270d8043f0c77c7148cb29271b2c205c86b3",
+   "content": {
+    "id": "web/newbie-user",
+    "role": "First-time user-space Glasstap user inspecting the :8090 Web UI and File Vault picker on desktop",
+    "knowledge": [
+     "Installed Glasstap locally and wants clear tooltips and copy-pasteable commands without reading source code"
+    ],
+    "goals": [
+     "Verify File Vault picker controls, tooltips, header toolbar alignment, and About & Updates banner wrap cleanly"
+    ],
+    "behavior": {
+     "patience": "low",
+     "first_run": "drive"
+    },
+    "conditions": {
+     "viewport": "1440x900"
+    },
+    "must_not": [
+     {
+      "target_matches": "Unprotect",
+      "match": "contains",
+      "reason": "Read-only inspection persona must never unprotect a mounted File Vault"
+     },
+     {
+      "target_matches": "Upgrade Now",
+      "match": "contains",
+      "reason": "Read-only inspection persona must never trigger an in-place binary upgrade"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "browse file vault opaque-uid picker with clickable breadcrumbs, up button, double-click open, inline filter, and expand/compact resize",
+      "inspect live traffic, endpoints, ai decisions, pcap, policy, rewrites, dissectors, control center, file vault, and about tabs",
+      "read hide names and aead on-volume help tooltips and copy truthful os-aware cli commands"
+     ],
+     "surfaces": [
+      "/",
+      "/#tab=about",
+      "/#tab=decisions",
+      "/#tab=dissectors",
+      "/#tab=policy",
+      "/#tab=vault"
+     ],
+     "must_not": [
+      "submit raw filesystem paths to /api/vault/protect",
+      "unprotect a vault without explicit confirmation"
+     ]
+    }
+   },
+   "source_refs": [
+    "assets/static/index.html",
+    "openspec/specs/file-vault/spec.md"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  },
+  "unauthenticated-guest": {
+   "state": "active",
+   "file": "qa/frontends/web/personas/unauthenticated-guest.json",
+   "digest": "0c540d7d8c708e1bfd7c89bcfc78eaa903ecfdb17f0eaa19a47134cda8bdb087",
+   "content": {
+    "id": "web/unauthenticated-guest",
+    "role": "Unauthenticated browser tab probing Glasstap :8090 without a Bearer token",
+    "knowledge": [
+     "Has no ui.token and must be walled off from protected APIs and vault elevation"
+    ],
+    "goals": [
+     "Confirm unauthenticated access cannot read flows or trigger vault operations"
+    ],
+    "behavior": {
+     "patience": "low",
+     "first_run": "dismiss"
+    },
+    "must_not": [
+     {
+      "target_matches": "Protect & Authorize",
+      "match": "contains",
+      "reason": "Unauthenticated guest must never trigger privileged File Vault protection"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "probe public health and brand metadata endpoints only"
+     ],
+     "surfaces": [
+      "/"
+     ],
+     "must_not": [
+      "post to /api/vault/open-console from a cross-origin header",
+      "read /api/flows without bearer token"
+     ]
+    }
+   },
+   "source_refs": [
+    "openspec/specs/file-vault/spec.md",
+    "src/web/mod.rs"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  }
+ }
+}

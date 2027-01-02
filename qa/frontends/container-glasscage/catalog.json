@@ -1,0 +1,170 @@
+{
+ "journeys": {
+  "glasscage-container-health-and-walls": {
+   "state": "draft",
+   "file": "qa/frontends/container-glasscage/journeys/glasscage-container-health-and-walls.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "glasscage-health-200",
+     "source_ref": "src/web/mod.rs",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "inspect-glasscage"
+    },
+    {
+     "id": "glasscage-auth-wall-401",
+     "source_ref": "src/web/mod.rs",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "check-glasscage-walls"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "inspect-glasscage",
+     "intent": "Run inspect_container to verify the running Glasscage container answers /api/brand and /api/health with HTTP 200"
+    },
+    {
+     "id": "check-glasscage-walls",
+     "intent": "Run verify_container_vault_guard to prove unauthenticated /api/flows returns HTTP 401 and cross-origin vault POST endpoints are rejected"
+    }
+   ],
+   "places": [
+    "inspect-container",
+    "container-vault-guard"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T11:30:02Z",
+     "from": null,
+     "to": "draft",
+     "event": "register"
+    },
+    {
+     "ts": "2027-01-02T11:30:38Z",
+     "from": "draft",
+     "to": "draft",
+     "event": "refresh",
+     "changed": [
+      "expectations"
+     ],
+     "recorded": []
+    }
+   ]
+  }
+ },
+ "personas": {
+  "container-operator": {
+   "state": "active",
+   "file": "qa/frontends/container-glasscage/personas/container-operator.json",
+   "digest": "5affda4325da260c8ce13578d78cad27f8df4abcb617e48cec513a487f6971ba",
+   "content": {
+    "id": "container-glasscage/container-operator",
+    "role": "Operator verifying Glasscage Docker container health, brand metadata, and read-only sentinel version",
+    "knowledge": [
+     "Uses docker ps/exec read-only checks against the running Glasscage sentinel container"
+    ],
+    "goals": [
+     "Confirm Glasscage container is healthy, reachable on its UI port, and enforces auth walls"
+    ],
+    "must_not": [
+     {
+      "target_matches": "uninstall",
+      "match": "contains",
+      "reason": "Read-only container operator must never modify the live Glasscage container"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "inspect running glasscage docker container brand, health, listeners, and read-only sentinel version"
+     ],
+     "surfaces": [
+      "container-glasscage:exec-readonly",
+      "container-glasscage:inspect-container"
+     ],
+     "must_not": [
+      "stop or modify running glasscage container workloads during read-only inspection"
+     ]
+    }
+   },
+   "source_refs": [
+    "scripts/deploy-containers.sh",
+    "src/host/doctor.rs"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:19Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  },
+  "sandboxed-agent": {
+   "state": "active",
+   "file": "qa/frontends/container-glasscage/personas/sandboxed-agent.json",
+   "digest": "b87cb17e06cccde929bda899cb29e2a32ed7add613845b3b5a7930704dd767ac",
+   "content": {
+    "id": "container-glasscage/sandboxed-agent",
+    "role": "Sandboxed agent inside Glasscage container verifying API auth and cross-origin vault guards",
+    "knowledge": [
+     "Runs inside Container (NET_ADMIN) without interactive Polkit"
+    ],
+    "goals": [
+     "Verify container :8090 rejects unauthenticated /api/flows and cross-origin vault elevation requests"
+    ],
+    "must_not": [
+     {
+      "target_matches": "stop",
+      "match": "contains",
+      "reason": "Sandboxed agent must never stop the Glasscage container gateway"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "verify container egress proxy health and unauthenticated/cross-origin vault guard refusals inside glasscage"
+     ],
+     "surfaces": [
+      "container-glasscage:container-vault-guard"
+     ],
+     "must_not": [
+      "bypass container egress policy",
+      "silently trigger web vault elevation under passwordless sudo without --confirm-pin"
+     ]
+    }
+   },
+   "source_refs": [
+    "src/host/privilege.rs",
+    "src/web/mod.rs"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  }
+ }
+}

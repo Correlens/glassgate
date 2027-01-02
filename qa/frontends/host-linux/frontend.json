@@ -1,0 +1,36 @@
+{
+  "schema_version": 4,
+  "id": "host-linux",
+  "what": "Local Linux/Ubuntu host Glasstap CLI, doctor, File Vault FUSE3 (ls -al + Ctrl-C EINTR), D-Bus interactive notifications, and uninstall safety",
+  "kind": "host-linux",
+  "sources": [
+    "src/main.rs",
+    "src/host/**",
+    "src/vault/linux_fuse.rs",
+    "src/vault/linux_dbus_notify.rs",
+    "src/vault/daemon.rs",
+    "src/vault/service.rs",
+    "src/vault/store.rs",
+    "install.sh",
+    "uninstall.sh"
+  ],
+  "driver": {
+    "run": [
+      "python3",
+      "qa/frontends/host-linux/driver.py"
+    ]
+  },
+  "start": {
+    "binary": "{project}/target/release/glasstap"
+  },
+  "conditions": {
+    "baseline": {
+      "host": "ubuntu-linux",
+      "columns": "120"
+    }
+  },
+  "always": [
+    "ended_by_itself"
+  ],
+  "critique": "none"
+}

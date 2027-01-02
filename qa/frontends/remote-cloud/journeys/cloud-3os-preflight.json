@@ -1,0 +1,47 @@
+{
+  "schema_version": 4,
+  "id": "cloud-3os-preflight",
+  "title": "Remote cloud 3-OS VM provider readiness and zero-orphan verification",
+  "critical": false,
+  "intent": "Verify Namespace (nsc) and Limrun (lim macos / lim windows) provider CLIs, canonical qualification scripts, and zero active orphan VMs without creating billable VMs.",
+  "personas": [
+    "fresh-vm-newbie"
+  ],
+  "places": [
+    "preflight-linux-vm",
+    "preflight-macos-vm",
+    "preflight-windows-vm"
+  ],
+  "interactions": [
+    {
+      "id": "run-cloud-preflight",
+      "intent": "Run preflight for the active OS condition and confirm canonical script presence, provider CLI availability, and zero active orphan VMs"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "preflight-zero-orphans",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "zero_orphan_vms",
+      "args": {},
+      "after": "run-cloud-preflight"
+    },
+    {
+      "id": "preflight-exit-zero",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "run-cloud-preflight"
+    }
+  ],
+  "evidence_checkpoints": [
+    "cloud-preflight"
+  ],
+  "execution": {
+    "mutations": "forbidden"
+  }
+}

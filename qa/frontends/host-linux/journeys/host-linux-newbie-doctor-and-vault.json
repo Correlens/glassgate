@@ -1,0 +1,80 @@
+{
+  "schema_version": 4,
+  "id": "host-linux-newbie-doctor-and-vault",
+  "title": "Local Linux/Ubuntu host doctor, D-Bus interactive notification, FUSE3 Ctrl-C EINTR, and uninstall safety",
+  "critical": true,
+  "intent": "Prove the local Ubuntu/Linux host Glasstap installation passes doctor, has root-owned /usr/local/bin/{glasstap,gtap}, completes a live isolated session D-Bus _vault-notify click round-trip (rich body + clickable open action + Wayland ActivationToken, zero AppArmor denials), and passes FUSE3 readdirplus, Ctrl-C EINTR interrupt, and uninstall binary-preservation tests.",
+  "personas": [
+    "newbie-linux-user",
+    "vault-host-operator"
+  ],
+  "places": [
+    "host-services-probe",
+    "dbus-notify-roundtrip",
+    "fuse-and-uninstall-tests"
+  ],
+  "interactions": [
+    {
+      "id": "probe-host-services",
+      "intent": "Run host_services_probe to verify gtap doctor reports 0 fail, /usr/local/bin/glasstap is root-owned with /usr/local/bin/gtap symlink, and File Vault daemon status is readable"
+    },
+    {
+      "id": "verify-dbus-notify",
+      "intent": "Run dbus_notify_roundtrip to verify _vault-notify sends rich context + clickable open action and returns ActionInvoked + ActivationToken over session D-Bus without notify-send AppArmor denials"
+    },
+    {
+      "id": "verify-fuse-and-uninstall",
+      "intent": "Run fuse_and_uninstall_tests to verify Linux FUSE3 readdirplus, Ctrl-C FUSE_INTERRUPT EINTR abort, D-Bus wire encoding, doctor warnings, and uninstall binary preservation"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "host-doctor-zero-fail",
+      "source_ref": "src/host/doctor.rs",
+      "authority": "requirement",
+      "assertion_ref": "text_present",
+      "args": {
+        "text": "0 fail"
+      },
+      "after": "probe-host-services"
+    },
+    {
+      "id": "host-root-alias-linked",
+      "source_ref": "src/vault/service.rs",
+      "authority": "requirement",
+      "assertion_ref": "text_present",
+      "args": {
+        "text": "/usr/local/bin/glasstap"
+      },
+      "after": "probe-host-services"
+    },
+    {
+      "id": "dbus-click-roundtrip-ok",
+      "source_ref": "src/vault/linux_dbus_notify.rs",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "verify-dbus-notify"
+    },
+    {
+      "id": "fuse-and-uninstall-ok",
+      "source_ref": "src/vault/linux_fuse.rs",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "verify-fuse-and-uninstall"
+    }
+  ],
+  "evidence_checkpoints": [
+    "host-services",
+    "dbus-notify",
+    "fuse-interrupt"
+  ],
+  "execution": {
+    "mutations": "forbidden"
+  }
+}

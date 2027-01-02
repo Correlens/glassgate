@@ -14,7 +14,26 @@
 *.pcap
 *.pcapng
 .DS_Store
-.agents/
+.agents/*
+!.agents/convient-settings.json
+!.agents/coordination.json
 docs/qa/
 docs/tasks/
 pi-session-*.html
+
+# ── Convient QA: one home for evidence, one for scratch, neither in git ──────
+/var/uiqa/
+/qa/artifacts/
+/qa/var/
+/qa/.scratch/
+/qa/**/__pycache__/
+/qa/node_modules/
+/qa-session-*.json
+/*cookies*.json
+/*-state.json
+/*state.json
+/qa/**/*cookies*.json
+/qa/**/*-state.json
+.scratch/
+.agent-scratch/
+.codegraph/

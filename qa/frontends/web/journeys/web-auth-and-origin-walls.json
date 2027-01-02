@@ -1,0 +1,38 @@
+{
+  "schema_version": 4,
+  "id": "web-auth-and-origin-walls",
+  "title": "Unauthenticated Web UI token prompt and privilege walls",
+  "critical": true,
+  "intent": "Verify an unauthenticated browser visitor without a valid Bearer token cannot access protected traffic or trigger File Vault elevation.",
+  "personas": [
+    "unauthenticated-guest"
+  ],
+  "places": [
+    "/"
+  ],
+  "interactions": [
+    {
+      "id": "visit-root-unauthenticated",
+      "intent": "Open / without a Bearer token and verify the authentication gate blocks protected API data"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "auth-gate-present",
+      "source_ref": "src/web/mod.rs",
+      "authority": "requirement",
+      "assertion_ref": "text_present",
+      "args": {
+        "text": "Glasstap"
+      },
+      "after": "visit-root-unauthenticated"
+    }
+  ],
+  "evidence_checkpoints": [
+    "unauth-root"
+  ],
+  "execution": {
+    "mutations": "forbidden",
+    "fresh_auth": true
+  }
+}

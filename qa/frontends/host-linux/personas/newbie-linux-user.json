@@ -1,0 +1,18 @@
+{
+  "schema_version": 4,
+  "id": "newbie-linux-user",
+  "role": "Unprivileged Ubuntu/Linux user running Glasstap from ~/.local/bin",
+  "knowledge": [
+    "Relies on gtap doctor for exact copy-pasteable File Vault setup instructions"
+  ],
+  "goals": [
+    "Verify doctor reports truthful File Vault status and uninstall preserves binaries while root items remain pending"
+  ],
+  "must_not": [
+    {
+      "target_matches": "uninstall --purge",
+      "match": "contains",
+      "reason": "Host QA must never uninstall the developer's active local Glasstap installation"
+    }
+  ]
+}

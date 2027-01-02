@@ -1,0 +1,18 @@
+{
+  "schema_version": 4,
+  "id": "container-operator",
+  "role": "Operator verifying Glasscage Docker container health, brand metadata, and read-only sentinel version",
+  "knowledge": [
+    "Uses docker ps/exec read-only checks against the running Glasscage sentinel container"
+  ],
+  "goals": [
+    "Confirm Glasscage container is healthy, reachable on its UI port, and enforces auth walls"
+  ],
+  "must_not": [
+    {
+      "target_matches": "uninstall",
+      "match": "contains",
+      "reason": "Read-only container operator must never modify the live Glasscage container"
+    }
+  ]
+}

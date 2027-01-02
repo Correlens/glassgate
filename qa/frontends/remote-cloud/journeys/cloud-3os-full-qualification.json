@@ -1,0 +1,53 @@
+{
+  "schema_version": 4,
+  "id": "cloud-3os-full-qualification",
+  "title": "Full ephemeral cloud VM cold-install qualification across Linux (nsc), macOS (Limrun), and Windows (Limrun)",
+  "critical": true,
+  "intent": "Boot a fresh ephemeral cloud VM for the target OS (linux-vm, macos-vm, or windows-vm), upload local release artifacts and canonical script, execute cold install, doctor, File Vault VFS, browser UI screenshot (verified non-blank), and uninstall --purge, then guarantee VM destruction and zero remaining orphans.",
+  "personas": [
+    "fresh-vm-newbie"
+  ],
+  "places": [
+    "qualify-linux-vm",
+    "qualify-macos-vm",
+    "qualify-windows-vm"
+  ],
+  "interactions": [
+    {
+      "id": "run-cloud-qualify",
+      "intent": "Run qualify for the target OS condition with local release artifacts and verify exit code 0, non-blank desktop screenshot (macOS/Windows), and zero remaining orphan VMs"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "qualify-passed",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "run-cloud-qualify"
+    },
+    {
+      "id": "qualify-zero-orphans",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "zero_orphan_vms",
+      "args": {},
+      "after": "run-cloud-qualify"
+    }
+  ],
+  "evidence_checkpoints": [
+    "cloud-qual-result"
+  ],
+  "execution": {
+    "mutations": "allowed",
+    "carry": false,
+    "time_sensitive": true
+  },
+  "replay": {
+    "mode": "not-certifiable",
+    "reason": "Provisions and destroys a live ephemeral remote cloud VM per run."
+  }
+}

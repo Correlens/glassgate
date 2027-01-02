@@ -1,0 +1,203 @@
+{
+ "journeys": {
+  "host-linux-newbie-doctor-and-vault": {
+   "state": "draft",
+   "file": "qa/frontends/host-linux/journeys/host-linux-newbie-doctor-and-vault.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "host-doctor-zero-fail",
+     "source_ref": "src/host/doctor.rs",
+     "authority": "requirement",
+     "assertion_ref": "text_present",
+     "args": {
+      "text": "0 fail"
+     },
+     "after": "probe-host-services"
+    },
+    {
+     "id": "host-root-alias-linked",
+     "source_ref": "src/vault/service.rs",
+     "authority": "requirement",
+     "assertion_ref": "text_present",
+     "args": {
+      "text": "/usr/local/bin/glasstap"
+     },
+     "after": "probe-host-services"
+    },
+    {
+     "id": "dbus-click-roundtrip-ok",
+     "source_ref": "src/vault/linux_dbus_notify.rs",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "verify-dbus-notify"
+    },
+    {
+     "id": "fuse-and-uninstall-ok",
+     "source_ref": "src/vault/linux_fuse.rs",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "verify-fuse-and-uninstall"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "probe-host-services",
+     "intent": "Run host_services_probe to verify gtap doctor reports 0 fail, /usr/local/bin/glasstap is root-owned with /usr/local/bin/gtap symlink, and File Vault daemon status is readable"
+    },
+    {
+     "id": "verify-dbus-notify",
+     "intent": "Run dbus_notify_roundtrip to verify _vault-notify sends rich context + clickable open action and returns ActionInvoked + ActivationToken over session D-Bus without notify-send AppArmor denials"
+    },
+    {
+     "id": "verify-fuse-and-uninstall",
+     "intent": "Run fuse_and_uninstall_tests to verify Linux FUSE3 readdirplus, Ctrl-C FUSE_INTERRUPT EINTR abort, D-Bus wire encoding, doctor warnings, and uninstall binary preservation"
+    }
+   ],
+   "places": [
+    "host-services-probe",
+    "dbus-notify-roundtrip",
+    "fuse-and-uninstall-tests"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T11:30:02Z",
+     "from": null,
+     "to": "draft",
+     "event": "register"
+    },
+    {
+     "ts": "2027-01-02T11:30:38Z",
+     "from": "draft",
+     "to": "draft",
+     "event": "refresh",
+     "changed": [
+      "expectations"
+     ],
+     "recorded": []
+    }
+   ]
+  }
+ },
+ "personas": {
+  "newbie-linux-user": {
+   "state": "active",
+   "file": "qa/frontends/host-linux/personas/newbie-linux-user.json",
+   "digest": "00543f247bc94d16abd4f3bfb4311d16542250af603052c084d4ab2b86c1d48d",
+   "content": {
+    "id": "host-linux/newbie-linux-user",
+    "role": "Unprivileged Ubuntu/Linux user running Glasstap from ~/.local/bin",
+    "knowledge": [
+     "Relies on gtap doctor for exact copy-pasteable File Vault setup instructions"
+    ],
+    "goals": [
+     "Verify doctor reports truthful File Vault status and uninstall preserves binaries while root items remain pending"
+    ],
+    "must_not": [
+     {
+      "target_matches": "uninstall --purge",
+      "match": "contains",
+      "reason": "Host QA must never uninstall the developer's active local Glasstap installation"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "run gtap doctor from user-space ~/.local/bin and follow exact copy-pasteable file vault remediation",
+      "verify uninstall preserves binary and cache when privileged rollback items remain pending"
+     ],
+     "surfaces": [
+      "host-linux:doctor",
+      "host-linux:uninstall"
+     ],
+     "must_not": [
+      "auto-elevate user-writable binary under $home as root",
+      "delete ~/.local/bin/glasstap while privileged uninstall items remain pending"
+     ]
+    }
+   },
+   "source_refs": [
+    "openspec/specs/file-vault/spec.md",
+    "src/host/doctor.rs",
+    "src/host/installer.rs"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  },
+  "vault-host-operator": {
+   "state": "active",
+   "file": "qa/frontends/host-linux/personas/vault-host-operator.json",
+   "digest": "191f22b3995c0b3dd29fc8e162dc383d048f3f228ac7976277f175e3ff3c7fad",
+   "content": {
+    "id": "host-linux/vault-host-operator",
+    "role": "Host Linux operator verifying FUSE3, Ctrl-C EINTR, D-Bus interactive notifications, and systemd services",
+    "knowledge": [
+     "Audits Plane 2 root isolation, /usr/local/bin/gtap alias, FUSE3 readdirplus/interrupt, and _vault-notify"
+    ],
+    "goals": [
+     "Prove host services, D-Bus interactive click notification, FUSE3 Ctrl-C interrupt, and uninstall guards all pass"
+    ],
+    "must_not": [
+     {
+      "target_matches": "vault service uninstall",
+      "match": "contains",
+      "reason": "Host QA must never tear down the active system File Vault service"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "verify linux fuse3 readdirplus aead listing and ctrl-c fuse_interrupt eintr cancellation",
+      "verify pure-rust session d-bus _vault-notify interactive click round-trip without ubuntu notify-send apparmor denials",
+      "verify root-owned /usr/local/bin/glasstap and /usr/local/bin/gtap alias symlink"
+     ],
+     "surfaces": [
+      "host-linux:dbus-notify-roundtrip",
+      "host-linux:fuse-and-uninstall-tests",
+      "host-linux:host-services-probe"
+     ],
+     "must_not": [
+      "log #vault_token into systemd journal",
+      "mint approval console session tokens without os elevation"
+     ]
+    }
+   },
+   "source_refs": [
+    "src/vault/daemon.rs",
+    "src/vault/linux_dbus_notify.rs",
+    "src/vault/linux_fuse.rs"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  }
+ }
+}

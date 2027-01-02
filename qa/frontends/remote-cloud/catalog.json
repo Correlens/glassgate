@@ -1,0 +1,154 @@
+{
+ "journeys": {
+  "cloud-3os-full-qualification": {
+   "state": "draft",
+   "file": "qa/frontends/remote-cloud/journeys/cloud-3os-full-qualification.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "qualify-passed",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "run-cloud-qualify"
+    },
+    {
+     "id": "qualify-zero-orphans",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "zero_orphan_vms",
+     "args": {},
+     "after": "run-cloud-qualify"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "run-cloud-qualify",
+     "intent": "Run qualify for the target OS condition with local release artifacts and verify exit code 0, non-blank desktop screenshot (macOS/Windows), and zero remaining orphan VMs"
+    }
+   ],
+   "places": [
+    "qualify-linux-vm",
+    "qualify-macos-vm",
+    "qualify-windows-vm"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T11:30:03Z",
+     "from": null,
+     "to": "draft",
+     "event": "register"
+    }
+   ]
+  },
+  "cloud-3os-preflight": {
+   "state": "draft",
+   "file": "qa/frontends/remote-cloud/journeys/cloud-3os-preflight.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "preflight-zero-orphans",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "zero_orphan_vms",
+     "args": {},
+     "after": "run-cloud-preflight"
+    },
+    {
+     "id": "preflight-exit-zero",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "run-cloud-preflight"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "run-cloud-preflight",
+     "intent": "Run preflight for the active OS condition and confirm canonical script presence, provider CLI availability, and zero active orphan VMs"
+    }
+   ],
+   "places": [
+    "preflight-linux-vm",
+    "preflight-macos-vm",
+    "preflight-windows-vm"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T11:30:03Z",
+     "from": null,
+     "to": "draft",
+     "event": "register"
+    }
+   ]
+  }
+ },
+ "personas": {
+  "fresh-vm-newbie": {
+   "state": "active",
+   "file": "qa/frontends/remote-cloud/personas/fresh-vm-newbie.json",
+   "digest": "ab023bffe5e7491200295be53c3adea78b18413f80831ff92f172b5fc321f425",
+   "content": {
+    "id": "remote-cloud/fresh-vm-newbie",
+    "role": "Cold-install newbie qualifying Glasstap on fresh remote Linux (Namespace nsc), macOS (Limrun), and Windows (Limrun) VMs",
+    "knowledge": [
+     "Follows cold install, doctor, File Vault VFS, browser UI, and uninstall --purge on clean OS VMs"
+    ],
+    "goals": [
+     "Prove zero orphan VMs in preflight and full 3-OS cold qualification with non-blank desktop screenshots before release"
+    ],
+    "must_not": [
+     {
+      "target_matches": "LIM_API_KEY",
+      "match": "contains",
+      "reason": "Must never print or expose Limrun credentials"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "preflight and qualify glasstap cold installs on fresh remote linux (namespace nsc), macos (limrun), and windows (limrun) vms with non-blank desktop screenshot verification and zero-orphan teardown"
+     ],
+     "surfaces": [
+      "remote-cloud:preflight",
+      "remote-cloud:qualify"
+     ],
+     "must_not": [
+      "leak lim_api_key or nsc_token into logs or screenshots",
+      "leave orphaned cloud vms active after teardown"
+     ]
+    }
+   },
+   "source_refs": [
+    "docs/macos.md",
+    "docs/windows.md",
+    "install.ps1",
+    "install.sh"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  }
+ }
+}

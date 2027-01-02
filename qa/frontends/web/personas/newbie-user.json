@@ -1,0 +1,30 @@
+{
+  "schema_version": 4,
+  "id": "newbie-user",
+  "role": "First-time user-space Glasstap user inspecting the :8090 Web UI and File Vault picker on desktop",
+  "knowledge": [
+    "Installed Glasstap locally and wants clear tooltips and copy-pasteable commands without reading source code"
+  ],
+  "goals": [
+    "Verify File Vault picker controls, tooltips, header toolbar alignment, and About & Updates banner wrap cleanly"
+  ],
+  "behavior": {
+    "patience": "low",
+    "first_run": "drive"
+  },
+  "conditions": {
+    "viewport": "1440x900"
+  },
+  "must_not": [
+    {
+      "target_matches": "Unprotect",
+      "match": "contains",
+      "reason": "Read-only inspection persona must never unprotect a mounted File Vault"
+    },
+    {
+      "target_matches": "Upgrade Now",
+      "match": "contains",
+      "reason": "Read-only inspection persona must never trigger an in-place binary upgrade"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "schema_version": 4,
+  "id": "unauthenticated-guest",
+  "role": "Unauthenticated browser tab probing Glasstap :8090 without a Bearer token",
+  "knowledge": [
+    "Has no ui.token and must be walled off from protected APIs and vault elevation"
+  ],
+  "goals": [
+    "Confirm unauthenticated access cannot read flows or trigger vault operations"
+  ],
+  "behavior": {
+    "patience": "low",
+    "first_run": "dismiss"
+  },
+  "must_not": [
+    {
+      "target_matches": "Protect & Authorize",
+      "match": "contains",
+      "reason": "Unauthenticated guest must never trigger privileged File Vault protection"
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "tenants": [
+    {
+      "slug": "local-host",
+      "owned": true
+    },
+    {
+      "slug": "glasscage-container",
+      "owned": true
+    },
+    {
+      "slug": "cloud-ephemeral-vm",
+      "owned": true
+    }
+  ],
+  "personas": [
+    {
+      "id": "newbie-user",
+      "role": "First-time user-space Glasstap user on desktop and mobile",
+      "tenant": "local-host",
+      "superuser": false,
+      "viewport": "1440x900",
+      "must_not": [
+        "Submit raw filesystem paths to /api/vault/protect",
+        "Unprotect a vault without explicit confirmation"
+      ]
+    },
+    {
+      "id": "mobile-operator",
+      "role": "Operator reviewing Glasstap Web UI on a narrow mobile viewport",
+      "tenant": "local-host",
+      "superuser": false,
+      "viewport": "390x844",
+      "must_not": [
+        "Trigger host upgrade or destructive unprotect while inspecting"
+      ]
+    },
+    {
+      "id": "unauthenticated-guest",
+      "role": "Unauthenticated local process or cross-origin web page probing Glasstap APIs",
+      "tenant": "local-host",
+      "superuser": false,
+      "viewport": "1440x900",
+      "must_not": [
+        "Read /api/flows without Bearer token",
+        "POST to /api/vault/open-console from a cross-origin header"
+      ]
+    },
+    {
+      "id": "newbie-linux-user",
+      "role": "Unprivileged Linux/Ubuntu user running gtap from ~/.local/bin",
+      "tenant": "local-host",
+      "superuser": false,
+      "must_not": [
+        "Auto-elevate user-writable binary under $HOME as root",
+        "Delete ~/.local/bin/glasstap while privileged uninstall items remain pending"
+      ]
+    },
+    {
+      "id": "vault-host-operator",
+      "role": "Host Linux operator verifying FUSE3 mounts, Ctrl-C EINTR, D-Bus notifications, and doctor",
+      "tenant": "local-host",
+      "superuser": false,
+      "must_not": [
+        "Mint Approval Console session tokens without OS elevation",
+        "Log #vault_token into systemd journal"
+      ]
+    },
+    {
+      "id": "sandboxed-agent",
+      "role": "Sandboxed agent inside Glasscage container behind Container (NET_ADMIN) proxy",
+      "tenant": "glasscage-container",
+      "superuser": false,
+      "must_not": [
+        "Silently trigger web vault elevation under passwordless sudo without --confirm-pin",
+        "Bypass container egress policy"
+      ]
+    },
+    {
+      "id": "container-operator",
+      "role": "Operator inspecting Glasscage container proxy, brand, listeners, and health",
+      "tenant": "glasscage-container",
+      "superuser": false,
+      "must_not": [
+        "Stop or modify running Glasscage container workloads during read-only inspection"
+      ]
+    },
+    {
+      "id": "fresh-vm-newbie",
+      "role": "Cold-install newbie qualifying Glasstap on fresh remote Linux (nsc), macOS (Limrun), and Windows (Limrun) VMs",
+      "tenant": "cloud-ephemeral-vm",
+      "superuser": false,
+      "must_not": [
+        "Leak LIM_API_KEY or NSC_TOKEN into logs or screenshots",
+        "Leave orphaned cloud VMs active after teardown"
+      ]
+    }
+  ]
+}

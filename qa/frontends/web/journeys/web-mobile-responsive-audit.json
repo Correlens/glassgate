@@ -1,0 +1,53 @@
+{
+  "schema_version": 4,
+  "id": "web-mobile-responsive-audit",
+  "title": "Mobile 390x844 responsive layout audit across Glasstap Web UI tabs",
+  "critical": true,
+  "intent": "Verify all primary Glasstap Web UI tabs render cleanly at 390x844 mobile width with zero horizontal overflow, wrapped card-head actions, and readable status banners.",
+  "personas": [
+    "mobile-operator"
+  ],
+  "places": [
+    "/",
+    "/#tab=vault",
+    "/#tab=policy",
+    "/#tab=decisions",
+    "/#tab=dissectors",
+    "/#tab=about"
+  ],
+  "interactions": [
+    {
+      "id": "audit-mobile-vault",
+      "intent": "Open /#tab=vault at 390x844 and check File Vault picker and cards for horizontal overflow"
+    },
+    {
+      "id": "audit-mobile-policy-and-about",
+      "intent": "Open Policy & Guard, AI Decisions, Dissectors, and About & Updates at 390x844 and verify every toolbar wraps cleanly inside its card"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "mobile-vault-no-overflow",
+      "source_ref": "assets/static/app.css",
+      "authority": "requirement",
+      "assertion_ref": "no_horizontal_overflow",
+      "args": {},
+      "after": "audit-mobile-vault"
+    },
+    {
+      "id": "mobile-about-no-overflow",
+      "source_ref": "assets/static/app.css",
+      "authority": "requirement",
+      "assertion_ref": "no_horizontal_overflow",
+      "args": {},
+      "after": "audit-mobile-policy-and-about"
+    }
+  ],
+  "evidence_checkpoints": [
+    "mobile-vault",
+    "mobile-about"
+  ],
+  "execution": {
+    "mutations": "forbidden"
+  }
+}

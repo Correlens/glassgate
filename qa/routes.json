@@ -1,0 +1,49 @@
+{
+ "routes": [
+  {
+   "slug": "home",
+   "path": "/"
+  },
+  {
+   "slug": "#tab=about",
+   "path": "/#tab=about"
+  },
+  {
+   "slug": "#tab=control",
+   "path": "/#tab=control"
+  },
+  {
+   "slug": "#tab=decisions",
+   "path": "/#tab=decisions"
+  },
+  {
+   "slug": "#tab=dissectors",
+   "path": "/#tab=dissectors"
+  },
+  {
+   "slug": "#tab=endpoints",
+   "path": "/#tab=endpoints"
+  },
+  {
+   "slug": "#tab=live",
+   "path": "/#tab=live"
+  },
+  {
+   "slug": "#tab=pcap",
+   "path": "/#tab=pcap"
+  },
+  {
+   "slug": "#tab=policy",
+   "path": "/#tab=policy"
+  },
+  {
+   "slug": "#tab=rewrites",
+   "path": "/#tab=rewrites"
+  },
+  {
+   "slug": "#tab=vault",
+   "path": "/#tab=vault"
+  }
+ ],
+ "sources_digest": "88f7e7aa425e9be888eff17220a3ff09edd90a2b8ebf2673c52a73605f0d0a82"
+}

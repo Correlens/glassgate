@@ -1,0 +1,33 @@
+{
+  "schema_version": 4,
+  "id": "web",
+  "what": "Glasstap :8090 Web UI & :8091 File Vault Approval Console across desktop, laptop, and mobile viewports",
+  "kind": "web-app",
+  "sources": [
+    "assets/static/**",
+    "src/web/**"
+  ],
+  "driver": {
+    "use": "browser"
+  },
+  "conditions": {
+    "baseline": {
+      "engine": "chromium",
+      "viewport": "1440x900",
+      "locale": "en"
+    },
+    "profiles": {
+      "release": {
+        "viewport": [
+          "1440x900",
+          "1024x768",
+          "390x844"
+        ]
+      }
+    }
+  },
+  "always": [
+    "no_horizontal_overflow"
+  ],
+  "critique": "visual"
+}

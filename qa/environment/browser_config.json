@@ -1,0 +1,16 @@
+{
+  "artifacts": {
+    "root": "artifacts",
+    "screenshots": "artifacts/screenshots",
+    "videos": "artifacts/videos",
+    "traces": "artifacts/traces",
+    "failures": "artifacts/failures"
+  },
+  "engines": {
+    "chromium": {
+      "args": [],
+      "version": "161.0.8219.4",
+      "executable": "chromium-1260/chrome-linux64/chrome"
+    }
+  }
+}

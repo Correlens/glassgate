@@ -1,0 +1,54 @@
+{
+  "schema_version": 4,
+  "id": "glasscage-container-health-and-walls",
+  "title": "Glasscage Docker container sentinel health, version, and API/vault security walls",
+  "critical": true,
+  "intent": "Verify the local Glasscage Docker container is healthy on :8090 (/api/brand and /api/health return HTTP 200), responds cleanly to read-only sentinel inspection, and enforces unauthenticated (401) and cross-origin vault elevation refusal walls.",
+  "personas": [
+    "container-operator",
+    "sandboxed-agent"
+  ],
+  "places": [
+    "inspect-container",
+    "container-vault-guard"
+  ],
+  "interactions": [
+    {
+      "id": "inspect-glasscage",
+      "intent": "Run inspect_container to verify the running Glasscage container answers /api/brand and /api/health with HTTP 200"
+    },
+    {
+      "id": "check-glasscage-walls",
+      "intent": "Run verify_container_vault_guard to prove unauthenticated /api/flows returns HTTP 401 and cross-origin vault POST endpoints are rejected"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "glasscage-health-200",
+      "source_ref": "src/web/mod.rs",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "inspect-glasscage"
+    },
+    {
+      "id": "glasscage-auth-wall-401",
+      "source_ref": "src/web/mod.rs",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "check-glasscage-walls"
+    }
+  ],
+  "evidence_checkpoints": [
+    "glasscage-health",
+    "glasscage-walls"
+  ],
+  "execution": {
+    "mutations": "forbidden"
+  }
+}

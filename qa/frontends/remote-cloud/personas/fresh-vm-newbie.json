@@ -1,0 +1,18 @@
+{
+  "schema_version": 4,
+  "id": "fresh-vm-newbie",
+  "role": "Cold-install newbie qualifying Glasstap on fresh remote Linux (Namespace nsc), macOS (Limrun), and Windows (Limrun) VMs",
+  "knowledge": [
+    "Follows cold install, doctor, File Vault VFS, browser UI, and uninstall --purge on clean OS VMs"
+  ],
+  "goals": [
+    "Prove zero orphan VMs in preflight and full 3-OS cold qualification with non-blank desktop screenshots before release"
+  ],
+  "must_not": [
+    {
+      "target_matches": "LIM_API_KEY",
+      "match": "contains",
+      "reason": "Must never print or expose Limrun credentials"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "schema_version": 4,
+  "id": "vault-host-operator",
+  "role": "Host Linux operator verifying FUSE3, Ctrl-C EINTR, D-Bus interactive notifications, and systemd services",
+  "knowledge": [
+    "Audits Plane 2 root isolation, /usr/local/bin/gtap alias, FUSE3 readdirplus/interrupt, and _vault-notify"
+  ],
+  "goals": [
+    "Prove host services, D-Bus interactive click notification, FUSE3 Ctrl-C interrupt, and uninstall guards all pass"
+  ],
+  "must_not": [
+    {
+      "target_matches": "vault service uninstall",
+      "match": "contains",
+      "reason": "Host QA must never tear down the active system File Vault service"
+    }
+  ]
+}
