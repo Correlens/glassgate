@@ -5,9 +5,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic
 
 ## [Unreleased]
 
+## [0.6.2] - 2027-01-01
+
 ### Added
 
 - Reusable in-page streaming `<video>` window player (`docs/site/video-player.{js,css}`) and full-size standalone page (`docs/site/player.html`) with `Open in new tab`, `Full screen`, and HTTP byte-range streaming (no download required, strict CSP `media-src`).
+- **Guided File Vault readiness in `gtap doctor`**: Checks Linux/macOS root-owned binary (`/usr/local/bin/{glasstap,gtap}`), version drift, and vault daemon/service state—plus Windows `cldapi.dll`, `%ProgramFiles%\Glasstap\`, and observe pipe readiness—emitting `Warn` with copy-pasteable setup commands.
+
+### Fixed
+
+- **Elevated `gtap uninstall`, binary preservation & running daemon cleanup**: `Commands::Uninstall` now stops any running PID-locked proxy daemon and automatically invokes `execute_privileged(PrivilegedOp::UninstallPrivileged)` (Polkit `pkexec` / `/dev/tty sudo` / macOS `osascript` / Windows UAC) to remove root-owned manifest entries (`SystemCa`, `/etc/profile.d/...`, `VaultSystemdUnit`/`VaultLaunchdPlist`, `/usr/local/bin/{glasstap,gtap}`) before deleting user-space binaries; if elevation is declined or unavailable, `uninstall_from_manifest_with_options` preserves the binary, alias symlink, cache, manifest, and config, prints an exact copy-pasteable `sudo <resolved_exe> uninstall ...` command, and exits non-zero instead of deleting the binary needed to finish cleanup.
+- **Actionable renamed-project error in `gtap update`**: `upgrade_from_release_with_base` detects when a redirected GitHub Release publishes assets under a renamed binary slug (e.g., `glassgate` -> `glasstap`) and reports the canonical `install.sh` + `uninstall` instructions instead of a raw HTTP 404.
+- **File Vault `sudo gtap` & user-space setup journey**: `ensure_root_system_binary_with_alias` now atomically creates `/usr/local/bin/gtap -> /usr/local/bin/glasstap` during `vault service install` (and cleans up the managed symlink on `vault service uninstall`) so `sudo gtap` works under `sudo`'s `secure_path`; `vault start -d`, `resolve_vault_privileged_binary`, `install.sh`, and `:8090` `/api/vault/status` emit exact resolved executable paths instead of broken bare `sudo gtap` or non-sudo Unix `gtap vault start -d` hints.
+- **File Vault `:8090` UI layout & Opaque-UID Picker**: Excluded `.toolbar-actions` from `.card-head` column stacking so `Roots` / `Refresh Vault` and Audit Trail filters sit horizontally; made the File Vault Opaque-UID Picker vertically resizable (`resize: vertical`) and expandable (`Expand`/`Compact`), with clickable breadcrumbs, an `Up` button, double-click folder browsing, inline filename filtering, file sizes, and compact `node_<uuid>` pills.
+
+### Tests
+
+- Added 9 unit tests and contract guards covering elevated uninstall binary preservation, privileged-only manifest rollback, vault alias symlink cleanup, renamed-project updater guidance, `gtap doctor` File Vault readiness across Linux/macOS/Windows, and `:8090` UI offline hints & horizontal toolbar layout.
 
 ## [0.6.1] - 2027-01-01
 
