@@ -24,6 +24,7 @@ pi-session-*.html
 # ── Convient QA: one home for evidence, one for scratch, neither in git ──────
 /var/uiqa/
 /qa/artifacts/
+/qa/evidence/
 /qa/var/
 /qa/.scratch/
 /qa/**/__pycache__/

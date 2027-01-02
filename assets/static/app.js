@@ -1289,18 +1289,24 @@
   }
 
   function connectWs() {
-    if (state.ws) { try { state.ws.close(); } catch {} }
+    if (state.ws) {
+      const prev = state.ws;
+      state.ws = null;
+      try { prev.close(); } catch {}
+    }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/ws/flows?token=${encodeURIComponent(state.token)}`);
     state.ws = ws;
     ws.onopen = () => {
+      if (state.ws !== ws) return;
       $('ws-dot').className = 'status-dot ok';
       $('ws-label').textContent = 'Live';
     };
     ws.onclose = () => {
+      if (state.ws !== ws) return;
       $('ws-dot').className = 'status-dot warn';
       $('ws-label').textContent = 'Reconnecting';
-      setTimeout(() => { if (state.token) connectWs(); }, 2500);
+      setTimeout(() => { if (state.token && state.ws === ws) connectWs(); }, 2500);
     };
     ws.onmessage = (ev) => {
       try {
@@ -1551,7 +1557,7 @@
       }
       if ($('sec-chip-label')) {
         const caOk = st.ca_trust && st.ca_trust.system_ca_installed;
-        $('sec-chip-label').textContent = caOk ? 'Bearer · CA Trusted' : 'Bearer · Offline';
+        $('sec-chip-label').textContent = caOk ? 'Bearer · CA Trusted' : 'Bearer · CA Untrusted';
       }
 
       const modeLabels = {

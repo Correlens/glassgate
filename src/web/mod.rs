@@ -159,7 +159,7 @@ use auth::{check_auth, enforce_loopback_origin_middleware, forbidden_origin, una
 use mcp::{api_mcp_discovery, api_mcp_jsonrpc};
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+    let csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss: ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
     Router::new()
         // Public health, brand identity & SOTA LLM/Agent discovery docs

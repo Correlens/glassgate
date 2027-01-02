@@ -128,22 +128,26 @@
       const ticketRes = await apiFetch("/api/vault/ws-ticket", { method: "POST" });
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const wsUrl = proto + "//" + window.location.host + "/ws/vault?ticket=" + encodeURIComponent(ticketRes.ticket);
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => {
+      const sock = new WebSocket(wsUrl);
+      ws = sock;
+      sock.onopen = () => {
+        if (ws !== sock) return;
         wsDot.classList.add("live");
         wsLabel.textContent = "Live WebSocket";
       };
-      ws.onmessage = (ev) => {
+      sock.onmessage = (ev) => {
+        if (ws !== sock) return;
         try {
           const msg = JSON.parse(ev.data);
           handleWsMessage(msg);
         } catch (err) { console.debug("[vault] ws frame parse", err); }
       };
-      ws.onclose = () => {
+      sock.onclose = () => {
+        if (ws !== sock) return;
         wsDot.classList.remove("live");
         wsLabel.textContent = "Reconnecting...";
         if (sessionToken) {
-          setTimeout(() => { connectWs(); }, 2000);
+          setTimeout(() => { if (ws === sock) connectWs(); }, 2000);
         }
       };
     } catch (e) {
