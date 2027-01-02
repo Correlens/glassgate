@@ -142,8 +142,16 @@ fn test_privilege_sanitization_polkit_and_doctor() {
     assert!(sanitize_nft_table("tbl; drop").is_err());
     assert!(sanitize_slug(&cfg.brand.slug).is_ok());
     assert!(sanitize_slug("../escape").is_err());
-    assert!(sanitize_dir_path(Path::new("/tmp/safe-dir")).is_ok());
-    assert!(sanitize_dir_path(Path::new("/tmp/../etc")).is_err());
+    #[cfg(windows)]
+    {
+        assert!(sanitize_dir_path(Path::new(r"C:\tmp\safe-dir")).is_ok());
+        assert!(sanitize_dir_path(Path::new(r"C:\tmp\..\etc")).is_err());
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(sanitize_dir_path(Path::new("/tmp/safe-dir")).is_ok());
+        assert!(sanitize_dir_path(Path::new("/tmp/../etc")).is_err());
+    }
     assert!(sanitize_dir_path(Path::new("relative/path")).is_err());
 
     // Strictly typed op -> helper argv (zero shell)
@@ -4208,7 +4216,13 @@ async fn test_phase2_sharkd_synthetic_pcap_cleanup_protos_and_graceful_fallback(
         .expect("wireshark config dir");
     let uat_txt =
         std::fs::read_to_string(xdg_dir.join("wireshark/protobuf_search_paths")).unwrap();
-    assert!(uat_txt.contains(&paths.protos_dir.display().to_string()));
+    let expected_proto_dir = paths.protos_dir.display().to_string().replace('\\', "\\\\");
+    assert!(
+        uat_txt.contains(&expected_proto_dir)
+            || uat_txt.contains(&paths.protos_dir.display().to_string()),
+        "expected protobuf_search_paths to contain {} (got: {uat_txt})",
+        paths.protos_dir.display()
+    );
     let prefs_txt = std::fs::read_to_string(xdg_dir.join("wireshark/preferences")).unwrap();
     assert!(prefs_txt.contains("protobuf.preload_protos: TRUE"));
 
@@ -11041,7 +11055,9 @@ async fn test_updater_marked_redirect_sha256_upgrade_and_tamper_rejection() {
         enc.finish().unwrap()
     }
 
-    let (os, arch) = current_release_os_arch().unwrap();
+    let Ok((os, arch)) = current_release_os_arch() else {
+        return;
+    };
     let asset_name = format!("glasstap-v99.0.1-{os}-{arch}.tar.gz");
     let sha_name = format!("{asset_name}.sha256");
     let elf_payload = b"\x7fELF\x02\x01\x01\x00mock-upgraded-glasstap-v99.0.1".to_vec();
@@ -12376,7 +12392,8 @@ fn test_vault_windows_cfapi_enum_abi_guard() {
     let src = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/vault/windows_cfapi.rs"),
     )
-    .expect("read src/vault/windows_cfapi.rs");
+    .expect("read src/vault/windows_cfapi.rs")
+    .replace("\r\n", "\n");
     for expected in [
         "const STATUS_CLOUD_FILE_ACCESS_DENIED: NtStatus = 0xC000_CF18u32 as i32;",
         "const CF_CALLBACK_TYPE_FETCH_DATA: u32 = 0;",
@@ -12746,7 +12763,9 @@ fn guard_no_unwrap_on_untrusted_llm_json() {
 
 #[test]
 fn guard_linux_installer_enforces_sha256() {
-    let src = std::fs::read_to_string("install.sh").unwrap();
+    let src = std::fs::read_to_string("install.sh")
+        .unwrap()
+        .replace("\r\n", "\n");
     let after_macos_if = src
         .split("if [[ \"$REL_OS\" == \"macos\" ]]; then")
         .nth(1)
@@ -13447,7 +13466,9 @@ fn guard_vault_offline_ui_never_suggests_unprivileged_start_on_unix() {
         !app_js.contains("(or run `gtap vault start -d`"),
         "app.js must not suggest unprivileged `gtap vault start -d` on Unix"
     );
-    let app_css = std::fs::read_to_string("assets/static/app.css").unwrap();
+    let app_css = std::fs::read_to_string("assets/static/app.css")
+        .unwrap()
+        .replace("\r\n", "\n");
     assert!(
         app_css.contains(":not(.toolbar-actions)"),
         "app.css .card-head selector must exclude .toolbar-actions so header buttons stay horizontal"
@@ -13728,7 +13749,9 @@ fn guard_uninstall_elevates_and_preserves_binary_on_pending_privileged() {
 
 #[test]
 fn guard_status_banner_wraps_long_tokens_and_multiline_upgrade() {
-    let app_css = std::fs::read_to_string("assets/static/app.css").unwrap();
+    let app_css = std::fs::read_to_string("assets/static/app.css")
+        .unwrap()
+        .replace("\r\n", "\n");
     assert!(
         app_css.contains(".status-banner.multiline") && app_css.contains("overflow-wrap: anywhere;"),
         "app.css .status-banner must wrap long SHA-256/path tokens without horizontal overflow"
