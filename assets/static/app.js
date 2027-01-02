@@ -6529,6 +6529,18 @@
     if ($('btn-vault-picker-roots')) {
       $('btn-vault-picker-roots').onclick = () => loadVaultPickerRoots();
     }
+    if ($('btn-vault-picker-up')) {
+      $('btn-vault-picker-up').onclick = () => navigateVaultPickerUp();
+    }
+    if ($('btn-vault-picker-expand')) {
+      $('btn-vault-picker-expand').onclick = () => toggleVaultPickerExpand();
+    }
+    if ($('vault-picker-filter')) {
+      $('vault-picker-filter').oninput = (e) => {
+        vaultUiState.pickerFilter = String(e.target.value || '');
+        renderVaultPickerItems(vaultUiState.pickerItems);
+      };
+    }
     if ($('btn-vault-protect-apply')) {
       $('btn-vault-protect-apply').onclick = () => submitVaultProtectByUid();
     }
@@ -7999,6 +8011,9 @@
   const vaultUiState = {
     auditEntries: [],
     pickerCrumbs: [],
+    pickerItems: [],
+    pickerFilter: '',
+    pickerExpanded: false,
     selectedItem: null,
   };
 
@@ -8069,9 +8084,27 @@
     if (offBanner) {
       if (!available) {
         offBanner.className = 'status-banner warn mb-12';
-        offBanner.textContent = `File Vault daemon is not running (separate root/admin privilege plane). Install & start the persistent service with \`${(payload && payload.cli_hint) || 'sudo gtap vault service install'}\` (or run \`gtap vault start -d\` for an ephemeral session). Protected 0700 / AEAD backing stores stay fail-closed while stopped.`;
+        offBanner.textContent = '';
+        const row = el('div', 'vault-offline-row');
+        const msg = el('span', '', 'File Vault daemon is not running (separate root/admin privilege plane). Protected 0700 / AEAD backing stores stay fail-closed while stopped.');
+        row.appendChild(msg);
+
+        const hintCmd = (payload && payload.cli_hint) || 'sudo gtap vault service install';
+        const cmdWrap = el('div', 'vault-offline-cmd');
+        cmdWrap.appendChild(el('code', '', hintCmd));
+        const copyBtn = el('button', 'btn btn-xs', 'Copy');
+        copyBtn.type = 'button';
+        copyBtn.onclick = () => copyText(hintCmd, 'Command copied');
+        cmdWrap.appendChild(copyBtn);
+        if (payload && payload.ephemeral_hint) {
+          cmdWrap.appendChild(el('span', 'subtle', 'or ephemeral:'));
+          cmdWrap.appendChild(el('code', '', payload.ephemeral_hint));
+        }
+        row.appendChild(cmdWrap);
+        offBanner.appendChild(row);
       } else {
         offBanner.className = 'status-banner hidden mb-12';
+        offBanner.textContent = '';
       }
     }
 
@@ -8187,14 +8220,41 @@
     }
   }
 
+  function resetVaultPickerFilter() {
+    vaultUiState.pickerFilter = '';
+    if ($('vault-picker-filter')) $('vault-picker-filter').value = '';
+  }
+
+  function updateVaultPickerNavButtons() {
+    const upBtn = $('btn-vault-picker-up');
+    if (upBtn) upBtn.disabled = !vaultUiState.pickerCrumbs.length;
+  }
+
+  function toggleVaultPickerExpand() {
+    vaultUiState.pickerExpanded = !vaultUiState.pickerExpanded;
+    const list = $('vault-picker-list');
+    const btn = $('btn-vault-picker-expand');
+    if (list) {
+      list.style.height = '';
+      list.classList.toggle('expanded', vaultUiState.pickerExpanded);
+    }
+    if (btn) {
+      btn.textContent = vaultUiState.pickerExpanded ? 'Compact' : 'Expand';
+    }
+  }
+
   async function loadVaultPickerRoots() {
     vaultUiState.pickerCrumbs = [];
     vaultUiState.selectedItem = null;
+    resetVaultPickerFilter();
     updateVaultPickerSelection();
+    updateVaultPickerNavButtons();
     try {
       const res = await api('/api/vault/picker/roots');
-      renderVaultPickerItems((res && res.items) || []);
+      vaultUiState.pickerItems = (res && res.items) || [];
+      renderVaultPickerItems(vaultUiState.pickerItems);
     } catch (e) {
+      vaultUiState.pickerItems = [];
       const list = $('vault-picker-list');
       if (list) list.textContent = 'Picker unavailable: ' + e.message;
     }
@@ -8204,7 +8264,12 @@
     try {
       const res = await api('/api/vault/picker/list?parent_uid=' + encodeURIComponent(item.uid));
       vaultUiState.pickerCrumbs.push({ uid: item.uid, label: item.label });
-      renderVaultPickerItems((res && res.items) || []);
+      vaultUiState.selectedItem = null;
+      resetVaultPickerFilter();
+      updateVaultPickerSelection();
+      updateVaultPickerNavButtons();
+      vaultUiState.pickerItems = (res && res.items) || [];
+      renderVaultPickerItems(vaultUiState.pickerItems);
     } catch (e) {
       const box = $('vault-protect-result');
       if (box) {
@@ -8214,13 +8279,47 @@
     }
   }
 
+  async function navigateVaultPickerCrumb(index) {
+    if (index < 0) {
+      await loadVaultPickerRoots();
+      return;
+    }
+    const target = vaultUiState.pickerCrumbs[index];
+    if (!target) return;
+    try {
+      const res = await api('/api/vault/picker/list?parent_uid=' + encodeURIComponent(target.uid));
+      vaultUiState.pickerCrumbs = vaultUiState.pickerCrumbs.slice(0, index + 1);
+      vaultUiState.selectedItem = null;
+      resetVaultPickerFilter();
+      updateVaultPickerSelection();
+      updateVaultPickerNavButtons();
+      vaultUiState.pickerItems = (res && res.items) || [];
+      renderVaultPickerItems(vaultUiState.pickerItems);
+    } catch (e) {
+      const box = $('vault-protect-result');
+      if (box) {
+        box.className = 'status-banner err mt-12';
+        box.textContent = e.message;
+      }
+    }
+  }
+
+  async function navigateVaultPickerUp() {
+    if (!vaultUiState.pickerCrumbs.length) return;
+    if (vaultUiState.pickerCrumbs.length === 1) {
+      await loadVaultPickerRoots();
+      return;
+    }
+    await navigateVaultPickerCrumb(vaultUiState.pickerCrumbs.length - 2);
+  }
+
   function updateVaultPickerSelection() {
     const sel = vaultUiState.selectedItem;
     const lbl = $('vault-picker-selected');
     const btn = $('btn-vault-protect-apply');
     if (lbl) {
       if (!sel) {
-        lbl.textContent = 'Select a file or folder above...';
+        lbl.textContent = 'Select a file or folder above (double-click a folder to browse)...';
       } else {
         const encHint = sel.will_encrypt_on_volume ? ' · auto AEAD encrypted' : '';
         lbl.textContent = `Selected [${sel.kind}] ${sel.label} (${sel.uid}, fs=${sel.fs_type}${encHint})`;
@@ -8229,40 +8328,63 @@
     if (btn) btn.disabled = !sel || !sel.can_protect || Boolean(sel.protected_vault_id);
   }
 
-  function renderVaultPickerItems(items) {
+  function renderVaultPickerCrumbs() {
     const crumbs = $('vault-picker-crumbs');
-    if (crumbs) {
-      crumbs.textContent = ['Roots', ...vaultUiState.pickerCrumbs.map((c) => c.label)].join(' / ');
-    }
+    if (!crumbs) return;
+    crumbs.textContent = '';
+    const hasCrumbs = vaultUiState.pickerCrumbs.length > 0;
+    const rootBtn = el('button', hasCrumbs ? 'vault-crumb-btn' : 'vault-crumb-btn active', 'Roots');
+    rootBtn.type = 'button';
+    if (hasCrumbs) rootBtn.onclick = () => navigateVaultPickerCrumb(-1);
+    crumbs.appendChild(rootBtn);
+    vaultUiState.pickerCrumbs.forEach((c, idx) => {
+      crumbs.appendChild(el('span', 'vault-crumb-sep', '/'));
+      const isLast = idx === vaultUiState.pickerCrumbs.length - 1;
+      const btn = el('button', isLast ? 'vault-crumb-btn active' : 'vault-crumb-btn', c.label);
+      btn.type = 'button';
+      if (!isLast) btn.onclick = () => navigateVaultPickerCrumb(idx);
+      crumbs.appendChild(btn);
+    });
+  }
+
+  function renderVaultPickerItems(items) {
+    renderVaultPickerCrumbs();
+    updateVaultPickerNavButtons();
     const list = $('vault-picker-list');
     if (!list) return;
     list.textContent = '';
-    if (!items.length) {
-      list.appendChild(el('div', 'subtle', 'Empty directory or no protectable items here.'));
+    const q = vaultUiState.pickerFilter.trim().toLowerCase();
+    const filtered = q
+      ? items.filter((it) => String(it.label || '').toLowerCase().includes(q) || String(it.uid || '').toLowerCase().includes(q))
+      : items;
+    if (!filtered.length) {
+      list.appendChild(el('div', 'subtle', q ? 'No items match the current filter.' : 'Empty directory or no protectable items here.'));
       return;
     }
-    for (const item of items) {
+    for (const item of filtered) {
       const row = el('div', 'vault-picker-row');
-      const left = el('div');
+      if (vaultUiState.selectedItem && vaultUiState.selectedItem.uid === item.uid) {
+        row.classList.add('selected');
+      }
+      const left = el('div', 'vault-picker-left');
       const prefix = item.kind === 'folder' ? '[DIR] ' : '[FILE] ';
       left.appendChild(el('span', 'mono', prefix + item.label));
       if (item.protected_vault_id) {
-        const b = el('span', 'badge badge-good', `Protected (${item.protected_vault_id})`);
-        b.style.marginLeft = '8px';
-        left.appendChild(b);
+        left.appendChild(el('span', 'badge badge-good', `Protected (${item.protected_vault_id})`));
       } else if (!item.can_protect) {
-        const b = el('span', 'badge badge-warn', 'Volume root (open folder inside)');
-        b.style.marginLeft = '8px';
-        left.appendChild(b);
+        left.appendChild(el('span', 'badge badge-warn', 'Volume root (open folder inside)'));
       } else if (item.will_encrypt_on_volume) {
-        const b = el('span', 'badge badge-accent', `AEAD (${item.fs_type})`);
-        b.style.marginLeft = '8px';
-        left.appendChild(b);
+        left.appendChild(el('span', 'badge badge-accent', `AEAD (${item.fs_type})`));
       }
       row.appendChild(left);
 
       const right = el('div', 'toolbar-actions');
-      right.appendChild(el('span', 'subtle mono', item.uid));
+      if (item.kind === 'file' && typeof item.size === 'number') {
+        right.appendChild(el('span', 'mono vault-picker-size', fmtBytes(item.size)));
+      }
+      const uidPill = el('span', 'mono vault-picker-uid', item.uid.length > 13 ? item.uid.slice(0, 12) + '…' : item.uid);
+      uidPill.title = item.uid;
+      right.appendChild(uidPill);
       if (item.kind === 'folder') {
         const openBtn = el('button', 'btn btn-xs', 'Open');
         openBtn.type = 'button';
@@ -8271,6 +8393,7 @@
           openVaultPickerFolder(item);
         };
         right.appendChild(openBtn);
+        row.ondblclick = () => openVaultPickerFolder(item);
       }
       row.appendChild(right);
 

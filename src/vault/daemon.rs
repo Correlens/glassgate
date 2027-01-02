@@ -371,23 +371,83 @@ async fn reconcile_mounts(
 /// Preflight checks before spawning a background File Vault daemon.
 /// Returns an error immediately if the caller lacks elevation or if the target binary
 /// fails root-ownership validation (when `check_root_owned` is enabled on Unix).
+// Preserved for unit tests alongside vault_start_preflight_with_hint (fix-vault-newbie-journey-and-picker)
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn vault_start_preflight(
     is_elevated: bool,
     exe_path: &std::path::Path,
     check_root_owned: bool,
 ) -> Result<()> {
+    let sys_ok = crate::host::privilege::resolve_vault_privileged_binary(crate::brand::DEFAULT_SLUG)
+        .is_ok();
+    vault_start_preflight_with_hint(
+        is_elevated,
+        exe_path,
+        check_root_owned,
+        sys_ok,
+        crate::brand::DEFAULT_SLUG,
+        crate::brand::DEFAULT_CLI_ALIAS,
+    )
+}
+
+pub fn vault_start_preflight_with_hint(
+    is_elevated: bool,
+    exe_path: &std::path::Path,
+    check_root_owned: bool,
+    system_bin_ok: bool,
+    slug: &str,
+    cli_alias: &str,
+) -> Result<()> {
     if !is_elevated {
         #[cfg(windows)]
-        anyhow::bail!(
-            "File Vault daemon must run elevated (Administrator / NT AUTHORITY\\SYSTEM) on Windows"
-        );
+        {
+            let _ = (exe_path, check_root_owned, system_bin_ok, slug);
+            anyhow::bail!(
+                "File Vault daemon must run elevated (Administrator / NT AUTHORITY\\SYSTEM) on Windows; open an Administrator PowerShell and run `{cli_alias} vault start -d`"
+            );
+        }
         #[cfg(not(windows))]
-        anyhow::bail!(
-            "File Vault daemon must run as root (euid=0) to isolate 0700 backing stores and mount VFS; re-run with `sudo`"
-        );
+        {
+            if system_bin_ok {
+                let alias_path = crate::vault::service::system_alias_path(cli_alias);
+                let cmd_name = if alias_path.exists() {
+                    cli_alias.to_string()
+                } else {
+                    crate::vault::service::system_binary_path(slug)
+                        .display()
+                        .to_string()
+                };
+                anyhow::bail!(
+                    "File Vault daemon must run as root (euid=0) to isolate 0700 backing stores and mount VFS; re-run with `sudo {cmd_name} vault start -d`"
+                );
+            }
+            anyhow::bail!(
+                "File Vault daemon must run as root (euid=0) and requires a root-owned binary at /usr/local/bin/{slug} (user-space {} cannot be elevated as root). Install & start the persistent service first: `sudo {} vault service install`",
+                exe_path.display(),
+                exe_path.display()
+            );
+        }
     }
-    if check_root_owned {
-        crate::host::privilege::verify_root_owned_binary(exe_path)?;
+    if check_root_owned
+        && let Err(e) = crate::host::privilege::verify_root_owned_binary(exe_path)
+    {
+        if system_bin_ok {
+            let alias_path = crate::vault::service::system_alias_path(cli_alias);
+            let cmd_name = if alias_path.exists() {
+                cli_alias.to_string()
+            } else {
+                crate::vault::service::system_binary_path(slug)
+                    .display()
+                    .to_string()
+            };
+            anyhow::bail!(
+                "{e}. Use the root-owned system binary instead: `sudo {cmd_name} vault start -d`"
+            );
+        }
+        anyhow::bail!(
+            "{e}. Install a root-owned File Vault binary & service via: `sudo {} vault service install`",
+            exe_path.display()
+        );
     }
     Ok(())
 }

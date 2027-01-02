@@ -1099,12 +1099,17 @@ input[type="checkbox"] {
   margin-bottom: 0.85rem;
   flex-wrap: wrap;
 }
-.card-head > div:not(.row-actions):not(.btn-row):not(.title-with-tip) {
+.card-head > div:not(.row-actions):not(.btn-row):not(.title-with-tip):not(.toolbar-actions) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 0.22rem;
   min-width: 0;
+  flex: 1 1 280px;
+}
+.card-head > .toolbar-actions,
+.card-head > .row-actions {
+  flex-shrink: 0;
 }
 .card-title,
 .card-head h2 {
@@ -2903,16 +2908,80 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
 }
 
 /* ---- File Vault Opaque-UID Picker & Taint Chips ---- */
+.vault-offline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+.vault-offline-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.vault-picker-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+.vault-picker-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.vault-crumb-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--accent-ink);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.vault-crumb-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+.vault-crumb-btn.active {
+  color: var(--ink);
+  font-weight: 600;
+  cursor: default;
+  background: transparent;
+  border-color: transparent;
+}
+.vault-crumb-sep {
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 0.76rem;
+}
+.vault-picker-filter {
+  min-width: 190px;
+  max-width: 260px;
+}
 .vault-picker-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 240px;
+  min-height: 180px;
+  height: 320px;
+  max-height: 75vh;
+  resize: vertical;
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 6px;
   background: var(--surface-2);
+}
+.vault-picker-list.expanded {
+  height: 58vh;
 }
 .vault-picker-row {
   display: flex;
@@ -2927,4 +2996,20 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
 }
 .vault-picker-row:hover { background: var(--surface); }
 .vault-picker-row.selected { border-color: var(--accent); background: var(--surface); }
+.vault-picker-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.vault-picker-uid {
+  font-size: 0.72rem;
+  color: var(--ink-3);
+  opacity: 0.78;
+}
+.vault-picker-size {
+  font-size: 0.74rem;
+  color: var(--ink-3);
+}
 .vault-taint-badge { font-weight: 700; letter-spacing: 0.03em; }

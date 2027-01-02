@@ -1,7 +1,7 @@
 use crate::config::{AppConfig, AppPaths};
 use crate::host::dns::{revert_host_dns_iface_with_cache, route_host_dns_iface_with_cache};
 use crate::host::firewall::{current_uid, disable_transparent, enable_transparent};
-use crate::host::installer::rollback_runtime_alterations;
+use crate::host::installer::{rollback_runtime_alterations, uninstall_privileged_entries};
 use crate::host::manifest::{AlterationKind, clear_alteration_kind, record_alteration};
 use crate::proxy::ca::{CaAuthority, install_ca_everywhere, uninstall_ca_everywhere};
 use anyhow::{Context, Result};
@@ -501,6 +501,9 @@ pub enum PrivilegedOp {
     Rollback {
         include_ca: bool,
     },
+    UninstallPrivileged {
+        unprotect_vaults: bool,
+    },
     VaultProtect {
         target: PathBuf,
         mode: crate::vault::VaultMode,
@@ -573,6 +576,7 @@ impl PrivilegedOp {
             | Self::CaUninstall
             | Self::CaRotate
             | Self::Rollback { .. }
+            | Self::UninstallPrivileged { .. }
             | Self::VaultMintSession
             | Self::VaultListPending
             | Self::VaultRules
@@ -612,7 +616,9 @@ impl PrivilegedOp {
     pub fn is_vault_op(&self) -> bool {
         matches!(
             self,
-            Self::VaultProtect { .. }
+            Self::UninstallPrivileged {
+                unprotect_vaults: true
+            } | Self::VaultProtect { .. }
                 | Self::VaultUnprotect { .. }
                 | Self::VaultMintSession
                 | Self::VaultListPending
@@ -660,6 +666,12 @@ impl PrivilegedOp {
             Self::DnsRevert { .. } => format!("sudo {alias} mode portal"),
             Self::Rollback { include_ca: true } => format!("sudo {alias} rollback --include-ca"),
             Self::Rollback { include_ca: false } => format!("sudo {alias} rollback"),
+            Self::UninstallPrivileged {
+                unprotect_vaults: true,
+            } => format!("sudo {alias} uninstall --unprotect-vaults"),
+            Self::UninstallPrivileged {
+                unprotect_vaults: false,
+            } => format!("sudo {alias} uninstall"),
             Self::VaultProtect { target, mode, .. } => {
                 format!("sudo {alias} vault protect \"{}\" --mode {mode}", target.display())
             }
@@ -747,6 +759,13 @@ impl PrivilegedOp {
                 let mut v = vec!["_privileged".into(), "rollback".into()];
                 if *include_ca {
                     v.push("--include-ca".into());
+                }
+                v
+            }
+            Self::UninstallPrivileged { unprotect_vaults } => {
+                let mut v = vec!["_privileged".into(), "uninstall-privileged".into()];
+                if *unprotect_vaults {
+                    v.push("--unprotect-vaults".into());
                 }
                 v
             }
@@ -938,11 +957,52 @@ pub fn resolve_vault_privileged_binary(slug: &str) -> Result<PathBuf> {
             return Ok(cand);
         }
     }
+    #[cfg(windows)]
+    {
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+        anyhow::bail!(
+            "Refusing to elevate user-writable binary {} for File Vault. Install into `{pf}\\Glasstap\\{slug}.exe` (or run `{slug} vault ...` from an elevated Administrator PowerShell).",
+            cur.display(),
+        )
+    }
+    #[cfg(not(windows))]
     anyhow::bail!(
-        "Refusing to elevate user-writable binary {} for File Vault. Install a root-owned binary first: `{}` (or `sudo {slug} vault service install`).",
+        "Refusing to elevate user-writable binary {} for File Vault. Install a root-owned binary first: `sudo {} vault service install` (or `{}`).",
+        cur.display(),
         cur.display(),
         root_owned_install_hint(&cur, slug, cfg!(target_os = "macos"))
     )
+}
+
+/// Returns a copy-pasteable CLI command to install & start File Vault for the current install layout.
+/// When `/usr/local/bin/<cli_alias>` is not yet provisioned on Unix, uses the resolved executable path
+/// so `sudo` succeeds even when `gtap` only lives in `~/.local/bin`.
+pub fn vault_service_install_cli_hint(slug: &str, cli_alias: &str) -> String {
+    #[cfg(windows)]
+    {
+        let _ = slug;
+        format!("{cli_alias} vault start -d")
+    }
+    #[cfg(not(windows))]
+    {
+        let sys_bin = crate::vault::service::system_binary_path(slug);
+        let sys_alias = crate::vault::service::system_alias_path(cli_alias);
+        let alias_ready = if cli_alias == slug {
+            sys_bin.is_file() && verify_root_owned_binary(&sys_bin).is_ok()
+        } else {
+            sys_alias.exists() && verify_root_owned_binary(&sys_alias).is_ok()
+        };
+        if alias_ready {
+            return format!("sudo {cli_alias} vault service install");
+        }
+        if let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) {
+            let exe_s = exe.display().to_string();
+            if !exe_s.contains("/target/") {
+                return format!("sudo {exe_s} vault service install");
+            }
+        }
+        format!("sudo {cli_alias} vault service install")
+    }
 }
 
 /// Shell command that installs a root-owned copy of `cur`. macOS has no `root` group (`wheel`)
@@ -1064,6 +1124,20 @@ pub fn execute_direct(op: &PrivilegedOp, cfg: &AppConfig, paths: &AppPaths) -> R
             }
             if rep.reverted.is_empty() {
                 Ok("No active runtime alterations to roll back.".to_string())
+            } else {
+                Ok(rep.reverted.join(" · "))
+            }
+        }
+        PrivilegedOp::UninstallPrivileged { unprotect_vaults } => {
+            let rep = uninstall_privileged_entries(cfg, paths, *unprotect_vaults)?;
+            if !rep.pending_privileged.is_empty() {
+                anyhow::bail!(
+                    "Privileged uninstall incomplete: {}",
+                    rep.pending_privileged.join("; ")
+                );
+            }
+            if rep.reverted.is_empty() {
+                Ok("No privileged manifest entries remained to uninstall.".to_string())
             } else {
                 Ok(rep.reverted.join(" · "))
             }
@@ -1198,7 +1272,7 @@ fn is_admin_ipc_not_running(err: &anyhow::Error) -> bool {
     false
 }
 
-fn try_run_vault_admin_sync(
+pub(crate) fn try_run_vault_admin_sync(
     vpaths: &crate::vault::VaultPaths,
     req: crate::vault::auth::AdminRequest,
 ) -> Result<Option<serde_json::Value>> {
@@ -1293,8 +1367,22 @@ pub fn execute_privileged(
         );
     }
 
+    let no_elev_var = format!("{}_NO_ELEVATE", cfg.brand.env_prefix);
+    if std::env::var(&no_elev_var)
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
+    {
+        anyhow::bail!("Automatic elevation disabled via {no_elev_var}=1");
+    }
+
     let exe = if op.is_vault_op() {
         resolve_vault_privileged_binary(&cfg.brand.slug)?
+    } else if matches!(op, PrivilegedOp::UninstallPrivileged { .. }) {
+        resolve_vault_privileged_binary(&cfg.brand.slug).unwrap_or_else(|_| {
+            std::env::current_exe()
+                .and_then(|p| p.canonicalize())
+                .unwrap_or_else(|_| PathBuf::from(&cfg.brand.slug))
+        })
     } else {
         std::env::current_exe()
             .context("resolve current executable path")?

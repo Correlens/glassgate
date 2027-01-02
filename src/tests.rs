@@ -13238,3 +13238,480 @@ fn test_rewrite_edge_malformed_hex_base64_and_forbidden_local_response_headers()
     };
     assert!(normalize_rule(bad_upgrade).is_err());
 }
+
+#[test]
+fn test_vault_service_alias_symlink_and_unit() {
+    use crate::vault::service::ensure_alias_symlink_safe;
+
+    let tmp = std::env::temp_dir().join(format!("gg-valias-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let target = tmp.join("glasstap");
+    let alias = tmp.join("gtap");
+    std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
+        assert_eq!(std::fs::read_link(&alias).unwrap(), target);
+        // Idempotent on second call.
+        assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
+
+        // Must never clobber an independent regular file at alias path.
+        let reg_alias = tmp.join("gtap-regular");
+        std::fs::write(&reg_alias, b"custom").unwrap();
+        assert!(!ensure_alias_symlink_safe(&target, &reg_alias).unwrap());
+        assert_eq!(std::fs::read(&reg_alias).unwrap(), b"custom");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_doctor_warns_when_vault_root_binary_missing() {
+    use crate::host::doctor::{CheckStatus, VaultReadinessInput, evaluate_vault_readiness_check};
+
+    let base = VaultReadinessInput {
+        is_windows: false,
+        is_macos: false,
+        is_container: false,
+        slug: "glasstap".into(),
+        cli_alias: "gtap".into(),
+        app_version: "0.6.1".into(),
+        current_exe: "/opt/user-bin/glasstap".into(),
+        root_bin_path: "/usr/local/bin/glasstap".into(),
+        root_bin_ok: false,
+        root_bin_version: None,
+        alias_ok: false,
+        service_installed: false,
+        service_active: false,
+        service_unit_name: "glasstap-vault.service".into(),
+        daemon_running: false,
+        windows_cldapi_exists: false,
+    };
+
+    // 1. User-space install -> Warn with full-path install command
+    let c1 = evaluate_vault_readiness_check(&base).unwrap();
+    assert_eq!(c1.status, CheckStatus::Warn);
+    let rem1 = c1.remediation.as_deref().unwrap();
+    assert!(
+        rem1.contains("sudo /opt/user-bin/glasstap vault service install"),
+        "expected full-path remediation, got: {rem1}"
+    );
+
+    // 2. Root binary present, missing gtap symlink -> Warn
+    let mut missing_alias = base.clone();
+    missing_alias.root_bin_ok = true;
+    let c2 = evaluate_vault_readiness_check(&missing_alias).unwrap();
+    assert_eq!(c2.status, CheckStatus::Warn);
+    assert!(c2.detail.contains("/usr/local/bin/gtap"));
+
+    // 3. Version drift -> Warn
+    let mut drifted = missing_alias.clone();
+    drifted.alias_ok = true;
+    drifted.root_bin_version = Some("0.6.0".into());
+    let c3 = evaluate_vault_readiness_check(&drifted).unwrap();
+    assert_eq!(c3.status, CheckStatus::Warn);
+    assert!(c3.detail.contains("Version drift"));
+
+    // 4. Service installed & inactive -> Warn with systemctl start
+    let mut stopped_svc = drifted.clone();
+    stopped_svc.root_bin_version = Some("0.6.1".into());
+    stopped_svc.service_installed = true;
+    let c4 = evaluate_vault_readiness_check(&stopped_svc).unwrap();
+    assert_eq!(c4.status, CheckStatus::Warn);
+    assert!(
+        c4.remediation
+            .as_deref()
+            .unwrap()
+            .contains("sudo systemctl start glasstap-vault.service")
+    );
+
+    // 5. Daemon running & matching version -> Pass
+    let mut healthy = stopped_svc.clone();
+    healthy.service_active = true;
+    healthy.daemon_running = true;
+    let c5 = evaluate_vault_readiness_check(&healthy).unwrap();
+    assert_eq!(c5.status, CheckStatus::Pass);
+
+    // 6. Windows stopped & ProgramFiles copy absent -> Warn with Admin PowerShell guidance
+    let win_stopped = VaultReadinessInput {
+        is_windows: true,
+        is_macos: false,
+        is_container: false,
+        slug: "glasstap".into(),
+        cli_alias: "gtap".into(),
+        app_version: "0.6.1".into(),
+        current_exe: r"C:\Users\alice\AppData\Local\glasstap\bin\glasstap.exe".into(),
+        root_bin_path: r"C:\Program Files\Glasstap\glasstap.exe".into(),
+        root_bin_ok: false,
+        root_bin_version: None,
+        alias_ok: true,
+        service_installed: false,
+        service_active: false,
+        service_unit_name: String::new(),
+        daemon_running: false,
+        windows_cldapi_exists: true,
+    };
+    let cw1 = evaluate_vault_readiness_check(&win_stopped).unwrap();
+    assert_eq!(cw1.status, CheckStatus::Warn);
+    assert!(cw1.remediation.as_deref().unwrap().contains("gtap vault start -d"));
+
+    let mut win_ok = win_stopped;
+    win_ok.daemon_running = true;
+    win_ok.root_bin_ok = true;
+    assert_eq!(
+        evaluate_vault_readiness_check(&win_ok).unwrap().status,
+        CheckStatus::Pass
+    );
+
+    // 7. Container defers to container checks
+    let mut ctr = base;
+    ctr.is_container = true;
+    assert!(evaluate_vault_readiness_check(&ctr).is_none());
+}
+
+#[test]
+fn test_vault_start_preflight_guided_hints() {
+    use crate::vault::daemon::vault_start_preflight_with_hint;
+
+    let user_exe = Path::new("/opt/user-home/.local/bin/glasstap");
+    // Missing root binary -> must give full-path vault service install (not bare `sudo`)
+    let err = vault_start_preflight_with_hint(false, user_exe, false, false, "glasstap", "gtap")
+        .unwrap_err()
+        .to_string();
+    #[cfg(not(windows))]
+    assert!(
+        err.contains("sudo /opt/user-home/.local/bin/glasstap vault service install"),
+        "expected full-path service install hint, got: {err}"
+    );
+
+    // Root binary exists -> guides to sudo start command
+    let err2 = vault_start_preflight_with_hint(false, user_exe, false, true, "glasstap", "gtap")
+        .unwrap_err()
+        .to_string();
+    #[cfg(not(windows))]
+    assert!(
+        err2.contains("vault start -d"),
+        "expected vault start -d hint, got: {err2}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_vault_observe_status_hints() {
+    use axum::body::Body;
+    use axum::http::{Request as HttpReq, StatusCode as AxumStatus};
+    use tower::ServiceExt;
+
+    let (router, tok, _tmp) = build_test_web_app();
+    let resp = router
+        .oneshot(
+            HttpReq::builder()
+                .uri("/api/vault/status")
+                .header("host", "127.0.0.1:8090")
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), AxumStatus::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    if !v["available"].as_bool().unwrap_or(false) {
+        let hint = v["cli_hint"].as_str().unwrap_or("");
+        assert!(!hint.is_empty(), "cli_hint must not be empty");
+        assert!(
+            hint.starts_with("sudo "),
+            "Unix offline cli_hint must start with sudo, got: {hint}"
+        );
+    }
+}
+
+#[test]
+fn guard_vault_offline_ui_never_suggests_unprivileged_start_on_unix() {
+    let app_js = std::fs::read_to_string("assets/static/app.js").unwrap();
+    assert!(
+        !app_js.contains("(or run `gtap vault start -d`"),
+        "app.js must not suggest unprivileged `gtap vault start -d` on Unix"
+    );
+    let app_css = std::fs::read_to_string("assets/static/app.css").unwrap();
+    assert!(
+        app_css.contains(":not(.toolbar-actions)"),
+        "app.css .card-head selector must exclude .toolbar-actions so header buttons stay horizontal"
+    );
+}
+
+#[test]
+fn test_uninstall_preserves_binary_and_cache_when_privileged_rollback_pending() {
+    use crate::host::installer::{
+        entry_requires_root, manifest_has_privileged_entries, uninstall_elevation_cli_hint,
+        uninstall_from_manifest_with_options,
+    };
+    use crate::host::manifest::{AlterationKind, SystemManifest};
+    use std::collections::HashMap;
+
+    let paths = temp_paths();
+    let base = paths.config_dir.parent().unwrap().to_path_buf();
+    let cfg = AppConfig {
+        config_dir: Some(paths.config_dir.display().to_string()),
+        cache_dir: Some(paths.cache_dir.display().to_string()),
+        ..Default::default()
+    };
+
+    let fake_bin = base.join("bin/glasstap");
+    let fake_link = base.join("bin/gtap");
+    let fake_comp = base.join("glasstap.bash");
+    std::fs::create_dir_all(fake_bin.parent().unwrap()).unwrap();
+    std::fs::write(&fake_bin, b"#!/bin/sh\necho ok\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&fake_bin, &fake_link).unwrap();
+    #[cfg(not(unix))]
+    std::fs::write(&fake_link, b"link").unwrap();
+    std::fs::write(&fake_comp, b"# completion\n").unwrap();
+
+    // Create an unremovable directory at the EnvProfile target so fs::remove_file fails
+    // deterministically even when tests run as root in CI containers.
+    let stubborn_priv = base.join("etc_profile_stub_dir");
+    std::fs::create_dir_all(&stubborn_priv).unwrap();
+    std::fs::write(stubborn_priv.join("keep"), b"x").unwrap();
+
+    let mut m = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    m.upsert(
+        "env_profile:priv",
+        AlterationKind::EnvProfile,
+        stubborn_priv.display().to_string(),
+        true,
+        HashMap::new(),
+    );
+    m.upsert(
+        "completion:user",
+        AlterationKind::Completion,
+        fake_comp.display().to_string(),
+        false,
+        HashMap::new(),
+    );
+    m.upsert(
+        format!("symlink:{}", fake_link.display()),
+        AlterationKind::Symlink,
+        fake_link.display().to_string(),
+        false,
+        HashMap::new(),
+    );
+    m.upsert(
+        format!("binary:{}", fake_bin.display()),
+        AlterationKind::Binary,
+        fake_bin.display().to_string(),
+        false,
+        HashMap::new(),
+    );
+    m.save(&paths.manifest_file).unwrap();
+
+    assert!(manifest_has_privileged_entries(&cfg, &paths, false));
+    assert!(entry_requires_root(&m.entries[0]));
+    assert!(!entry_requires_root(&m.entries[1]));
+
+    let rep = uninstall_from_manifest_with_options(&cfg, &paths, false, true, false).unwrap();
+    assert!(
+        !rep.pending_privileged.is_empty(),
+        "expected pending_privileged for stubborn root entry"
+    );
+    // User completion was removed, but binary, symlink, cache, manifest, and config MUST survive!
+    assert!(!fake_comp.exists(), "user completion should be cleaned");
+    assert!(
+        fake_bin.is_file(),
+        "binary MUST be preserved while privileged entries remain pending"
+    );
+    assert!(
+        fake_link.symlink_metadata().is_ok(),
+        "alias symlink MUST be preserved while privileged entries remain pending"
+    );
+    assert!(
+        paths.cache_dir.exists(),
+        "cache_dir MUST be preserved while privileged entries remain pending"
+    );
+    assert!(
+        paths.manifest_file.exists(),
+        "manifest.json MUST be preserved while privileged entries remain pending"
+    );
+    assert!(
+        paths.config_dir.exists(),
+        "config_dir MUST be preserved even with --purge while privileged entries remain pending"
+    );
+
+    let hint = uninstall_elevation_cli_hint(&cfg, &paths, false, true, false);
+    #[cfg(not(windows))]
+    assert!(hint.starts_with("sudo "), "expected sudo hint, got: {hint}");
+    assert!(hint.contains("uninstall --purge"), "got: {hint}");
+
+    // Once the privileged entry is cleared, uninstall removes binary, symlink, cache, and config cleanly.
+    let mut m2 = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    m2.remove_by_id("env_profile:priv");
+    m2.save(&paths.manifest_file).unwrap();
+
+    let rep2 = uninstall_from_manifest_with_options(&cfg, &paths, false, true, false).unwrap();
+    assert!(
+        rep2.pending_privileged.is_empty(),
+        "unexpected pending: {:?}",
+        rep2.pending_privileged
+    );
+    assert!(!fake_bin.exists(), "binary should now be removed");
+    assert!(fake_link.symlink_metadata().is_err(), "symlink should now be removed");
+    assert!(!paths.cache_dir.exists(), "cache_dir should now be removed");
+    assert!(!paths.config_dir.exists(), "config_dir should be purged");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_uninstall_privileged_entries_leaves_user_space_intact() {
+    use crate::host::installer::uninstall_privileged_entries;
+    use crate::host::manifest::{AlterationKind, SystemManifest};
+    use std::collections::HashMap;
+
+    let paths = temp_paths();
+    let base = paths.config_dir.parent().unwrap().to_path_buf();
+    let cfg = AppConfig {
+        config_dir: Some(paths.config_dir.display().to_string()),
+        cache_dir: Some(paths.cache_dir.display().to_string()),
+        ..Default::default()
+    };
+
+    let priv_file = base.join("root_env_profile.sh");
+    let user_bin = base.join("user_bin_glasstap");
+    std::fs::write(&priv_file, b"export SSL_CERT_FILE=/tmp/ca.crt\n").unwrap();
+    std::fs::write(&user_bin, b"#!/bin/sh\n").unwrap();
+
+    let mut m = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    m.upsert(
+        "env_profile:sys",
+        AlterationKind::EnvProfile,
+        priv_file.display().to_string(),
+        true,
+        HashMap::new(),
+    );
+    m.upsert(
+        "binary:user",
+        AlterationKind::Binary,
+        user_bin.display().to_string(),
+        false,
+        HashMap::new(),
+    );
+    m.save(&paths.manifest_file).unwrap();
+
+    let rep = uninstall_privileged_entries(&cfg, &paths, false).unwrap();
+    assert!(rep.pending_privileged.is_empty());
+    assert!(!priv_file.exists(), "privileged entry should be reverted");
+    assert!(user_bin.is_file(), "user-space binary must remain for unprivileged phase");
+
+    let m_after = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    assert_eq!(m_after.entries.len(), 1);
+    assert_eq!(m_after.entries[0].id, "binary:user");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_vault_alias_cleanup_only_removes_matching_symlink() {
+    use crate::vault::service::{ensure_alias_symlink_safe, remove_alias_symlink_if_pointing_to};
+
+    let tmp = std::env::temp_dir().join(format!("gg-valias-rm-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let target = tmp.join("glasstap");
+    let other = tmp.join("other-tool");
+    let alias = tmp.join("gtap");
+    let foreign = tmp.join("gtap-foreign");
+    std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+    std::fs::write(&other, b"#!/bin/sh\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
+        assert!(remove_alias_symlink_if_pointing_to(&target, &alias).unwrap());
+        assert!(alias.symlink_metadata().is_err());
+
+        std::os::unix::fs::symlink(&other, &foreign).unwrap();
+        assert!(!remove_alias_symlink_if_pointing_to(&target, &foreign).unwrap());
+        assert!(foreign.symlink_metadata().is_ok());
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn test_updater_reports_project_rename_instead_of_raw_404() {
+    use crate::host::updater::{current_release_os_arch, upgrade_from_release_with_base};
+    use axum::Json;
+
+    let Ok((os, arch)) = current_release_os_arch() else {
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let api_base = format!("http://127.0.0.1:{}", addr.port());
+    let renamed_asset = format!("newbrand-v99.1.0-{os}-{arch}.tar.gz");
+    let renamed_sha = format!("{renamed_asset}.sha256");
+
+    let app = axum::Router::new().route(
+        "/repos/Correlens/glasstap/releases/latest",
+        axum::routing::get({
+            let ra = renamed_asset.clone();
+            let rs = renamed_sha.clone();
+            move || {
+                let ra = ra.clone();
+                let rs = rs.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "tag_name": "v99.1.0",
+                        "html_url": "https://github.com/Correlens/newbrand/releases/tag/v99.1.0",
+                        "assets": [
+                            { "name": ra, "browser_download_url": "https://example.invalid/a" },
+                            { "name": rs, "browser_download_url": "https://example.invalid/s" }
+                        ]
+                    }))
+                }
+            }
+        }),
+    );
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let paths = temp_paths();
+    let base = paths.config_dir.parent().unwrap().to_path_buf();
+    let cfg = AppConfig {
+        config_dir: Some(paths.config_dir.display().to_string()),
+        cache_dir: Some(paths.cache_dir.display().to_string()),
+        ..Default::default()
+    };
+
+    let err = upgrade_from_release_with_base(&cfg, &paths, &api_base, None)
+        .await
+        .expect_err("renamed release asset prefix must return clear guidance");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("renamed") && msg.contains("newbrand") && msg.contains("install.sh"),
+        "expected rename guidance instead of 404, got: {msg}"
+    );
+
+    task.abort();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn guard_uninstall_elevates_and_preserves_binary_on_pending_privileged() {
+    let main_rs = std::fs::read_to_string("src/main.rs").unwrap();
+    assert!(
+        main_rs.contains("PrivilegedOp::UninstallPrivileged"),
+        "Commands::Uninstall must invoke execute_privileged(PrivilegedOp::UninstallPrivileged) before deleting user-space binaries"
+    );
+    let installer_rs = std::fs::read_to_string("src/host/installer.rs").unwrap();
+    assert!(
+        installer_rs.contains("stop_pid_instance_if_running"),
+        "uninstall_from_manifest_with_options must stop running PID-locked daemons so the panel does not stay bound"
+    );
+    assert!(
+        installer_rs.contains("Never delete user binaries or symlinks while any privileged entry remains"),
+        "uninstall_from_manifest_with_options must preserve binary & symlink while privileged entries remain pending"
+    );
+}

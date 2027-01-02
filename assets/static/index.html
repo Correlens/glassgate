@@ -1416,11 +1416,16 @@
                   </div>
                   <div class="toolbar-actions">
                     <button type="button" id="btn-vault-picker-roots" class="btn btn-sm">Roots</button>
+                    <button type="button" id="btn-vault-picker-up" class="btn btn-sm" disabled>Up</button>
+                    <button type="button" id="btn-vault-picker-expand" class="btn btn-sm">Expand</button>
                     <button type="button" id="btn-vault-refresh" class="btn btn-sm">Refresh Vault</button>
                   </div>
                 </div>
-                <div id="vault-picker-crumbs" class="subtle mono mb-8">Roots</div>
-                <div id="vault-picker-list" class="vault-picker-list"></div>
+                <div class="vault-picker-nav">
+                  <div id="vault-picker-crumbs" class="vault-picker-crumbs"></div>
+                  <input id="vault-picker-filter" class="input-sm vault-picker-filter" type="search" placeholder="Filter current folder..." />
+                </div>
+                <div id="vault-picker-list" class="vault-picker-list" title="Drag bottom edge to resize, or click Expand"></div>
                 <div class="toolbar mt-12">
                   <span id="vault-picker-selected" class="subtle mono input-grow">Select a file or folder above...</span>
                   <select id="vault-protect-mode" class="select-sm">

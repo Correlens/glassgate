@@ -297,6 +297,25 @@ pub(crate) async fn upgrade_from_release_with_base(
         })
     };
 
+    if find_asset_url(&asset_name).is_none()
+        && find_asset_url(&sha_asset_name).is_none()
+        && let Some(assets) = parsed["assets"].as_array()
+        && let Some(other_slug) =
+            detect_renamed_release_prefix(assets, raw_tag, os, arch, &cfg.brand.slug)
+    {
+        let release_repo = parsed["html_url"]
+            .as_str()
+            .and_then(|u| u.strip_prefix("https://github.com/"))
+            .and_then(|rest| rest.split("/releases/").next())
+            .unwrap_or(slug_path);
+        anyhow::bail!(
+            "Release {raw_tag} publishes '{other_slug}-{raw_tag}-{os}-{arch}.tar.gz' instead of '{asset_name}' (this project appears to have been renamed from '{}' to '{other_slug}'). Install the new binary with:\n  curl -fsSL https://raw.githubusercontent.com/{release_repo}/main/install.sh | sh\nThen remove the old '{}' installation with:\n  {} uninstall",
+            cfg.brand.slug,
+            cfg.brand.slug,
+            cfg.brand.cli_alias,
+        );
+    }
+
     let archive_url = find_asset_url(&asset_name).unwrap_or_else(|| {
         format!("https://github.com/{slug_path}/releases/download/{raw_tag}/{asset_name}")
     });
@@ -553,6 +572,31 @@ pub fn is_supported_native_binary(bytes: &[u8]) -> bool {
             | [0xca, 0xfe, 0xba, 0xbe]
             | [0xbe, 0xba, 0xfe, 0xca]
     )
+}
+
+pub(crate) fn detect_renamed_release_prefix(
+    assets: &[serde_json::Value],
+    raw_tag: &str,
+    os: &str,
+    arch: &str,
+    expected_slug: &str,
+) -> Option<String> {
+    let suffix = format!("-{raw_tag}-{os}-{arch}.tar.gz");
+    for item in assets {
+        let Some(name) = item["name"].as_str() else {
+            continue;
+        };
+        if let Some(prefix) = name.strip_suffix(&suffix)
+            && !prefix.is_empty()
+            && prefix != expected_slug
+            && prefix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Some(prefix.to_string());
+        }
+    }
+    None
 }
 
 fn is_valid_release_tag(tag: &str) -> bool {

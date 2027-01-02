@@ -4887,6 +4887,7 @@ fn resolve_observe_sock_path() -> PathBuf {
     crate::vault::VaultPaths::system_default().observe_sock()
 }
 
+/// Read-only File Vault status for `:8090`, returning `vault service install` or service start hints.
 async fn api_vault_observe_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -4905,11 +4906,45 @@ async fn api_vault_observe_status(
         .into_response(),
         Err(e) => {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+            let vsvc = crate::vault::service::probe_vault_service_status(&cfg.brand.slug);
+            let root_binary_installed =
+                crate::host::privilege::resolve_vault_privileged_binary(&cfg.brand.slug).is_ok();
+            let cli_hint = if cfg!(windows) {
+                format!("{} vault start -d", cfg.brand.cli_alias)
+            } else if vsvc.installed {
+                if cfg!(target_os = "linux") {
+                    format!("sudo systemctl start {}", vsvc.unit_name)
+                } else {
+                    format!("sudo launchctl kickstart -k system/{}", vsvc.unit_name)
+                }
+            } else {
+                crate::host::privilege::vault_service_install_cli_hint(
+                    &cfg.brand.slug,
+                    &cfg.brand.cli_alias,
+                )
+            };
+            let ephemeral_hint = if cfg!(windows) {
+                None
+            } else if root_binary_installed {
+                let alias_p = crate::vault::service::system_alias_path(&cfg.brand.cli_alias);
+                let cmd = if alias_p.exists() {
+                    cfg.brand.cli_alias.clone()
+                } else {
+                    crate::vault::service::system_binary_path(&cfg.brand.slug)
+                        .display()
+                        .to_string()
+                };
+                Some(format!("sudo {cmd} vault start -d"))
+            } else {
+                None
+            };
             Json(json!({
                 "available": false,
                 "nopasswd_sudo": nopasswd_sudo,
+                "root_binary_installed": root_binary_installed,
                 "message": format!("File Vault daemon is not running ({e})"),
-                "cli_hint": if cfg!(windows) { format!("{} vault start -d", cfg.brand.cli_alias) } else { format!("sudo {} vault service install", cfg.brand.cli_alias) },
+                "cli_hint": cli_hint,
+                "ephemeral_hint": ephemeral_hint,
                 "status": {
                     "running": false,
                     "pid": 0,

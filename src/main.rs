@@ -37,7 +37,8 @@ use crate::host::dns::detect_default_interface;
 use crate::host::doctor::{CheckStatus, append_ai_live_probes, run_doctor};
 use crate::host::firewall::{current_uid, disable_transparent, status as fw_status};
 use crate::host::installer::{
-    InstallOptions, install_binary, rollback_runtime_alterations,
+    InstallOptions, check_uninstall_vault_guard, install_binary, manifest_has_privileged_entries,
+    rollback_runtime_alterations, uninstall_elevation_cli_hint,
     uninstall_from_manifest_with_options,
 };
 use crate::host::instance::{
@@ -594,6 +595,10 @@ enum PrivilegedCliOp {
     Rollback {
         #[arg(long)]
         include_ca: bool,
+    },
+    UninstallPrivileged {
+        #[arg(long)]
+        unprotect_vaults: bool,
     },
     VaultProtect {
         #[arg(long)]
@@ -1964,10 +1969,11 @@ async fn async_main() -> Result<()> {
                         } else {
                             format!("{} vault start -d", eff.brand.cli_alias)
                         }
-                    } else if cfg!(windows) {
-                        format!("{} vault start -d", eff.brand.cli_alias)
                     } else {
-                        format!("sudo {} vault service install", eff.brand.cli_alias)
+                        crate::host::privilege::vault_service_install_cli_hint(
+                            &eff.brand.slug,
+                            &eff.brand.cli_alias,
+                        )
                     };
                     println!("  File Vault  : STOPPED (start via `{hint}`)");
                 }
@@ -2039,9 +2045,9 @@ async fn async_main() -> Result<()> {
                 let hint = if vsvc.installed {
                     String::new()
                 } else if cfg!(windows) {
-                    format!(" (start via `{} vault start -d`)", cfg.brand.cli_alias)
+                    format!(" (start via `{}`)", crate::host::privilege::vault_service_install_cli_hint(&cfg.brand.slug, &cfg.brand.cli_alias))
                 } else {
-                    format!(" (install via `sudo {} vault service install`)", cfg.brand.cli_alias)
+                    format!(" (install via `{}`)", crate::host::privilege::vault_service_install_cli_hint(&cfg.brand.slug, &cfg.brand.cli_alias))
                 };
                 println!("
 File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
@@ -2571,8 +2577,8 @@ File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
                 let vsvc = crate::vault::service::probe_vault_service_status(&cfg.brand.slug);
                 if !vsvc.installed {
                     println!(
-                        "  + File Vault service: NOT installed (separate root/admin plane; run `sudo {} vault service install` to enable persistent File Vault)",
-                        cfg.brand.cli_alias
+                        "  + File Vault service: NOT installed (separate root/admin plane; run `{}` to enable persistent File Vault)",
+                        crate::host::privilege::vault_service_install_cli_hint(&cfg.brand.slug, &cfg.brand.cli_alias)
                     );
                 }
             }
@@ -2583,6 +2589,29 @@ File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
             purge,
             unprotect_vaults,
         } => {
+            // Fail closed on protected File Vault backings before prompting for elevation.
+            check_uninstall_vault_guard(&cfg, &paths, unprotect_vaults)?;
+
+            let mut elevated_reverted = false;
+            if !runtime.is_root
+                && !runtime.is_container
+                && manifest_has_privileged_entries(&cfg, &paths, unprotect_vaults)
+            {
+                match execute_privileged(
+                    &PrivilegedOp::UninstallPrivileged { unprotect_vaults },
+                    &cfg,
+                    &paths,
+                ) {
+                    Ok(out) => {
+                        elevated_reverted = true;
+                        println!("  - {} (via {})", out.message, out.elevated_via);
+                    }
+                    Err(e) => {
+                        eprintln!("[warn] Automatic privilege elevation did not complete: {e}");
+                    }
+                }
+            }
+
             let rep = uninstall_from_manifest_with_options(
                 &cfg,
                 &paths,
@@ -2590,17 +2619,31 @@ File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
                 purge,
                 unprotect_vaults,
             )?;
-            if rep.reverted.is_empty() && rep.pending_privileged.is_empty() {
+            if !elevated_reverted && rep.reverted.is_empty() && rep.pending_privileged.is_empty() {
                 println!("Nothing tracked in manifest to uninstall.");
             } else {
                 for a in rep.reverted {
                     println!("  - {a}");
                 }
                 if !rep.pending_privileged.is_empty() {
-                    println!("\nRemaining privileged rollback items (re-run with sudo):");
-                    for p in rep.pending_privileged {
+                    let hint = uninstall_elevation_cli_hint(
+                        &cfg,
+                        &paths,
+                        keep_cache,
+                        purge,
+                        unprotect_vaults,
+                    );
+                    println!(
+                        "\nRemaining privileged rollback items (binary & manifest preserved so you can finish cleanup):"
+                    );
+                    for p in &rep.pending_privileged {
                         println!("  ! {p}");
                     }
+                    println!("\nRun with elevated privileges:\n  {hint}");
+                    anyhow::bail!(
+                        "Uninstall incomplete: {} privileged item(s) still require root/admin cleanup.",
+                        rep.pending_privileged.len()
+                    );
                 }
             }
         }
@@ -2610,27 +2653,34 @@ File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
             for a in &rep.reverted {
                 println!("  - {a}");
             }
-            if !rep.pending_privileged.is_empty() && runtime.can_elevate_from_ui && !runtime.is_root
-            {
+            if !rep.pending_privileged.is_empty() && !runtime.is_root && !runtime.is_container {
                 match execute_privileged(&PrivilegedOp::Rollback { include_ca }, &cfg, &paths) {
                     Ok(out) => {
                         println!("  - {} (via {})", out.message, out.elevated_via);
                     }
                     Err(e) => {
+                        let exe_hint = std::env::current_exe()
+                            .and_then(|p| p.canonicalize())
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|_| cfg.brand.cli_alias.clone());
                         println!(
-                            "\nRemaining privileged rollback items (re-run with `sudo {} rollback`):",
-                            cfg.brand.cli_alias
+                            "\nRemaining privileged rollback items (re-run with `sudo {exe_hint} rollback{}`):",
+                            if include_ca { " --include-ca" } else { "" }
                         );
                         for p in &rep.pending_privileged {
                             println!("  ! {p}");
                         }
-                        println!("  ! Polkit note: {e}");
+                        println!("  ! Elevation note: {e}");
                     }
                 }
             } else if !rep.pending_privileged.is_empty() {
+                let exe_hint = std::env::current_exe()
+                    .and_then(|p| p.canonicalize())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| cfg.brand.cli_alias.clone());
                 println!(
-                    "\nRemaining privileged rollback items (re-run with `sudo {} rollback`):",
-                    cfg.brand.cli_alias
+                    "\nRemaining privileged rollback items (re-run with `sudo {exe_hint} rollback{}`):",
+                    if include_ca { " --include-ca" } else { "" }
                 );
                 for p in &rep.pending_privileged {
                     println!("  ! {p}");
@@ -3627,6 +3677,9 @@ File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
                 },
                 PrivilegedCliOp::DnsRevert { interface } => PrivilegedOp::DnsRevert { interface },
                 PrivilegedCliOp::Rollback { include_ca } => PrivilegedOp::Rollback { include_ca },
+                PrivilegedCliOp::UninstallPrivileged { unprotect_vaults } => {
+                    PrivilegedOp::UninstallPrivileged { unprotect_vaults }
+                }
                 PrivilegedCliOp::VaultProtect {
                     target,
                     mode,
@@ -3771,6 +3824,23 @@ async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -
             state_dir,
             run_dir,
         } => {
+            let exe = std::env::current_exe()?.canonicalize()?;
+            #[cfg(unix)]
+            let is_elevated = unsafe { libc::geteuid() } == 0;
+            #[cfg(windows)]
+            let is_elevated = crate::vault::win_ipc::is_elevated_admin();
+            #[cfg(not(any(unix, windows)))]
+            let is_elevated = false;
+            let sys_bin_ok = crate::host::privilege::resolve_vault_privileged_binary(&cfg.brand.slug)
+                .is_ok();
+            crate::vault::daemon::vault_start_preflight_with_hint(
+                is_elevated,
+                &exe,
+                cfg!(unix),
+                sys_bin_ok,
+                &cfg.brand.slug,
+                &cfg.brand.cli_alias,
+            )?;
             let mut vpaths = crate::vault::VaultPaths::system_default();
             if let Some(sd) = state_dir {
                 vpaths.state_dir = sd;
@@ -3831,7 +3901,16 @@ async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -
             let is_elevated = crate::vault::win_ipc::is_elevated_admin();
             #[cfg(not(any(unix, windows)))]
             let is_elevated = false;
-            crate::vault::daemon::vault_start_preflight(is_elevated, &exe, cfg!(unix))?;
+            let sys_bin_ok = crate::host::privilege::resolve_vault_privileged_binary(&cfg.brand.slug)
+                .is_ok();
+            crate::vault::daemon::vault_start_preflight_with_hint(
+                is_elevated,
+                &exe,
+                cfg!(unix),
+                sys_bin_ok,
+                &cfg.brand.slug,
+                &cfg.brand.cli_alias,
+            )?;
             let mut cmd = std::process::Command::new(&exe);
             cmd.arg("--no-banner").arg("_vault-daemon");
             if let Some(b) = ui_bind {

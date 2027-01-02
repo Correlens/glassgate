@@ -20,6 +20,81 @@ pub fn system_binary_path(slug: &str) -> PathBuf {
     }
 }
 
+pub fn system_alias_path(cli_alias: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+        PathBuf::from(pf).join("Glasstap").join(format!("{cli_alias}.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(format!("/usr/local/bin/{cli_alias}"))
+    }
+}
+
+/// Atomically creates or updates `alias_path -> target` on Unix without following or clobbering
+/// an independent non-symlink file. Returns `Ok(true)` if the symlink was created/updated.
+pub fn ensure_alias_symlink_safe(target: &Path, alias_path: &Path) -> Result<bool> {
+    if target == alias_path {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(meta) = fs::symlink_metadata(alias_path) {
+            if !meta.file_type().is_symlink() {
+                return Ok(false);
+            }
+            if fs::read_link(alias_path).ok().as_deref() == Some(target) {
+                return Ok(true);
+            }
+        }
+        if let Some(parent) = alias_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = alias_path.with_extension(format!("alias-tmp-{}", uuid::Uuid::new_v4().simple()));
+        std::os::unix::fs::symlink(target, &tmp)
+            .with_context(|| format!("create temp alias symlink {} -> {}", tmp.display(), target.display()))?;
+        if let Err(e) = fs::rename(&tmp, alias_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| {
+                format!("atomically install alias symlink {} -> {}", alias_path.display(), target.display())
+            });
+        }
+        Ok(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (target, alias_path);
+        Ok(false)
+    }
+}
+
+/// Removes `alias_path` on Unix only if it is a symlink pointing directly to `target`.
+/// Never deletes regular files or symlinks pointing elsewhere.
+pub fn remove_alias_symlink_if_pointing_to(target: &Path, alias_path: &Path) -> Result<bool> {
+    if target == alias_path {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(meta) = fs::symlink_metadata(alias_path)
+            && meta.file_type().is_symlink()
+            && fs::read_link(alias_path).ok().as_deref() == Some(target)
+        {
+            fs::remove_file(alias_path).with_context(|| {
+                format!("remove alias symlink {}", alias_path.display())
+            })?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (target, alias_path);
+        Ok(false)
+    }
+}
+
 pub fn vault_systemd_unit_path(slug: &str) -> PathBuf {
     PathBuf::from(format!("/etc/systemd/system/{slug}-vault.service"))
 }
@@ -32,7 +107,15 @@ pub fn vault_launchd_plist_path(slug: &str) -> PathBuf {
 
 /// Installs the current binary into `/usr/local/bin/<slug>` as `0755 root:root` so
 /// `PrivilegedOp::Vault*` never elevates a user-writable `$HOME` binary.
+// Kept as a single-arg wrapper alongside ensure_root_system_binary_with_alias (fix-vault-newbie-journey-and-picker)
+#[allow(dead_code)]
 pub fn ensure_root_system_binary(slug: &str) -> Result<PathBuf> {
+    ensure_root_system_binary_with_alias(slug, slug).map(|(p, _)| p)
+}
+
+/// Installs `/usr/local/bin/<slug>` (`0755 root:root`) and, when `cli_alias != slug` on Unix,
+/// atomically links `/usr/local/bin/<cli_alias> -> /usr/local/bin/<slug>` so `sudo <cli_alias>` works.
+pub fn ensure_root_system_binary_with_alias(slug: &str, cli_alias: &str) -> Result<(PathBuf, Option<PathBuf>)> {
     let dst = system_binary_path(slug);
     let src = std::env::current_exe()
         .context("resolve current executable")?
@@ -83,7 +166,13 @@ pub fn ensure_root_system_binary(slug: &str) -> Result<PathBuf> {
             anyhow::bail!("refusing to chmod symlink or non-file {}", dst.display());
         }
     }
-    Ok(dst)
+    let alias_dst = system_alias_path(cli_alias);
+    let alias_linked = if cli_alias != slug && ensure_alias_symlink_safe(&dst, &alias_dst)? {
+        Some(alias_dst)
+    } else {
+        None
+    };
+    Ok((dst, alias_linked))
 }
 
 pub fn render_vault_systemd_unit(cfg: &AppConfig, bin_path: &Path, observe_gid: Option<u32>) -> String {
@@ -189,7 +278,12 @@ pub fn install_vault_service(
     paths: &AppPaths,
     observe_gid: Option<u32>,
 ) -> Result<String> {
-    let bin = ensure_root_system_binary(&cfg.brand.slug)?;
+    let (bin, alias_bin) =
+        ensure_root_system_binary_with_alias(&cfg.brand.slug, &cfg.brand.cli_alias)?;
+    let alias_note = alias_bin
+        .as_ref()
+        .map(|p| format!(" (alias {})", p.display()))
+        .unwrap_or_default();
     let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
 
     #[cfg(target_os = "linux")]
@@ -226,10 +320,12 @@ pub fn install_vault_service(
             true,
             meta,
         );
+        record_vault_system_binaries(&mut manifest, &bin, alias_bin.as_deref());
         manifest.save(&paths.manifest_file)?;
         Ok(format!(
-            "Installed root binary {} and systemd service {}",
+            "Installed root binary {}{} and systemd service {}",
             bin.display(),
+            alias_note,
             unit_path.display()
         ))
     }
@@ -240,7 +336,8 @@ pub fn install_vault_service(
         let plist_path = vault_launchd_plist_path(&cfg.brand.slug);
         let content = render_vault_launchd_plist(cfg, &bin, observe_gid);
         crate::vault::atomic_write_root_file(&plist_path, content.as_bytes(), 0o644)
-            .with_context(|| format!("write {}", plist_path.display()))?;
+            .with_context(|| format!("write {}", plist_path.display()),)
+            ?;
 
         // Ensure idempotent reinstall if already loaded.
         let _ = Command::new("launchctl")
@@ -272,19 +369,79 @@ pub fn install_vault_service(
             true,
             meta,
         );
+        record_vault_system_binaries(&mut manifest, &bin, alias_bin.as_deref());
         manifest.save(&paths.manifest_file)?;
         Ok(format!(
-            "Installed root binary {} and LaunchDaemon {}",
+            "Installed root binary {}{} and LaunchDaemon {}",
             bin.display(),
+            alias_note,
             plist_path.display()
         ))
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (observe_gid, manifest);
+        let _ = (observe_gid, manifest, alias_note);
         anyhow::bail!("vault service installation is supported on Linux and macOS only")
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn record_vault_system_binaries(
+    manifest: &mut SystemManifest,
+    bin: &Path,
+    alias_bin: Option<&Path>,
+) {
+    let bin_str = bin.to_string_lossy().to_string();
+    let has_direct_bin = manifest
+        .entries
+        .iter()
+        .any(|e| e.kind == AlterationKind::Binary && e.target == bin_str && e.id == format!("binary:{bin_str}"));
+    if !has_direct_bin {
+        let mut bm = HashMap::new();
+        bm.insert("source".to_string(), "vault_service".to_string());
+        manifest.upsert(
+            format!("vault_binary:{bin_str}"),
+            AlterationKind::Binary,
+            bin_str.clone(),
+            true,
+            bm,
+        );
+    }
+    if let Some(alias) = alias_bin {
+        let alias_str = alias.to_string_lossy().to_string();
+        let has_direct_alias = manifest
+            .entries
+            .iter()
+            .any(|e| e.kind == AlterationKind::Symlink && e.target == alias_str && e.id == format!("symlink:{alias_str}"));
+        if !has_direct_alias {
+            let mut am = HashMap::new();
+            am.insert("source".to_string(), "vault_service".to_string());
+            am.insert("target".to_string(), bin_str);
+            manifest.upsert(
+                format!("vault_alias:{alias_str}"),
+                AlterationKind::Symlink,
+                alias_str,
+                true,
+                am,
+            );
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn cleanup_vault_service_alias(manifest: &mut SystemManifest, cfg: &AppConfig) {
+    let bin = system_binary_path(&cfg.brand.slug);
+    let alias = system_alias_path(&cfg.brand.cli_alias);
+    let alias_str = alias.to_string_lossy().to_string();
+    let owned_by_install_system = manifest
+        .entries
+        .iter()
+        .any(|e| e.kind == AlterationKind::Symlink && e.id == format!("symlink:{alias_str}"));
+    if !owned_by_install_system {
+        let _ = remove_alias_symlink_if_pointing_to(&bin, &alias);
+    }
+    manifest.remove_by_id(&format!("vault_alias:{alias_str}"));
 }
 
 pub fn uninstall_vault_service(cfg: &AppConfig, paths: &AppPaths) -> Result<String> {
@@ -302,6 +459,7 @@ pub fn uninstall_vault_service(cfg: &AppConfig, paths: &AppPaths) -> Result<Stri
         }
         let _ = Command::new("systemctl").arg("daemon-reload").output();
         manifest.remove_by_id(&format!("vault_systemd:{unit_name}"));
+        cleanup_vault_service_alias(&mut manifest, cfg);
         manifest.save(&paths.manifest_file)?;
         Ok(format!("Removed systemd service {}", unit_path.display()))
     }
@@ -325,6 +483,7 @@ pub fn uninstall_vault_service(cfg: &AppConfig, paths: &AppPaths) -> Result<Stri
             fs::remove_file(&plist_path)?;
         }
         manifest.remove_by_id(&format!("vault_launchd:{}", cfg.brand.slug));
+        cleanup_vault_service_alias(&mut manifest, cfg);
         manifest.save(&paths.manifest_file)?;
         Ok(format!("Removed LaunchDaemon {}", plist_path.display()))
     }

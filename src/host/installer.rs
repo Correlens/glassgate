@@ -688,27 +688,49 @@ pub fn rollback_runtime_alterations(
     })
 }
 
-/// Manifest-driven deterministic uninstall & rollback.
-/// Fails closed if protected `VaultBacking` entries exist unless `unprotect_vaults` is true.
-// Backward-compatible wrapper preserving fail-closed uninstall default (unprotect_vaults=false)
-#[allow(dead_code)]
-pub fn uninstall_from_manifest(
-    cfg: &AppConfig,
-    paths: &AppPaths,
-    keep_cache: bool,
-    purge_config: bool,
-) -> Result<RollbackReport> {
-    uninstall_from_manifest_with_options(cfg, paths, keep_cache, purge_config, false)
+/// Returns true when a manifest entry modifies a root/admin-owned system location or service.
+pub fn entry_requires_root(entry: &ManifestEntry) -> bool {
+    if entry.requires_root {
+        return true;
+    }
+    if matches!(
+        entry.kind,
+        AlterationKind::SystemCa
+            | AlterationKind::PolkitPolicy
+            | AlterationKind::Firewall
+            | AlterationKind::DnsRoute
+            | AlterationKind::VaultSystemdUnit
+            | AlterationKind::VaultLaunchdPlist
+            | AlterationKind::OpenrcService
+            | AlterationKind::RunitService
+            | AlterationKind::VaultBacking
+    ) {
+        return true;
+    }
+    match entry.kind {
+        AlterationKind::EnvProfile => entry.target.starts_with("/etc/"),
+        AlterationKind::SystemdUnit => {
+            entry.meta.get("scope").map(String::as_str) == Some("system")
+                || entry.target.starts_with("/etc/")
+        }
+        AlterationKind::LaunchdPlist => entry.target.starts_with("/Library/"),
+        AlterationKind::Binary | AlterationKind::Symlink => {
+            entry.target.starts_with("/usr/")
+                || entry.target.starts_with("/etc/")
+                || entry.target.starts_with("/Library/")
+        }
+        _ => false,
+    }
 }
 
-pub fn uninstall_from_manifest_with_options(
+/// Fail-closed check ensuring protected File Vault backings are never orphaned during uninstall
+/// unless `--unprotect-vaults` is explicitly supplied.
+pub fn check_uninstall_vault_guard(
     cfg: &AppConfig,
     paths: &AppPaths,
-    keep_cache: bool,
-    purge_config: bool,
     unprotect_vaults: bool,
-) -> Result<RollbackReport> {
-    let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+) -> Result<(Vec<ManifestEntry>, Vec<String>)> {
+    let manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
     let vault_backings: Vec<ManifestEntry> = manifest
         .entries
         .iter()
@@ -750,6 +772,105 @@ pub fn uninstall_from_manifest_with_options(
             cfg.brand.cli_alias
         );
     }
+    Ok((vault_backings, system_only_ids))
+}
+
+/// Returns true if the manifest (or active vault backings when `unprotect_vaults` is set)
+/// contains any entries requiring root/admin elevation to uninstall cleanly.
+pub fn manifest_has_privileged_entries(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    unprotect_vaults: bool,
+) -> bool {
+    let manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    if manifest.entries.iter().any(entry_requires_root) {
+        return true;
+    }
+    if unprotect_vaults {
+        let system_vaults =
+            crate::vault::load_all_vaults(&crate::vault::VaultPaths::system_default())
+                .unwrap_or_default();
+        if !system_vaults.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Builds an exact, copy-pasteable elevated uninstall command that works even when the binary
+/// is only installed in user space (`~/.local/bin`) outside `sudo`'s `secure_path`.
+pub fn uninstall_elevation_cli_hint(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    keep_cache: bool,
+    purge: bool,
+    unprotect_vaults: bool,
+) -> String {
+    let bin = resolve_preserved_uninstall_binary(cfg, paths);
+    let mut parts = Vec::new();
+    #[cfg(not(windows))]
+    {
+        parts.push("sudo".to_string());
+    }
+    parts.push(bin);
+
+    let default_paths = AppPaths::resolve(&AppConfig::default());
+    if paths.config_dir != default_paths.config_dir {
+        parts.push("--config-dir".to_string());
+        parts.push(paths.config_dir.display().to_string());
+    }
+    if paths.cache_dir != default_paths.cache_dir {
+        parts.push("--cache-dir".to_string());
+        parts.push(paths.cache_dir.display().to_string());
+    }
+    parts.push("uninstall".to_string());
+    if keep_cache {
+        parts.push("--keep-cache".to_string());
+    }
+    if purge {
+        parts.push("--purge".to_string());
+    }
+    if unprotect_vaults {
+        parts.push("--unprotect-vaults".to_string());
+    }
+    parts.join(" ")
+}
+
+fn resolve_preserved_uninstall_binary(cfg: &AppConfig, paths: &AppPaths) -> String {
+    #[cfg(not(windows))]
+    {
+        let sys_alias = crate::vault::service::system_alias_path(&cfg.brand.cli_alias);
+        if sys_alias.exists() && crate::host::privilege::verify_root_owned_binary(&sys_alias).is_ok()
+        {
+            return cfg.brand.cli_alias.clone();
+        }
+    }
+    let manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    for entry in &manifest.entries {
+        if entry.kind == AlterationKind::Binary && Path::new(&entry.target).is_file() {
+            return entry.target.clone();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) {
+        let exe_s = exe.display().to_string();
+        if !exe_s.contains("/target/") && !exe_s.contains("\\target\\") {
+            return exe_s;
+        }
+    }
+    cfg.brand.cli_alias.clone()
+}
+
+/// Reverts ONLY the root/admin-required entries in `manifest.json` (plus vault backings when
+/// `unprotect_vaults` is true), preserving all user-space entries so the unprivileged caller
+/// can finish cleanup after elevation succeeds.
+pub fn uninstall_privileged_entries(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    unprotect_vaults: bool,
+) -> Result<RollbackReport> {
+    let (vault_backings, system_only_ids) =
+        check_uninstall_vault_guard(cfg, paths, unprotect_vaults)?;
+    let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
 
     let mut reverted = Vec::new();
     let mut pending_privileged = Vec::new();
@@ -773,6 +894,143 @@ pub fn uninstall_from_manifest_with_options(
             targets.push((id, None));
         }
         for (key, maybe_entry) in &targets {
+            let _ = crate::host::privilege::try_run_vault_admin_sync(
+                &vpaths,
+                crate::vault::auth::AdminRequest::DetachVault {
+                    target_or_id: key.clone(),
+                },
+            );
+            match crate::vault::unprotect_directory(
+                key,
+                &vpaths,
+                Some(&paths.manifest_file),
+                &cfg.brand.slug,
+            ) {
+                Ok(meta) => reverted.push(format!(
+                    "Unprotected and restored vault '{}' -> {}",
+                    meta.id,
+                    meta.mount_path.display()
+                )),
+                Err(e) => {
+                    let label = maybe_entry
+                        .as_ref()
+                        .map(|en| en.target.as_str())
+                        .unwrap_or(key.as_str());
+                    pending_privileged.push(format!("vault_backing ({label}): {e}"));
+                    if let Some(en) = maybe_entry {
+                        remaining.push(en.clone());
+                    }
+                }
+            }
+        }
+        manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+    }
+
+    let entries = std::mem::take(&mut manifest.entries);
+    let mut priv_entries = Vec::new();
+    for entry in entries {
+        if entry.kind == AlterationKind::VaultBacking {
+            continue;
+        }
+        if entry_requires_root(&entry) {
+            priv_entries.push(entry);
+        } else {
+            remaining.push(entry);
+        }
+    }
+    priv_entries.sort_by_key(rollback_priority);
+
+    for entry in priv_entries {
+        match revert_entry(cfg, &entry) {
+            Ok(msg) => reverted.push(msg),
+            Err(e) => {
+                pending_privileged.push(format!("{} ({}): {e}", entry.kind, entry.target));
+                remaining.push(entry);
+            }
+        }
+    }
+
+    manifest.entries = remaining;
+    if manifest.entries.is_empty() {
+        if paths.manifest_file.exists() {
+            let _ = fs::remove_file(&paths.manifest_file);
+        }
+    } else {
+        manifest.save(&paths.manifest_file)?;
+        chown_to_effective_user(&paths.manifest_file);
+    }
+
+    Ok(RollbackReport {
+        reverted,
+        pending_privileged,
+    })
+}
+
+/// Manifest-driven deterministic uninstall & rollback.
+/// Fails closed if protected `VaultBacking` entries exist unless `unprotect_vaults` is true.
+// Backward-compatible wrapper preserving fail-closed uninstall default (unprotect_vaults=false)
+#[allow(dead_code)]
+pub fn uninstall_from_manifest(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    keep_cache: bool,
+    purge_config: bool,
+) -> Result<RollbackReport> {
+    uninstall_from_manifest_with_options(cfg, paths, keep_cache, purge_config, false)
+}
+
+pub fn uninstall_from_manifest_with_options(
+    cfg: &AppConfig,
+    paths: &AppPaths,
+    keep_cache: bool,
+    purge_config: bool,
+    unprotect_vaults: bool,
+) -> Result<RollbackReport> {
+    let (vault_backings, system_only_ids) =
+        check_uninstall_vault_guard(cfg, paths, unprotect_vaults)?;
+    let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
+
+    let mut reverted = Vec::new();
+    let mut pending_privileged = Vec::new();
+    let mut remaining = Vec::new();
+
+    // Stop any running PID-locked proxy daemon tracked in this cache dir so the Web UI
+    // and proxy ports never stay bound after uninstall.
+    if paths.pid_file.exists() {
+        match crate::host::instance::stop_pid_instance_if_running(cfg, paths) {
+            Ok(Some(msg)) => reverted.push(msg),
+            Ok(None) => {}
+            Err(e) => pending_privileged.push(format!(
+                "daemon ({}): {e}",
+                paths.pid_file.display()
+            )),
+        }
+    }
+
+    if (!vault_backings.is_empty() || !system_only_ids.is_empty()) && unprotect_vaults {
+        let vpaths = crate::vault::VaultPaths::system_default();
+        let mut targets: Vec<(String, Option<ManifestEntry>)> = vault_backings
+            .iter()
+            .map(|e| {
+                let key = e
+                    .meta
+                    .get("vault_id")
+                    .map(String::as_str)
+                    .unwrap_or(e.target.as_str())
+                    .to_string();
+                (key, Some(e.clone()))
+            })
+            .collect();
+        for id in system_only_ids {
+            targets.push((id, None));
+        }
+        for (key, maybe_entry) in &targets {
+            let _ = crate::host::privilege::try_run_vault_admin_sync(
+                &vpaths,
+                crate::vault::auth::AdminRequest::DetachVault {
+                    target_or_id: key.clone(),
+                },
+            );
             match crate::vault::unprotect_directory(
                 key,
                 &vpaths,
@@ -800,11 +1058,47 @@ pub fn uninstall_from_manifest_with_options(
         manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
     }
 
-    let mut entries = std::mem::take(&mut manifest.entries);
-    entries.retain(|e| e.kind != AlterationKind::VaultBacking);
-    entries.sort_by_key(rollback_priority);
-
+    let entries = std::mem::take(&mut manifest.entries);
+    let mut non_binary_entries = Vec::new();
+    let mut binary_entries = Vec::new();
     for entry in entries {
+        if entry.kind == AlterationKind::VaultBacking {
+            continue;
+        }
+        if matches!(entry.kind, AlterationKind::Binary | AlterationKind::Symlink) {
+            binary_entries.push(entry);
+        } else {
+            non_binary_entries.push(entry);
+        }
+    }
+    non_binary_entries.sort_by_key(rollback_priority);
+    // Process root-owned binaries/symlinks before user-owned ones so that if removing a
+    // root-owned `/usr/local/bin/*` entry fails, user-owned `~/.local/bin/*` stays intact.
+    binary_entries.sort_by_key(|e| (!entry_requires_root(e), rollback_priority(e)));
+
+    for entry in non_binary_entries {
+        match revert_entry(cfg, &entry) {
+            Ok(msg) => reverted.push(msg),
+            Err(e) => {
+                pending_privileged.push(format!("{} ({}): {e}", entry.kind, entry.target));
+                remaining.push(entry);
+            }
+        }
+    }
+
+    // Never delete user binaries or symlinks while any privileged entry remains un-reverted:
+    // otherwise the user cannot re-run the binary with `sudo` to finish cleanup.
+    for entry in binary_entries {
+        if !pending_privileged.is_empty() {
+            if entry_requires_root(&entry) {
+                pending_privileged.push(format!(
+                    "{} ({}): deferred until elevated uninstall",
+                    entry.kind, entry.target
+                ));
+            }
+            remaining.push(entry);
+            continue;
+        }
         match revert_entry(cfg, &entry) {
             Ok(msg) => reverted.push(msg),
             Err(e) => {
@@ -827,15 +1121,16 @@ pub fn uninstall_from_manifest_with_options(
     }
 
     manifest.entries = remaining;
-    if manifest.entries.is_empty() {
+    if manifest.entries.is_empty() && pending_privileged.is_empty() {
         if paths.manifest_file.exists() {
             let _ = fs::remove_file(&paths.manifest_file);
         }
     } else {
         let _ = manifest.save(&paths.manifest_file);
+        chown_to_effective_user(&paths.manifest_file);
     }
 
-    if !keep_cache && paths.cache_dir.exists() {
+    if !keep_cache && pending_privileged.is_empty() && paths.cache_dir.exists() {
         let _ = fs::remove_dir_all(&paths.cache_dir);
         reverted.push(format!(
             "Removed cache directory: {}",
@@ -844,9 +1139,9 @@ pub fn uninstall_from_manifest_with_options(
     }
 
     if purge_config {
-        if !manifest.entries.is_empty() {
+        if !manifest.entries.is_empty() || !pending_privileged.is_empty() {
             pending_privileged.push(format!(
-                "Kept {} until remaining privileged entries are rolled back with sudo",
+                "Kept {} until remaining privileged entries are rolled back with elevated privileges",
                 paths.manifest_file.display()
             ));
         } else if paths.config_dir.exists() {

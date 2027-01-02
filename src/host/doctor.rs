@@ -122,6 +122,189 @@ pub(crate) fn evaluate_os_ca_doctor_check(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct VaultReadinessInput {
+    pub is_windows: bool,
+    pub is_macos: bool,
+    pub is_container: bool,
+    pub slug: String,
+    pub cli_alias: String,
+    pub app_version: String,
+    pub current_exe: String,
+    pub root_bin_path: String,
+    pub root_bin_ok: bool,
+    pub root_bin_version: Option<String>,
+    pub alias_ok: bool,
+    pub service_installed: bool,
+    pub service_active: bool,
+    pub service_unit_name: String,
+    pub daemon_running: bool,
+    pub windows_cldapi_exists: bool,
+}
+
+pub fn evaluate_vault_readiness_check(input: &VaultReadinessInput) -> Option<DoctorCheck> {
+    if input.is_container {
+        return None;
+    }
+    if input.is_windows {
+        if !input.windows_cldapi_exists {
+            return Some(DoctorCheck {
+                category: "vault".into(),
+                name: "File Vault (Windows Cloud Filters)".into(),
+                status: CheckStatus::Warn,
+                detail: "C:\\Windows\\System32\\cldapi.dll was not found; native Cloud Filter File Vault requires Windows 10/11 or Server 2019+.".into(),
+                remediation: None,
+            });
+        }
+        if input.daemon_running && input.root_bin_ok {
+            return Some(DoctorCheck {
+                category: "vault".into(),
+                name: "File Vault (Windows Cloud Filters)".into(),
+                status: CheckStatus::Pass,
+                detail: format!(
+                    "cldapi.dll ready, File Vault daemon running, and {} present for :8090 UAC elevation.",
+                    input.root_bin_path
+                ),
+                remediation: None,
+            });
+        }
+        if input.daemon_running {
+            return Some(DoctorCheck {
+                category: "vault".into(),
+                name: "File Vault (Windows Cloud Filters)".into(),
+                status: CheckStatus::Warn,
+                detail: format!(
+                    "File Vault daemon is running, but {} is absent (non-admin :8090 UAC Protect is blocked).",
+                    input.root_bin_path
+                ),
+                remediation: Some(format!(
+                    "Run File Vault commands from an Administrator PowerShell, or copy `{}` to `{}` for :8090 UAC elevation.",
+                    input.current_exe, input.root_bin_path
+                )),
+            });
+        }
+        if !input.root_bin_ok {
+            return Some(DoctorCheck {
+                category: "vault".into(),
+                name: "File Vault (Windows Cloud Filters)".into(),
+                status: CheckStatus::Warn,
+                detail: format!(
+                    "File Vault daemon is stopped and {} is absent (non-admin :8090 UAC Protect is blocked).",
+                    input.root_bin_path
+                ),
+                remediation: Some(format!(
+                    "Start File Vault in an Administrator PowerShell: `{} vault start -d` (and copy `{}` to `{}` for :8090 UAC prompts).",
+                    input.cli_alias, input.current_exe, input.root_bin_path
+                )),
+            });
+        }
+        return Some(DoctorCheck {
+            category: "vault".into(),
+            name: "File Vault (Windows Cloud Filters)".into(),
+            status: CheckStatus::Warn,
+            detail: "cldapi.dll ready, but File Vault daemon is stopped.".into(),
+            remediation: Some(format!(
+                "Start File Vault in an Administrator PowerShell: `{} vault start -d`",
+                input.cli_alias
+            )),
+        });
+    }
+
+    // Unix (Linux / macOS host)
+    if !input.root_bin_ok {
+        return Some(DoctorCheck {
+            category: "vault".into(),
+            name: "File Vault (Root Privilege Plane)".into(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "Not ready: no root-owned binary at {} (required by REQ-07; `sudo {}` fails on user-space installs).",
+                input.root_bin_path, input.cli_alias
+            ),
+            remediation: Some(format!(
+                "Install root-owned File Vault service + `sudo {}` link: `sudo {} vault service install`",
+                input.cli_alias, input.current_exe
+            )),
+        });
+    }
+    if !input.alias_ok && input.cli_alias != input.slug {
+        return Some(DoctorCheck {
+            category: "vault".into(),
+            name: "File Vault (Root Privilege Plane)".into(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "Root binary {} exists, but /usr/local/bin/{} symlink is missing (`sudo {}` will fail with command not found).",
+                input.root_bin_path, input.cli_alias, input.cli_alias
+            ),
+            remediation: Some(format!(
+                "Create alias link and refresh File Vault service: `sudo {} vault service install`",
+                input.current_exe
+            )),
+        });
+    }
+    if let Some(ref sys_ver) = input.root_bin_version
+        && sys_ver != &input.app_version
+    {
+        return Some(DoctorCheck {
+            category: "vault".into(),
+            name: "File Vault (Root Privilege Plane)".into(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "Version drift: {} is v{} while running binary is v{}.",
+                input.root_bin_path, sys_ver, input.app_version
+            ),
+            remediation: Some(format!(
+                "Sync root-owned binary & restart File Vault service: `sudo {} vault service install`",
+                input.current_exe
+            )),
+        });
+    }
+    if input.daemon_running {
+        return Some(DoctorCheck {
+            category: "vault".into(),
+            name: "File Vault (Root Privilege Plane)".into(),
+            status: CheckStatus::Pass,
+            detail: format!(
+                "Root-owned {} (v{}) ready; File Vault daemon running.",
+                input.root_bin_path, input.app_version
+            ),
+            remediation: None,
+        });
+    }
+    if input.service_installed && !input.service_active {
+        let start_cmd = if input.is_macos {
+            format!("sudo launchctl kickstart -k system/{}", input.service_unit_name)
+        } else {
+            format!("sudo systemctl start {}", input.service_unit_name)
+        };
+        return Some(DoctorCheck {
+            category: "vault".into(),
+            name: "File Vault (Root Privilege Plane)".into(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "Root binary {} ready, but persistent service {} is stopped.",
+                input.root_bin_path, input.service_unit_name
+            ),
+            remediation: Some(format!(
+                "Start service: `{start_cmd}` (or ephemeral: `sudo {} vault start -d`)",
+                input.cli_alias
+            )),
+        });
+    }
+    Some(DoctorCheck {
+        category: "vault".into(),
+        name: "File Vault (Root Privilege Plane)".into(),
+        status: CheckStatus::Warn,
+        detail: format!(
+            "Root binary {} ready, but File Vault service is not installed and daemon is stopped.",
+            input.root_bin_path
+        ),
+        remediation: Some(format!(
+            "Install & start persistent File Vault service: `sudo {} vault service install` (or ephemeral: `sudo {} vault start -d`)",
+            input.cli_alias, input.cli_alias
+        )),
+    })
+}
+
 pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
     let runtime = RuntimeContext::probe(&cfg.brand.slug);
     let mut checks = Vec::new();
@@ -868,6 +1051,91 @@ pub fn run_doctor(cfg: &AppConfig, paths: &AppPaths) -> DoctorReport {
             None
         },
     });
+
+    // File Vault readiness across Linux, macOS, and Windows (outside container mode).
+    {
+        let root_bin = crate::vault::service::system_binary_path(&cfg.brand.slug);
+        let alias_bin = crate::vault::service::system_alias_path(&cfg.brand.cli_alias);
+        let root_bin_ok = root_bin.is_file()
+            && crate::host::privilege::verify_root_owned_binary(&root_bin).is_ok();
+        let alias_ok = if cfg.brand.cli_alias == cfg.brand.slug {
+            root_bin_ok
+        } else {
+            alias_bin.exists()
+                && crate::host::privilege::verify_root_owned_binary(&alias_bin).is_ok()
+        };
+        let root_bin_version = if root_bin_ok {
+            crate::host::updater::detect_binary_version(&root_bin)
+        } else {
+            None
+        };
+        let cur_exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.canonicalize().ok().or(Some(p)))
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| cfg.brand.cli_alias.clone());
+        let vsvc = crate::vault::service::probe_vault_service_status(&cfg.brand.slug);
+        let daemon_running = {
+            #[cfg(unix)]
+            {
+                let obs = crate::vault::VaultPaths::system_default().observe_sock();
+                obs.exists()
+                    && match std::os::unix::net::UnixStream::connect(&obs) {
+                        Ok(_) => true,
+                        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+                    }
+            }
+            #[cfg(windows)]
+            {
+                use std::fs::OpenOptions;
+                const ERROR_PIPE_BUSY: i32 = 231;
+                match OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(crate::vault::win_ipc::OBSERVE_PIPE_NAME)
+                {
+                    Ok(_) => true,
+                    Err(e) => e.raw_os_error() == Some(ERROR_PIPE_BUSY),
+                }
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                false
+            }
+        };
+        let windows_cldapi_exists = {
+            #[cfg(windows)]
+            {
+                let sys_root =
+                    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+                Path::new(&sys_root).join(r"System32\cldapi.dll").is_file()
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+        if let Some(vault_chk) = evaluate_vault_readiness_check(&VaultReadinessInput {
+            is_windows: cfg!(windows),
+            is_macos: cfg!(target_os = "macos"),
+            is_container: runtime.is_container,
+            slug: cfg.brand.slug.clone(),
+            cli_alias: cfg.brand.cli_alias.clone(),
+            app_version: APP_VERSION.to_string(),
+            current_exe: cur_exe,
+            root_bin_path: root_bin.display().to_string(),
+            root_bin_ok,
+            root_bin_version,
+            alias_ok,
+            service_installed: vsvc.installed,
+            service_active: vsvc.active,
+            service_unit_name: vsvc.unit_name,
+            daemon_running,
+            windows_cldapi_exists,
+        }) {
+            checks.push(vault_chk);
+        }
+    }
 
     // File Vault diagnostics: stale mounts, container /dev/fuse + NOPASSWD sudo boundary check.
     #[cfg(target_os = "linux")]

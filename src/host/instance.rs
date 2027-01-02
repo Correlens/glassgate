@@ -572,8 +572,17 @@ pub fn stop_running_instance(cfg: &AppConfig, paths: &AppPaths) -> Result<String
         return Ok(msg);
     }
 
+    match stop_pid_instance_if_running(cfg, paths)? {
+        Some(msg) => Ok(msg),
+        None => Ok(format!("{} is not currently running.", cfg.brand.app_name)),
+    }
+}
+
+/// Stops only the PID-locked instance tracked under `paths.pid_file` (never touches global OS services).
+/// Returns `Ok(None)` when no PID-locked instance is running.
+pub fn stop_pid_instance_if_running(cfg: &AppConfig, paths: &AppPaths) -> Result<Option<String>> {
     let Some(inst) = read_running_instance(paths, cfg) else {
-        return Ok(format!("{} is not currently running.", cfg.brand.app_name));
+        return Ok(None);
     };
 
     #[cfg(unix)]
@@ -581,10 +590,10 @@ pub fn stop_running_instance(cfg: &AppConfig, paths: &AppPaths) -> Result<String
         if !pid_is_alive(inst.pid) {
             let _ = fs::remove_file(&paths.pid_file);
             crate::host::manifest::clear_runtime_ports(&paths.manifest_file, &cfg.brand.slug, inst.pid);
-            return Ok(format!(
+            return Ok(Some(format!(
                 "Stopped {} (PID {} already exited).",
                 cfg.brand.app_name, inst.pid
-            ));
+            )));
         }
         let rc = unsafe { libc::kill(inst.pid as libc::pid_t, libc::SIGTERM) };
         if rc != 0 {
@@ -592,10 +601,10 @@ pub fn stop_running_instance(cfg: &AppConfig, paths: &AppPaths) -> Result<String
             if err.raw_os_error() == Some(libc::ESRCH) || !pid_is_alive(inst.pid) {
                 let _ = fs::remove_file(&paths.pid_file);
                 crate::host::manifest::clear_runtime_ports(&paths.manifest_file, &cfg.brand.slug, inst.pid);
-                return Ok(format!(
+                return Ok(Some(format!(
                     "Stopped {} (PID {} already exited).",
                     cfg.brand.app_name, inst.pid
-                ));
+                )));
             }
             anyhow::bail!(
                 "Failed to stop PID {} ({}): {err} (try with sudo if started as root)",
@@ -656,10 +665,10 @@ pub fn stop_running_instance(cfg: &AppConfig, paths: &AppPaths) -> Result<String
     }
     let _ = fs::remove_file(&paths.pid_file);
     crate::host::manifest::clear_runtime_ports(&paths.manifest_file, &cfg.brand.slug, inst.pid);
-    Ok(format!(
+    Ok(Some(format!(
         "Stopped {} (PID {}, binary: {}, mode: {}).",
         cfg.brand.app_name, inst.pid, inst.exe, inst.mode
-    ))
+    )))
 }
 
 /// Runs native OS service actions (`start|stop|restart|enable|disable|status`) across systemd, launchd, OpenRC, and runit.

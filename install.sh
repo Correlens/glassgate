@@ -430,7 +430,11 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/Cargo.toml" ]]; then
             echo "    Next: gtap start -d && gtap doctor"
           fi
           if [[ "$USE_VAULT_SERVICE" -eq 0 ]]; then
-            echo "    File Vault (optional, separate root/admin plane): sudo gtap vault service install"
+            if [[ "$INSTALL_DIR" == "/usr/local/bin" || "$INSTALL_DIR" == "/usr/bin" ]]; then
+              echo "    File Vault (optional, separate root/admin plane): sudo gtap vault service install"
+            else
+              echo "    File Vault (optional, separate root/admin plane): sudo $TARGET_BIN vault service install"
+            fi
           fi
           if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
             RC_HINT="$HOME/.bashrc"
@@ -643,5 +647,9 @@ if [[ "$WAS_RUNNING" -eq 1 && "$ENABLE_SVC" -eq 0 ]] && [[ -z "${GLASSTAP_CACHE_
   echo "    gtap restart"
 fi
 if [[ "$USE_VAULT_SERVICE" -eq 0 ]]; then
-  echo "    File Vault (optional, separate root/admin plane): sudo gtap vault service install"
+  if [[ "$INSTALL_DIR" == "/usr/local/bin" || "$INSTALL_DIR" == "/usr/bin" ]]; then
+    echo "    File Vault (optional, separate root/admin plane): sudo gtap vault service install"
+  else
+    echo "    File Vault (optional, separate root/admin plane): sudo $TARGET_BIN vault service install"
+  fi
 fi
