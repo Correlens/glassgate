@@ -546,7 +546,7 @@ pub async fn mount_macos_vault(
     });
 
     let opts = format!(
-        "nolocks,vers=3,tcp,actimeo=0,acregmin=0,acregmax=0,acdirmin=0,acdirmax=0,resvport,port={port},mountport={port}"
+        "intr,nolocks,vers=3,tcp,actimeo=0,acregmin=0,acregmax=0,acdirmin=0,acdirmax=0,resvport,port={port},mountport={port}"
     );
     let out = std::process::Command::new("/sbin/mount_nfs")
         .args(["-o", &opts, "127.0.0.1:/"])

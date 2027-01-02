@@ -5271,7 +5271,11 @@ async fn api_vault_unprotect_by_id(
                 Json(json!({
                     "error": "vault_unprotect_failed",
                     "message": e.to_string(),
-                    "cli_hint": format!("sudo {cli_alias} vault unprotect {vid}"),
+                    "cli_hint": if cfg!(windows) {
+                        format!("{cli_alias} vault unprotect {vid}")
+                    } else {
+                        format!("sudo {cli_alias} vault unprotect {vid}")
+                    },
                 })),
             )
                 .into_response()
@@ -5302,7 +5306,7 @@ async fn api_vault_open_console(
                 StatusCode::FORBIDDEN,
                 Json(json!({
                     "error": "nopasswd_container_guard",
-                    "message": "Passwordless sudo detected: run `sudo gtap vault panel --open` or `gtap vault watch` from your terminal.",
+                    "message": "Passwordless sudo detected: run `sudo gtap vault panel --open` or `sudo gtap vault watch` from your terminal.",
                     "cli_hint": format!("sudo {} vault panel --open", cfg.brand.cli_alias)
                 })),
             )
@@ -5351,7 +5355,11 @@ async fn api_vault_open_console(
                 Json(json!({
                     "error": "vault_mint_failed",
                     "message": e.to_string(),
-                    "cli_hint": format!("sudo {cli_alias} vault panel --open"),
+                    "cli_hint": if cfg!(windows) {
+                        format!("{cli_alias} vault panel --open")
+                    } else {
+                        format!("sudo {cli_alias} vault panel --open")
+                    },
                 })),
             )
                 .into_response()

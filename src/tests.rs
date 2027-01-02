@@ -13878,8 +13878,16 @@ fn guard_vault_hitl_journey_and_fuse_readdirplus() {
             && daemon_rs.contains("KillMode=none")
             && daemon_rs.contains("gio open")
             && daemon_rs.contains("XDG_ACTIVATION_TOKEN")
+            && daemon_rs.contains("launchctl")
+            && daemon_rs.contains("\"asuser\"")
+            && daemon_rs.contains("ApplicationContext")
             && daemon_rs.contains("tokio::time::timeout(Duration::from_secs(2), h.unmount())"),
-        "vault daemon must send clickable OS notifications via pure-Rust _vault-notify D-Bus helper -> pkexec -> vault-mint-session -> KillMode=none gio/xdg-open (stdin URL) and bound FUSE unmount teardown"
+        "vault daemon must support clickable/session-aware OS notifications across Linux, macOS (launchctl asuser), and Windows (WinForms ApplicationContext), plus bounded FUSE unmount teardown"
+    );
+    let macos_rs = std::fs::read_to_string("src/vault/macos_nfs.rs").unwrap();
+    assert!(
+        macos_rs.contains("intr,nolocks,vers=3"),
+        "macos_nfs.rs must pass `intr` to mount_nfs so Ctrl-C aborts blocked File Vault reads on macOS"
     );
     let dbus_rs = std::fs::read_to_string("src/vault/linux_dbus_notify.rs").unwrap();
     assert!(

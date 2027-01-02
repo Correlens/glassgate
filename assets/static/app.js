@@ -8065,6 +8065,12 @@
     }, 1500);
   }
 
+  function vaultCliPrefix() {
+    const backend = String(vaultUiState.backend || '').toLowerCase();
+    const isWin = backend.startsWith('windows') || /win/i.test(navigator.platform || '');
+    return isWin ? 'gtap' : 'sudo gtap';
+  }
+
   async function openVaultApprovalConsole() {
     const btn = $('btn-vault-open-console');
     const banner = $('vault-console-result');
@@ -8139,7 +8145,7 @@
           banner.className = 'status-banner warn mb-12';
           banner.textContent = '';
           banner.appendChild(el('span', 'status-banner-line', `Could not open Approval Console automatically: ${e.message}`));
-          const cli = `sudo gtap vault panel --open`;
+          const cli = `${vaultCliPrefix()} vault panel --open`;
           const cbtn = el('button', 'btn btn-xs', 'Copy CLI');
           cbtn.type = 'button';
           cbtn.onclick = () => copyText(cli, 'Copied CLI command');
@@ -8171,7 +8177,7 @@
         banner.className = 'status-banner err mb-12';
         banner.textContent = '';
         banner.appendChild(el('span', 'status-banner-line', `Unprotect failed: ${e.message}`));
-        const cli = `sudo gtap vault unprotect ${vaultId}`;
+        const cli = `${vaultCliPrefix()} vault unprotect ${vaultId}`;
         const cbtn = el('button', 'btn btn-xs', 'Copy CLI');
         cbtn.type = 'button';
         cbtn.onclick = () => copyText(cli, 'Copied unprotect command');
@@ -8212,6 +8218,7 @@
     vaultUiState.lastPendingCount = pending;
     vaultUiState.lastVaultCount = vaults.length;
     vaultUiState.lastUiPort = uiPort;
+    vaultUiState.backend = st.backend || '';
 
     if ($('vault-kpi-count')) $('vault-kpi-count').textContent = String(vaults.length);
     if ($('vault-kpi-pending')) {
@@ -8249,9 +8256,10 @@
         openBtn.type = 'button';
         openBtn.onclick = () => openVaultApprovalConsole();
         actions.appendChild(openBtn);
-        const watchBtn = el('button', 'btn btn-xs', 'Copy `sudo gtap vault watch`');
+        const watchCmd = `${vaultCliPrefix()} vault watch`;
+        const watchBtn = el('button', 'btn btn-xs', `Copy \`${watchCmd}\``);
         watchBtn.type = 'button';
-        watchBtn.onclick = () => copyText('sudo gtap vault watch', 'Copied `sudo gtap vault watch`');
+        watchBtn.onclick = () => copyText(watchCmd, `Copied \`${watchCmd}\``);
         actions.appendChild(watchBtn);
         row.appendChild(actions);
         pendingBanner.appendChild(row);

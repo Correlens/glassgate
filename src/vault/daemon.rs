@@ -579,8 +579,12 @@ fn send_vault_pending_notification(
         .filter(|s| !s.is_empty())
         .unwrap_or(&req.caller_chain);
     let title = "Glasstap File Vault — Approval Required";
+    #[cfg(windows)]
+    let watch_hint = "gtap vault watch (in Administrator PowerShell)";
+    #[cfg(not(windows))]
+    let watch_hint = "sudo gtap vault watch";
     let body = format!(
-        "{caller} (pid {}) wants to {} {}/{}\nClick to authenticate & open Approval Console (:{ui_port}), or run: sudo gtap vault watch",
+        "{caller} (pid {}) wants to {} {}/{}\nClick to authenticate & open Approval Console (:{ui_port}), or run: {watch_hint}",
         req.caller.pid,
         req.op.to_string().to_uppercase(),
         req.vault_name,
@@ -678,15 +682,31 @@ fn send_vault_pending_notification(
 
     #[cfg(target_os = "macos")]
     {
-        let _ = (owner_uid, owner_gid);
+        let _ = owner_gid;
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let script = format!(
-            "display notification \"{}\" with title \"{}\" sound name \"Basso\"",
+            "display notification \"{}\" with title \"{}\" subtitle \"Run: gtap vault panel --open\" sound name \"Basso\"",
             esc(&body.replace('\n', " — ")),
             esc(title)
         );
-        let _ = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
+        // When running inside a root LaunchDaemon, execute osascript in the desktop
+        // user's Aqua session via `launchctl asuser <uid>` so the notification actually renders.
+        let mut cmd = if owner_uid > 0 && unsafe { libc::geteuid() } == 0 {
+            let mut c = std::process::Command::new("/bin/launchctl");
+            c.args([
+                "asuser",
+                &owner_uid.to_string(),
+                "/usr/bin/osascript",
+                "-e",
+                &script,
+            ]);
+            c
+        } else {
+            let mut c = std::process::Command::new("/usr/bin/osascript");
+            c.args(["-e", &script]);
+            c
+        };
+        let _ = cmd
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -701,8 +721,11 @@ fn send_vault_pending_notification(
             .ok()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| "glasstap.exe".to_string());
+        // Use a WinForms ApplicationContext + Timer so BalloonTipClicked runs on the
+        // message-pump thread cleanly, triggers UAC (`-Verb RunAs`) -> `vault panel --open`,
+        // and disposes NotifyIcon automatically after click or 60s timeout.
         let ps = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Shield; $n.Visible = $true; $clicked = $false; $n.add_BalloonTipClicked({{ $script:clicked = $true; Start-Process -FilePath '{}' -Verb RunAs -ArgumentList '--no-banner','vault','panel','--open' }}); $n.ShowBalloonTip(20000, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Warning); for ($i=0; $i -lt 150 -and -not $clicked; $i++) {{ [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }}; $n.Dispose()",
+            "Add-Type -AssemblyName System.Windows.Forms; $ctx = New-Object System.Windows.Forms.ApplicationContext; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Shield; $n.Visible = $true; $t = New-Object System.Windows.Forms.Timer; $t.Interval = 60000; $t.Add_Tick({{ $t.Stop(); $n.Visible = $false; $n.Dispose(); $ctx.ExitThread() }}); $n.add_BalloonTipClicked({{ $t.Stop(); Start-Process -FilePath '{}' -Verb RunAs -ArgumentList '--no-banner','vault','panel','--open'; $n.Visible = $false; $n.Dispose(); $ctx.ExitThread() }}); $n.add_BalloonTipClosed({{ $t.Stop(); $n.Visible = $false; $n.Dispose(); $ctx.ExitThread() }}); $t.Start(); $n.ShowBalloonTip(20000, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Warning); [System.Windows.Forms.Application]::Run($ctx)",
             esc(&exe_str),
             esc(title),
             esc(&body.replace('\n', " - "))
@@ -712,7 +735,7 @@ fn send_vault_pending_notification(
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .status();
     }
 }
 

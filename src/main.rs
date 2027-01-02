@@ -4082,6 +4082,13 @@ async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -
             }
         }
         VaultCmd::Watch { state_dir, run_dir } => {
+            #[cfg(windows)]
+            if !crate::vault::win_ipc::is_elevated_admin() {
+                anyhow::bail!(
+                    "File Vault watch requires Administrator privileges on Windows; open an Administrator PowerShell and run `{} vault watch`",
+                    cfg.brand.cli_alias
+                );
+            }
             #[cfg(unix)]
             if unsafe { libc::geteuid() } != 0 {
                 let root_bin =
