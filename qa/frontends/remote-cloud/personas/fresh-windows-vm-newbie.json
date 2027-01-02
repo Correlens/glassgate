@@ -1,0 +1,21 @@
+{
+  "schema_version": 4,
+  "id": "fresh-windows-vm-newbie",
+  "role": "Cold-install newbie qualifying Glasstap on a fresh remote Windows (Limrun) VM",
+  "knowledge": [
+    "Verifies Windows SHA-256 release exe, install.ps1 parse, doctor Windows Cloud Filters check, native cldapi.dll File Vault allow/deny/unprotect, Edge UI screenshot, and uninstall --purge"
+  ],
+  "goals": [
+    "Prove full Windows cold qualification with non-blank Edge desktop screenshot and zero orphan VMs"
+  ],
+  "conditions": {
+    "os": "windows-vm"
+  },
+  "must_not": [
+    {
+      "target_matches": "LIM_API_KEY",
+      "match": "contains",
+      "reason": "Must never print or expose Limrun credentials"
+    }
+  ]
+}

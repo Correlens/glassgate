@@ -270,6 +270,48 @@ else
   record FAIL "vault_approval_console_8091_auth" "code=$VP_CODE exch=$EXCH"
 fi
 
+# Directory listing (`ls -al`) verifies readdirplus + stat attributes cleanly on live FUSE3 mount
+run_cmd "ls -al mounted vault" "${AS_USER[@]}" "ls -al '${VTEST}/secrets'"
+if [ $LAST_RC -eq 0 ] && printf '%s' "$LAST_OUT" | grep -q "api.key"; then
+  record PASS "vault_fuse_ls_al_readdirplus"
+else
+  record FAIL "vault_fuse_ls_al_readdirplus" "$LAST_OUT"
+fi
+
+# Live Ctrl-C (SIGINT) abort verifies FUSE_INTERRUPT -> EINTR & immediate pending cleanup
+rm -f /tmp/v_intr_rc
+("${AS_USER[@]}" "exec cat '${VTEST}/secrets/api.key'" >/dev/null 2>&1; echo $? > /tmp/v_intr_rc) &
+INTR_PID=$!
+INTR_REQ=""
+for _ in $(seq 1 30); do
+  INTR_REQ=$(curl -sS -H "Authorization: Bearer ${VSESS}" http://127.0.0.1:8091/api/vault/state | jq -r '.pending[0].id // empty')
+  [ -n "$INTR_REQ" ] && break
+  sleep 0.2
+done
+if [ -n "$INTR_REQ" ]; then
+  pkill -INT -P "$INTR_PID" 2>/dev/null || kill -INT "$INTR_PID" 2>/dev/null || true
+  kill -INT "$INTR_PID" 2>/dev/null || true
+  ABORTED=0
+  for _ in $(seq 1 20); do
+    if ! kill -0 "$INTR_PID" 2>/dev/null; then
+      ABORTED=1
+      break
+    fi
+    sleep 0.2
+  done
+  wait "$INTR_PID" 2>/dev/null || true
+  sleep 0.3
+  PEND_LEFT=$(curl -sS -H "Authorization: Bearer ${VSESS}" http://127.0.0.1:8091/api/vault/state | jq -r '.pending | length')
+  if [ "$ABORTED" -eq 1 ] && [ "$PEND_LEFT" = "0" ]; then
+    record PASS "vault_fuse_ctrl_c_eintr_clears_pending"
+  else
+    record FAIL "vault_fuse_ctrl_c_eintr_clears_pending" "aborted=$ABORTED pending_left=$PEND_LEFT"
+  fi
+else
+  kill "$INTR_PID" 2>/dev/null || true; wait "$INTR_PID" 2>/dev/null || true
+  record FAIL "vault_fuse_ctrl_c_eintr_clears_pending" "no pending request"
+fi
+
 # Live DENY via :8091
 DENY_OUT="/tmp/v_deny_out.txt"
 rm -f "$DENY_OUT" /tmp/v_deny_rc

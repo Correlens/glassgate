@@ -5,7 +5,9 @@
   "critical": false,
   "intent": "Verify Namespace (nsc) and Limrun (lim macos / lim windows) provider CLIs, canonical qualification scripts, and zero active orphan VMs without creating billable VMs.",
   "personas": [
-    "fresh-vm-newbie"
+    "fresh-vm-newbie",
+    "fresh-macos-vm-newbie",
+    "fresh-windows-vm-newbie"
   ],
   "places": [
     "preflight-linux-vm",

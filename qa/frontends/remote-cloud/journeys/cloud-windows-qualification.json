@@ -1,0 +1,54 @@
+{
+  "schema_version": 4,
+  "id": "cloud-windows-qualification",
+  "title": "Full ephemeral Limrun Windows cold-install, cldapi.dll File Vault, Edge screenshot, and uninstall qualification",
+  "critical": true,
+  "intent": "Boot a fresh ephemeral Limrun Windows VM, upload Windows release exe + install.ps1, run cold SHA-256 verification, doctor Windows Cloud Filters check, proxy/rewrites/MCP, native cldapi.dll File Vault (directory listing, allow/deny via :8091 and CLI, unprotect), Microsoft Edge desktop screenshot (verified non-blank), and uninstall --purge, then guarantee VM destruction and zero remaining orphans.",
+  "personas": [
+    "fresh-windows-vm-newbie"
+  ],
+  "places": [
+    "qualify-windows-vm"
+  ],
+  "interactions": [
+    {
+      "id": "run-windows-qualify",
+      "intent": "Run qualify for windows-vm and verify exit code 0, non-blank desktop screenshot, and zero remaining orphan VMs"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "windows-qualify-passed",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "run-windows-qualify"
+    },
+    {
+      "id": "windows-qualify-zero-orphans",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "zero_orphan_vms",
+      "args": {},
+      "after": "run-windows-qualify"
+    }
+  ],
+  "evidence_checkpoints": [
+    "cloud-windows-qual-result"
+  ],
+  "execution": {
+    "mutations": "allowed",
+    "carry": false,
+    "time_sensitive": true,
+    "primary": {
+      "os": "windows-vm"
+    }
+  },
+  "replay": {
+    "mode": "not-certifiable",
+    "reason": "Provisions and destroys a live ephemeral Limrun Windows VM per run."
+  }
+}

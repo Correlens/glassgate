@@ -141,25 +141,56 @@
     {
       "persona": "fresh-vm-newbie",
       "capabilities": [
-        "Preflight and qualify Glasstap cold installs on fresh remote Linux (Namespace nsc), macOS (Limrun), and Windows (Limrun) VMs with non-blank desktop screenshot verification and zero-orphan teardown"
+        "Preflight and qualify Glasstap cold installs on a fresh remote Linux (Namespace nsc) VM with real FUSE3, Ctrl-C EINTR, uninstall safety, and zero-orphan teardown"
       ],
       "surfaces": [
         "preflight-linux-vm",
-        "preflight-macos-vm",
-        "preflight-windows-vm",
-        "qualify-linux-vm",
-        "qualify-macos-vm",
-        "qualify-windows-vm"
+        "qualify-linux-vm"
       ],
       "must_not": [
         "Leak LIM_API_KEY or NSC_TOKEN into logs or screenshots",
         "Leave orphaned cloud VMs active after teardown"
       ],
       "sources": [
-        "docs/macos.md",
-        "docs/windows.md",
         "install.sh",
-        "install.ps1"
+        "qa/frontends/remote-cloud/scripts/qual_linux.sh"
+      ]
+    },
+    {
+      "persona": "fresh-macos-vm-newbie",
+      "capabilities": [
+        "Preflight and qualify Glasstap cold installs on a fresh remote Apple Silicon macOS (Limrun) VM with loopback NFSv3 File Vault, Safari screenshot verification, and zero-orphan teardown"
+      ],
+      "surfaces": [
+        "preflight-macos-vm",
+        "qualify-macos-vm"
+      ],
+      "must_not": [
+        "Leak LIM_API_KEY into logs or screenshots",
+        "Leave orphaned cloud VMs active after teardown"
+      ],
+      "sources": [
+        "docs/macos.md",
+        "qa/frontends/remote-cloud/scripts/qual_macos.sh"
+      ]
+    },
+    {
+      "persona": "fresh-windows-vm-newbie",
+      "capabilities": [
+        "Preflight and qualify Glasstap cold installs on a fresh remote Windows (Limrun) VM with native cldapi.dll File Vault, Edge screenshot verification, and zero-orphan teardown"
+      ],
+      "surfaces": [
+        "preflight-windows-vm",
+        "qualify-windows-vm"
+      ],
+      "must_not": [
+        "Leak LIM_API_KEY into logs or screenshots",
+        "Leave orphaned cloud VMs active after teardown"
+      ],
+      "sources": [
+        "docs/windows.md",
+        "install.ps1",
+        "qa/frontends/remote-cloud/scripts/qual_windows.ps1"
       ]
     }
   ]

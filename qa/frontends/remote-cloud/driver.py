@@ -226,33 +226,46 @@ def _qualify(tag: str, artifact_dir: str) -> None:
             logs.append(_redact_secrets(run.stdout + run.stderr))
 
         elif os_name == "macos-vm":
+            head_sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=15).stdout.strip()
             src_tar = art_dir / f"glasstap-{tag}-src.tar.gz"
-            if not src_tar.is_file():
+            commit_file = art_dir / f"glasstap-{tag}-commit.txt"
+            temp_src = False
+            if not (src_tar.is_file() and commit_file.is_file() and commit_file.read_text(encoding="utf-8").strip() == head_sha):
                 with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tf:
                     src_tar = pathlib.Path(tf.name)
+                temp_src = True
                 subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(src_tar), "HEAD"], check=True, timeout=60)
-            cr = subprocess.run(
-                ["npx", "-y", "lim", "macos", "create", "--json", "--hard-timeout", "15m", "--display-name", f"qa-{tag}-macos"],
-                capture_output=True, text=True, timeout=180,
-            )
-            if cr.returncode != 0:
-                raise Refused(f"lim macos create failed: {_redact_secrets(cr.stderr)}")
-            vm_id = json.loads(cr.stdout)["metadata"]["id"]
-            logs.append(f"created lim macos instance: {vm_id}")
-            subprocess.run(["npx", "-y", "lim", "macos", "push-file", str(src_tar), f"/tmp/glasstap-{tag}-src.tar.gz", "--id", vm_id], check=True, capture_output=True, timeout=180)
-            subprocess.run(["npx", "-y", "lim", "macos", "push-file", str(script_path), "/tmp/qual_macos.sh", "--id", vm_id], check=True, capture_output=True, timeout=60)
-            run = subprocess.run(
-                ["npx", "-y", "lim", "macos", "run", "--id", vm_id, "--", "env", f"GLASSTAP_QUAL_TAG={tag}", "bash", "/tmp/qual_macos.sh"],
-                capture_output=True, text=True, errors="replace", timeout=600,
-            )
-            rc = run.returncode
-            logs.append(_redact_secrets(run.stdout + run.stderr))
-            shot = evidence(".jpg")
-            subprocess.run(["npx", "-y", "lim", "macos", "screenshot", str(shot), "--id", vm_id], capture_output=True, timeout=60)
-            shot_ok, shot_msg = _validate_screenshot_not_blank(shot)
-            logs.append(f"macos_screenshot: {shot_msg} ({shot})")
-            if not shot_ok:
-                rc = 1
+            with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as cf:
+                cf.write(head_sha + "\n")
+                commit_tmp = pathlib.Path(cf.name)
+            try:
+                cr = subprocess.run(
+                    ["npx", "-y", "lim", "macos", "create", "--json", "--hard-timeout", "15m", "--display-name", f"qa-{tag}-macos"],
+                    capture_output=True, text=True, timeout=180,
+                )
+                if cr.returncode != 0:
+                    raise Refused(f"lim macos create failed: {_redact_secrets(cr.stderr)}")
+                vm_id = json.loads(cr.stdout)["metadata"]["id"]
+                logs.append(f"created lim macos instance: {vm_id}")
+                subprocess.run(["npx", "-y", "lim", "macos", "push-file", str(src_tar), f"/tmp/glasstap-{tag}-src.tar.gz", "--id", vm_id], check=True, capture_output=True, timeout=180)
+                subprocess.run(["npx", "-y", "lim", "macos", "push-file", str(commit_tmp), f"/tmp/glasstap-{tag}-commit.txt", "--id", vm_id], check=True, capture_output=True, timeout=60)
+                subprocess.run(["npx", "-y", "lim", "macos", "push-file", str(script_path), "/tmp/qual_macos.sh", "--id", vm_id], check=True, capture_output=True, timeout=60)
+                run = subprocess.run(
+                    ["npx", "-y", "lim", "macos", "run", "--id", vm_id, "--", "env", f"GLASSTAP_QUAL_TAG={tag}", "bash", "/tmp/qual_macos.sh"],
+                    capture_output=True, text=True, errors="replace", timeout=600,
+                )
+                rc = run.returncode
+                logs.append(_redact_secrets(run.stdout + run.stderr))
+                shot = evidence(".jpg")
+                subprocess.run(["npx", "-y", "lim", "macos", "screenshot", str(shot), "--id", vm_id], capture_output=True, timeout=60)
+                shot_ok, shot_msg = _validate_screenshot_not_blank(shot)
+                logs.append(f"macos_screenshot: {shot_msg} ({shot})")
+                if not shot_ok:
+                    rc = 1
+            finally:
+                commit_tmp.unlink(missing_ok=True)
+                if temp_src:
+                    src_tar.unlink(missing_ok=True)
 
         elif os_name == "windows-vm":
             exe = art_dir / f"glasstap-{tag}-windows-x86_64.exe"

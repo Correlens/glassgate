@@ -87,11 +87,31 @@
     },
     {
       "id": "fresh-vm-newbie",
-      "role": "Cold-install newbie qualifying Glasstap on fresh remote Linux (nsc), macOS (Limrun), and Windows (Limrun) VMs",
+      "role": "Cold-install newbie qualifying Glasstap on a fresh remote Linux (nsc) VM",
       "tenant": "cloud-ephemeral-vm",
       "superuser": false,
       "must_not": [
         "Leak LIM_API_KEY or NSC_TOKEN into logs or screenshots",
+        "Leave orphaned cloud VMs active after teardown"
+      ]
+    },
+    {
+      "id": "fresh-macos-vm-newbie",
+      "role": "Cold-install newbie qualifying Glasstap on a fresh remote Apple Silicon macOS (Limrun) VM",
+      "tenant": "cloud-ephemeral-vm",
+      "superuser": false,
+      "must_not": [
+        "Leak LIM_API_KEY into logs or screenshots",
+        "Leave orphaned cloud VMs active after teardown"
+      ]
+    },
+    {
+      "id": "fresh-windows-vm-newbie",
+      "role": "Cold-install newbie qualifying Glasstap on a fresh remote Windows (Limrun) VM",
+      "tenant": "cloud-ephemeral-vm",
+      "superuser": false,
+      "must_not": [
+        "Leak LIM_API_KEY into logs or screenshots",
         "Leave orphaned cloud VMs active after teardown"
       ]
     }

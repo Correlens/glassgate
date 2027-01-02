@@ -1,0 +1,54 @@
+{
+  "schema_version": 4,
+  "id": "cloud-macos-qualification",
+  "title": "Full ephemeral Limrun Apple Silicon macOS cold-install, NFSv3 File Vault, Safari screenshot, and uninstall qualification",
+  "critical": true,
+  "intent": "Boot a fresh ephemeral Limrun Apple Silicon macOS VM, build dual-arch macOS archives from HEAD, run cold install, doctor, LaunchDaemon vault service install, sudo gtap secure_path, loopback NFSv3 File Vault (ls -la, Ctrl-C intr, allow/deny, unprotect), Safari desktop screenshot (verified non-blank), and uninstall --purge, then guarantee VM destruction and zero remaining orphans.",
+  "personas": [
+    "fresh-macos-vm-newbie"
+  ],
+  "places": [
+    "qualify-macos-vm"
+  ],
+  "interactions": [
+    {
+      "id": "run-macos-qualify",
+      "intent": "Run qualify for macos-vm and verify exit code 0, non-blank desktop screenshot, and zero remaining orphan VMs"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "macos-qualify-passed",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "exit_code",
+      "args": {
+        "code": 0
+      },
+      "after": "run-macos-qualify"
+    },
+    {
+      "id": "macos-qualify-zero-orphans",
+      "source_ref": "qa/frontends/remote-cloud/driver.py",
+      "authority": "requirement",
+      "assertion_ref": "zero_orphan_vms",
+      "args": {},
+      "after": "run-macos-qualify"
+    }
+  ],
+  "evidence_checkpoints": [
+    "cloud-macos-qual-result"
+  ],
+  "execution": {
+    "mutations": "allowed",
+    "carry": false,
+    "time_sensitive": true,
+    "primary": {
+      "os": "macos-vm"
+    }
+  },
+  "replay": {
+    "mode": "not-certifiable",
+    "reason": "Provisions and destroys a live ephemeral Limrun macOS VM per run."
+  }
+}

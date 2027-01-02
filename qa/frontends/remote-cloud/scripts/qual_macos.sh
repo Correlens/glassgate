@@ -163,7 +163,9 @@ MCP_CODE=$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:1809
 [ "$MCP_CODE" = "200" ] && record PASS "mcp_initialize" || record FAIL "mcp_initialize" "code=$MCP_CODE"
 
 # Open Web UI in Safari for real macOS desktop screenshot
-open "http://127.0.0.1:18090/?token=${TOK}#tab=vault" 2>/dev/null || true
+open -a Safari "http://127.0.0.1:18090/?token=${TOK}#tab=vault" 2>/dev/null || open "http://127.0.0.1:18090/?token=${TOK}#tab=vault" 2>/dev/null || true
+osascript -e 'tell application "Safari" to activate' 2>/dev/null || true
+sleep 4
 
 echo ""
 echo "=== 4. MACOS LOOPBACK NFSV3 FILE VAULT — NEWBIE SUDO SETUP, LAUNCHD, CONSENT & UNPROTECT ==="
@@ -215,6 +217,51 @@ if sudo -n true 2>/dev/null; then
   EXCH=$(curl -sS -X POST http://127.0.0.1:8091/api/vault/session/exchange -H "Content-Type: application/json" -d "{\"bootstrap_token\":\"${BOOT_TOK}\"}")
   VSESS=$(printf '%s' "$EXCH" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("session_token") or d.get("token") or "")')
   [ "$VP_CODE" = "200" ] && [ "${#VSESS}" -ge 16 ] && record PASS "vault_approval_console_8091_auth" || record FAIL "vault_approval_console_8091_auth"
+
+  # Directory listing (`ls -la`) on live loopback NFSv3 mount
+  run_cmd "ls -la mounted vault" ls -la "$VTEST/secrets"
+  if [ $LAST_RC -eq 0 ] && printf '%s' "$LAST_OUT" | grep -q "api.key"; then
+    record PASS "vault_nfs_ls_la"
+  else
+    record FAIL "vault_nfs_ls_la" "$LAST_OUT"
+  fi
+
+  # Refresh Safari on #tab=vault while File Vault daemon is ONLINE so desktop screenshot shows live vaults
+  open -a Safari "http://127.0.0.1:18090/?token=${TOK}#tab=vault" 2>/dev/null || true
+  osascript -e 'tell application "Safari" to activate' 2>/dev/null || true
+  sleep 3
+
+  # Live Ctrl-C (SIGINT) abort verifies macOS NFSv3 intr mount option
+  (cat "$VTEST/secrets/api.key" >/dev/null 2>&1) &
+  INTR_PID=$!
+  INTR_REQ=""
+  for _ in $(seq 1 35); do
+    INTR_REQ=$(curl -sS -H "Authorization: Bearer ${VSESS}" http://127.0.0.1:8091/api/vault/state | python3 -c 'import json,sys; p=json.load(sys.stdin).get("pending",[]); print(p[0]["id"] if p else "")' 2>/dev/null)
+    [ -n "$INTR_REQ" ] && break
+    sleep 0.2
+  done
+  if [ -n "$INTR_REQ" ]; then
+    kill -INT "$INTR_PID" 2>/dev/null || true
+    ABORTED=0
+    for _ in $(seq 1 20); do
+      if ! kill -0 "$INTR_PID" 2>/dev/null; then ABORTED=1; break; fi
+      sleep 0.2
+    done
+    if [ "$ABORTED" -eq 0 ]; then
+      # Fallback deny so script never hangs if kernel NFS cached intr
+      curl -sS -X POST "http://127.0.0.1:8091/api/vault/requests/${INTR_REQ}/decide" \
+        -H "Authorization: Bearer ${VSESS}" -H "Content-Type: application/json" \
+        -d '{"decision":"deny_once"}' >/dev/null 2>&1 || true
+      wait "$INTR_PID" 2>/dev/null || true
+      record FAIL "vault_nfs_ctrl_c_intr_abort" "cat did not abort on SIGINT within 4s"
+    else
+      wait "$INTR_PID" 2>/dev/null || true
+      record PASS "vault_nfs_ctrl_c_intr_abort"
+    fi
+  else
+    kill "$INTR_PID" 2>/dev/null || true; wait "$INTR_PID" 2>/dev/null || true
+    record FAIL "vault_nfs_ctrl_c_intr_abort" "no pending request"
+  fi
 
   # Live DENY via :8091
   rm -f /tmp/mv_deny_out /tmp/mv_deny_rc

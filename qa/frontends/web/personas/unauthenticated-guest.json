@@ -12,6 +12,9 @@
     "patience": "low",
     "first_run": "dismiss"
   },
+  "conditions": {
+    "viewport": "1440x900"
+  },
   "must_not": [
     {
       "target_matches": "Protect & Authorize",

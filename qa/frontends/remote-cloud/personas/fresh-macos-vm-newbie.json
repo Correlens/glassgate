@@ -1,0 +1,21 @@
+{
+  "schema_version": 4,
+  "id": "fresh-macos-vm-newbie",
+  "role": "Cold-install newbie qualifying Glasstap on a fresh remote Apple Silicon macOS (Limrun) VM",
+  "knowledge": [
+    "Builds dual-arch macOS archive, installs user-space gtap, runs doctor, installs LaunchDaemon vault service, verifies loopback NFSv3 File Vault + Safari UI + uninstall --purge"
+  ],
+  "goals": [
+    "Prove full Apple Silicon macOS cold qualification with non-blank Safari desktop screenshot and zero orphan VMs"
+  ],
+  "conditions": {
+    "os": "macos-vm"
+  },
+  "must_not": [
+    {
+      "target_matches": "LIM_API_KEY",
+      "match": "contains",
+      "reason": "Must never print or expose Limrun credentials"
+    }
+  ]
+}

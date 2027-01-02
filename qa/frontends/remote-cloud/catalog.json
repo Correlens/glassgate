@@ -93,6 +93,96 @@
      "event": "register"
     }
    ]
+  },
+  "cloud-macos-qualification": {
+   "state": "discovered",
+   "file": "qa/frontends/remote-cloud/journeys/cloud-macos-qualification.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "macos-qualify-passed",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "run-macos-qualify"
+    },
+    {
+     "id": "macos-qualify-zero-orphans",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "zero_orphan_vms",
+     "args": {},
+     "after": "run-macos-qualify"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "run-macos-qualify",
+     "intent": "Run qualify for macos-vm and verify exit code 0, non-blank desktop screenshot, and zero remaining orphan VMs"
+    }
+   ],
+   "places": [
+    "qualify-macos-vm"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T16:34:27Z",
+     "from": null,
+     "to": "discovered",
+     "event": "register"
+    }
+   ]
+  },
+  "cloud-windows-qualification": {
+   "state": "discovered",
+   "file": "qa/frontends/remote-cloud/journeys/cloud-windows-qualification.json",
+   "binding": null,
+   "expectations": [
+    {
+     "id": "windows-qualify-passed",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "exit_code",
+     "args": {
+      "code": 0
+     },
+     "after": "run-windows-qualify"
+    },
+    {
+     "id": "windows-qualify-zero-orphans",
+     "source_ref": "qa/frontends/remote-cloud/driver.py",
+     "authority": "requirement",
+     "assertion_ref": "zero_orphan_vms",
+     "args": {},
+     "after": "run-windows-qualify"
+    }
+   ],
+   "interactions": [
+    {
+     "id": "run-windows-qualify",
+     "intent": "Run qualify for windows-vm and verify exit code 0, non-blank desktop screenshot, and zero remaining orphan VMs"
+    }
+   ],
+   "places": [
+    "qualify-windows-vm"
+   ],
+   "components": [],
+   "contracts": [],
+   "last_validated_commit": null,
+   "history": [
+    {
+     "ts": "2027-01-02T16:34:27Z",
+     "from": null,
+     "to": "discovered",
+     "event": "register"
+    }
+   ]
   }
  },
  "personas": {
@@ -144,6 +234,117 @@
    "history": [
     {
      "ts": "2027-01-02T11:29:20Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  },
+  "fresh-macos-vm-newbie": {
+   "state": "active",
+   "file": "qa/frontends/remote-cloud/personas/fresh-macos-vm-newbie.json",
+   "digest": "3c7a508456cea96e6c6428513a055bf5a51e887de3ed39c122efff49d63ad8fd",
+   "content": {
+    "id": "remote-cloud/fresh-macos-vm-newbie",
+    "role": "Cold-install newbie qualifying Glasstap on a fresh remote Apple Silicon macOS (Limrun) VM",
+    "knowledge": [
+     "Builds dual-arch macOS archive, installs user-space gtap, runs doctor, installs LaunchDaemon vault service, verifies loopback NFSv3 File Vault + Safari UI + uninstall --purge"
+    ],
+    "goals": [
+     "Prove full Apple Silicon macOS cold qualification with non-blank Safari desktop screenshot and zero orphan VMs"
+    ],
+    "conditions": {
+     "os": "macos-vm"
+    },
+    "must_not": [
+     {
+      "target_matches": "LIM_API_KEY",
+      "match": "contains",
+      "reason": "Must never print or expose Limrun credentials"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "preflight and qualify glasstap cold installs on a fresh remote apple silicon macos (limrun) vm with loopback nfsv3 file vault, safari screenshot verification, and zero-orphan teardown"
+     ],
+     "surfaces": [
+      "preflight-macos-vm",
+      "qualify-macos-vm"
+     ],
+     "must_not": [
+      "leak lim_api_key into logs or screenshots",
+      "leave orphaned cloud vms active after teardown"
+     ]
+    }
+   },
+   "source_refs": [
+    "docs/macos.md",
+    "qa/frontends/remote-cloud/scripts/qual_macos.sh"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T16:34:27Z",
+     "from": null,
+     "to": "active",
+     "event": "register"
+    }
+   ]
+  },
+  "fresh-windows-vm-newbie": {
+   "state": "active",
+   "file": "qa/frontends/remote-cloud/personas/fresh-windows-vm-newbie.json",
+   "digest": "88b96d46f7dc7cb44d079c0b4b167ef5575aee063d492758ade368e10364e3cd",
+   "content": {
+    "id": "remote-cloud/fresh-windows-vm-newbie",
+    "role": "Cold-install newbie qualifying Glasstap on a fresh remote Windows (Limrun) VM",
+    "knowledge": [
+     "Verifies Windows SHA-256 release exe, install.ps1 parse, doctor Windows Cloud Filters check, native cldapi.dll File Vault allow/deny/unprotect, Edge UI screenshot, and uninstall --purge"
+    ],
+    "goals": [
+     "Prove full Windows cold qualification with non-blank Edge desktop screenshot and zero orphan VMs"
+    ],
+    "conditions": {
+     "os": "windows-vm"
+    },
+    "must_not": [
+     {
+      "target_matches": "LIM_API_KEY",
+      "match": "contains",
+      "reason": "Must never print or expose Limrun credentials"
+     }
+    ]
+   },
+   "auth": null,
+   "coverage": {
+    "source": "qa/coverage.json",
+    "row": {
+     "capabilities": [
+      "preflight and qualify glasstap cold installs on a fresh remote windows (limrun) vm with native cldapi.dll file vault, edge screenshot verification, and zero-orphan teardown"
+     ],
+     "surfaces": [
+      "preflight-windows-vm",
+      "qualify-windows-vm"
+     ],
+     "must_not": [
+      "leak lim_api_key into logs or screenshots",
+      "leave orphaned cloud vms active after teardown"
+     ]
+    }
+   },
+   "source_refs": [
+    "docs/windows.md",
+    "install.ps1",
+    "qa/frontends/remote-cloud/scripts/qual_windows.ps1"
+   ],
+   "suspect": [],
+   "history": [
+    {
+     "ts": "2027-01-02T16:34:27Z",
      "from": null,
      "to": "active",
      "event": "register"

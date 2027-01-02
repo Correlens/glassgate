@@ -1,5 +1,5 @@
 $QualTag = if ($env:GLASSTAP_QUAL_TAG) { $env:GLASSTAP_QUAL_TAG } else { "v0.6.2" }
-﻿$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
 $Work = "C:\gt_qa"
 $Cfg = "$Work\cfg"
@@ -184,6 +184,21 @@ Start-Sleep -Seconds 3
 
 $vOn = Invoke-RestMethod -Uri "http://127.0.0.1:18090/api/vault/status" -Headers @{"Authorization"="Bearer $tok"} -TimeoutSec 10
 if ($vOn.available -eq $true -and $vOn.status.vaults.Count -eq 2) { Record "PASS" "web_panel_vault_observe_online" } else { Record "FAIL" "web_panel_vault_observe_online" }
+
+# Open live Web UI #tab=vault in Microsoft Edge while proxy + File Vault are both online for desktop screenshot
+$edgePath = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+if (-not (Test-Path $edgePath)) { $edgePath = "C:\Program Files\Microsoft\Edge\Application\msedge.exe" }
+if (Test-Path $edgePath) {
+    Start-Process -FilePath $edgePath -ArgumentList @("--no-first-run", "--no-default-browser-check", "--start-maximized", "http://127.0.0.1:18090/?token=$tok#tab=vault")
+    Start-Sleep -Seconds 5
+    Record "PASS" "web_panel_opened_in_edge"
+} else {
+    Record "SKIP" "web_panel_opened_in_edge" "msedge.exe not found"
+}
+
+# Directory listing on live Cloud Filter placeholder folder
+$dirList = Get-ChildItem -Path "$VTest\secrets" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+if ($dirList -contains "api.key") { Record "PASS" "vault_cfapi_dir_listing" } else { Record "FAIL" "vault_cfapi_dir_listing" ($dirList -join ",") }
 
 $panelRes = Run-GT @("vault", "panel")
 $bootTok = ""

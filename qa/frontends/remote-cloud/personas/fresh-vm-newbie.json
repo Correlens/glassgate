@@ -6,8 +6,11 @@
     "Follows cold install, doctor, File Vault VFS, browser UI, and uninstall --purge on clean OS VMs"
   ],
   "goals": [
-    "Prove zero orphan VMs in preflight and full 3-OS cold qualification with non-blank desktop screenshots before release"
+    "Prove zero orphan VMs in preflight and full Linux (Namespace nsc) cold qualification before release"
   ],
+  "conditions": {
+    "os": "linux-vm"
+  },
   "must_not": [
     {
       "target_matches": "LIM_API_KEY",
