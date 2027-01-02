@@ -4,7 +4,7 @@
 # Refresh SHA-256 values from the GitHub Release `SHA256SUMS` asset on each release.
 
 pkgname=glasstap-bin
-pkgver=0.6.1
+pkgver=0.6.2
 pkgrel=1
 pkgdesc='Per-process L7 egress inspector, secret-redacting proxy, AI/MCP decoder, and File Vault'
 arch=('x86_64' 'aarch64')
@@ -15,8 +15,8 @@ conflicts=('glasstap')
 optdepends=('fuse3: File Vault mount support')
 source_x86_64=("${url}/releases/download/v${pkgver}/glasstap-v${pkgver}-linux-x86_64.tar.gz")
 source_aarch64=("${url}/releases/download/v${pkgver}/glasstap-v${pkgver}-linux-arm64.tar.gz")
-sha256sums_x86_64=('a956fe0aafe03f49a92698eff8f344846723718683a92f81f5a2011f9ef9ee76')
-sha256sums_aarch64=('a77bc49c2e0a5a1c4013c84f1754aec5af5d986aac737f61d92055fbf992aeba')
+sha256sums_x86_64=('a80bc067d9aa584df5a7c5843a019ecf8725651474eba71c195029e770d86cc1')
+sha256sums_aarch64=('8b10abaa9a37dabb5eb01f74d3ce8562d634eeb7d6c2c30ef2344ffe73242a37')
 
 package() {
   install -Dm755 "${srcdir}/glasstap" "${pkgdir}/usr/bin/glasstap"
