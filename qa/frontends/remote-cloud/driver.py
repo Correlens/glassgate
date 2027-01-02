@@ -24,6 +24,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "shared"))
 from driverkit import Refused, evidence, serve
@@ -62,6 +64,22 @@ CAN = {
                     "artifact_dir": {"type": "string"},
                 },
             },
+        },
+        "start_qualify": {
+            "what": "Start asynchronous ephemeral cloud VM qualification (returns immediately so Convient's 120s do timeout never kills a multi-minute VM build); follow with poll_qualify",
+            "acts_on": "input",
+            "input": {
+                "type": "object",
+                "properties": {
+                    "tag": {"type": "string"},
+                    "artifact_dir": {"type": "string"},
+                },
+            },
+        },
+        "poll_qualify": {
+            "what": "Wait up to 45s for the background cloud qualification job started by start_qualify and report running/done status, redacted output, screenshot validation, and zero_orphan_vms",
+            "acts_on": "input",
+            "input": {"type": "object", "properties": {}},
         },
     },
     "checks": {
@@ -252,7 +270,7 @@ def _qualify(tag: str, artifact_dir: str) -> None:
                 subprocess.run(["npx", "-y", "lim", "macos", "push-file", str(script_path), "/tmp/qual_macos.sh", "--id", vm_id], check=True, capture_output=True, timeout=60)
                 run = subprocess.run(
                     ["npx", "-y", "lim", "macos", "run", "--id", vm_id, "--", "env", f"GLASSTAP_QUAL_TAG={tag}", "bash", "/tmp/qual_macos.sh"],
-                    capture_output=True, text=True, errors="replace", timeout=600,
+                    capture_output=True, text=True, errors="replace", timeout=720,
                 )
                 rc = run.returncode
                 logs.append(_redact_secrets(run.stdout + run.stderr))
@@ -299,6 +317,9 @@ def _qualify(tag: str, artifact_dir: str) -> None:
             logs.append(f"windows_screenshot: {shot_msg} ({shot})")
             if not shot_ok:
                 rc = 1
+    except Exception as exc:
+        rc = 1
+        logs.append(f"qualify_error: {_redact_secrets(str(exc))}")
     finally:
         if vm_id:
             if os_name == "linux-vm":
@@ -315,6 +336,41 @@ def _qualify(tag: str, artifact_dir: str) -> None:
     S["crashed"] = False
     S["place"] = f"qualify-{os_name}"
     S["text"] = "\n".join(logs) + f"\n[exit {rc}]"
+
+
+def _start_qualify(tag: str, artifact_dir: str) -> None:
+    if S.get("job_thread") and S["job_thread"].is_alive():
+        raise Refused("a cloud qualification job is already running in this session")
+    S["job_done"] = threading.Event()
+    S["job_started_at"] = time.time()
+    S["code"] = -1
+    S["crashed"] = False
+    S["orphans"] = 0
+    S["place"] = f"qualify-{S['os']}-running"
+    S["text"] = f"started qualify os={S['os']} tag={tag}"
+
+    def worker() -> None:
+        try:
+            _qualify(tag, artifact_dir)
+        finally:
+            S["job_done"].set()
+
+    t = threading.Thread(target=worker, daemon=False)
+    S["job_thread"] = t
+    t.start()
+
+
+def _poll_qualify() -> None:
+    ev = S.get("job_done")
+    if ev is None:
+        raise Refused("no cloud qualification job started; call start_qualify first")
+    done = ev.wait(timeout=45)
+    elapsed = int(time.time() - S.get("job_started_at", time.time()))
+    if not done:
+        S["place"] = f"qualify-{S['os']}-running"
+        S["text"] = f"status=running os={S['os']} elapsed={elapsed}s"
+    else:
+        S["place"] = f"qualify-{S['os']}"
 
 
 def open_(start, persona, conditions):
@@ -337,6 +393,10 @@ def do(action, input):
         _preflight()
     elif action == "qualify":
         _qualify(input.get("tag") or _detect_tag(), input.get("artifact_dir") or "")
+    elif action == "start_qualify":
+        _start_qualify(input.get("tag") or _detect_tag(), input.get("artifact_dir") or "")
+    elif action == "poll_qualify":
+        _poll_qualify()
     else:
         raise Refused(f"unsupported action {action}")
     return {"done": True}
@@ -353,6 +413,9 @@ def check(name, args):
 
 
 def close():
+    t = S.get("job_thread")
+    if t is not None and t.is_alive():
+        t.join(timeout=60)
     return {}
 
 

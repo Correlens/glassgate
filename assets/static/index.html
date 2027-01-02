@@ -202,7 +202,7 @@
             <span class="status-dot" id="ws-dot"></span>
             <span id="ws-label">Live</span>
           </span>
-          <button type="button" id="btn-proxy-toggle" class="btn btn-sm topbar-btn" data-tip-title="Quick Proxy Toggle" data-tip-inline="Start or stop local HTTP/HTTPS, SOCKS5, and Transparent proxy listeners without shutting down the Web UI.">
+          <button type="button" id="btn-proxy-toggle" class="btn btn-sm topbar-btn" aria-label="Toggle proxy listeners" data-tip-title="Quick Proxy Toggle" data-tip-inline="Start or stop local HTTP/HTTPS, SOCKS5, and Transparent proxy listeners without shutting down the Web UI.">
             <span class="status-dot" id="proxy-dot"></span>
             <span id="proxy-btn-label">Proxy: Running</span>
           </button>
@@ -276,10 +276,10 @@
               <div class="toolbar">
                 <input id="flow-search" class="input-grow" type="search" placeholder="Deep search URL, headers, raw bodies, or dissected payloads (supports regex)..." />
                 <input id="flow-filter-host" class="input-sm toolbar-host-input" type="search" placeholder="Host filter..." />
-                <select id="flow-filter-process" class="select-sm">
+                <select id="flow-filter-process" class="select-sm" aria-label="Filter flows by process">
                   <option value="">All processes</option>
                 </select>
-                <select id="flow-filter-verdict" class="select-sm">
+                <select id="flow-filter-verdict" class="select-sm" aria-label="Filter flows by verdict">
                   <option value="">All verdicts</option>
                   <option value="ALLOWED">Allowed</option>
                   <option value="BLOCKED">Blocked</option>
@@ -307,7 +307,7 @@
 
             <!-- Resizable Live Table + Flow Inspector -->
             <div id="live-split" class="resizable-split split-h">
-              <div class="split-first table-pane">
+              <div class="split-first table-pane" tabindex="0" aria-label="Captured flows table">
                 <table class="data-table" id="flows-table">
                   <thead>
                     <tr>
@@ -331,7 +331,7 @@
 
               <div class="splitter splitter-h" data-splitter="live-split" title="Drag to resize (double-click to reset)"></div>
 
-              <aside class="split-second inspector-pane" id="flow-inspector">
+              <div class="split-second inspector-pane" id="flow-inspector" role="region" aria-label="Flow inspector">
                 <div id="inspector-empty" class="empty-state">
                   <p class="subtle">Select a flow to inspect headers, L7 dissection, raw payloads, and rewrites.</p>
                 </div>
@@ -377,7 +377,7 @@
                   </div>
                   <div id="insp-body" class="insp-body"></div>
                 </div>
-              </aside>
+              </div>
             </div>
           </section>
 
@@ -427,7 +427,7 @@
                     <button type="button" class="tip-btn" data-tip-title="Semantic Decision Rules" data-tip="Define AI semantic rules that evaluate passed/captured flows asynchronously offline without slowing live traffic. Choose Suggest mode (queue for review) or Auto-Enforce mode (automatically apply block_domain, block_path, tls_passthrough, or highlight above your confidence threshold). Secret masking is ON by default per rule.">?</button>
                   </div>
                   <div class="row-actions">
-                    <select id="sem-preset-select" class="select-sm toolbar-select-max"><option value="">+ From Curated Preset...</option></select>
+                    <select id="sem-preset-select" class="select-sm toolbar-select-max" aria-label="Curated semantic decision rule preset"><option value="">+ From Curated Preset...</option></select>
                     <button type="button" id="btn-sem-preset-add" class="btn btn-sm">Add Preset</button>
                     <button type="button" id="btn-sem-rule-new" class="btn btn-sm btn-primary">+ New Rule</button>
                     <button type="button" id="btn-sem-rules-refresh" class="btn btn-sm">Refresh</button>
@@ -527,7 +527,7 @@
               <div id="pcap-ai-query-meta" class="ai-query-meta hidden"></div>
 
               <div class="toolbar">
-                <select id="pcap-file-select" class="select-sm toolbar-file-select"><option value="">Select capture file...</option></select>
+                <select id="pcap-file-select" class="select-sm toolbar-file-select" aria-label="Select PCAP capture file"><option value="">Select capture file...</option></select>
                 <input id="pcap-filter" class="input-grow" type="text" placeholder="Wireshark display filter (e.g. http or tcp or ip.addr == 127.0.0.1)..." />
                 <button type="button" id="btn-pcap-load" class="btn btn-sm btn-primary">Load Frames</button>
                 <button type="button" id="btn-pcap-refresh" class="btn btn-sm">Refresh Files</button>
@@ -536,7 +536,7 @@
             <div id="pcap-status" class="status-banner hidden"></div>
 
             <div id="pcap-split" class="resizable-split split-h">
-              <div class="split-first table-pane">
+              <div class="split-first table-pane" tabindex="0" aria-label="PCAP frames table">
                 <table class="data-table">
                   <thead>
                     <tr>
@@ -555,9 +555,9 @@
 
               <div class="splitter splitter-h" data-splitter="pcap-split" title="Drag to resize (double-click to reset)"></div>
 
-              <aside class="split-second inspector-pane">
+              <div class="split-second inspector-pane" role="region" aria-label="Packet protocol tree">
                 <div id="pcap-tree" class="insp-body"><p class="subtle">Select a frame to inspect its Wireshark protocol tree.</p></div>
-              </aside>
+              </div>
             </div>
           </section>
 
@@ -688,7 +688,7 @@
                       <p class="subtle">Tag and highlight matching flows with color badges without blocking traffic or mutating payloads.</p>
                     </div>
                     <div class="row-actions">
-                      <select id="fp-preset-select" class="select-sm toolbar-select-max"><option value="">+ From Preset...</option></select>
+                      <select id="fp-preset-select" class="select-sm toolbar-select-max" aria-label="Fingerprint preset"><option value="">+ From Preset...</option></select>
                       <button type="button" id="btn-fp-preset-add" class="btn btn-sm">Add Preset</button>
                       <button type="button" id="btn-fp-new" class="btn btn-sm btn-primary">+ New Fingerprint</button>
                       <button type="button" id="btn-fp-refresh" class="btn btn-sm">Refresh</button>
@@ -741,7 +741,7 @@
                   <svg class="ai-spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
                   <span>AI Topic &rarr; Rules</span>
                 </button>
-                <select id="rewrite-template-select" class="select-sm toolbar-select-max"><option value="">+ From Template...</option></select>
+                <select id="rewrite-template-select" class="select-sm toolbar-select-max" aria-label="Match and Act rule template"><option value="">+ From Template...</option></select>
                 <button type="button" id="btn-rewrite-template-add" class="btn btn-sm">Use Template</button>
                 <button type="button" id="btn-rewrite-new" class="btn btn-sm btn-primary">+ New Rule</button>
                 <button type="button" id="btn-rewrite-refresh" class="btn btn-sm">Refresh</button>
@@ -750,7 +750,7 @@
             <div id="rewrites-ai-batch-banner" class="ai-batch-banner hidden"></div>
 
             <div id="rewrites-split" class="resizable-split split-v">
-              <div class="split-first table-pane">
+              <div class="split-first table-pane" tabindex="0" aria-label="Match and Act rules table">
                 <table class="data-table" id="rewrites-table">
                   <thead>
                     <tr>
@@ -829,7 +829,7 @@
                     <div class="form-row">
                       <label><span>Content-Type</span><input id="dt-ct" type="text" placeholder="application/json" /></label>
                       <label><span>Format</span>
-                        <select id="dt-format">
+                        <select id="dt-format" aria-label="Playground payload format">
                           <option value="text">UTF-8 Text</option>
                           <option value="hex">Hex Bytes</option>
                           <option value="base64">Base64</option>
@@ -1090,7 +1090,7 @@
                     <div class="form-grid">
                       <div class="form-row">
                         <label><span>Logging Mode</span>
-                          <select id="cc-logging-mode">
+                          <select id="cc-logging-mode" aria-label="Default logging mode">
                             <option value="flagged">Flagged Only (Ring + Flagged)</option>
                             <option value="memory">Memory Only (Zero Disk Writes)</option>
                             <option value="full">Full Capture</option>
@@ -1124,7 +1124,7 @@
                   <div class="form-grid">
                     <div class="form-row">
                       <label><span>Provider</span>
-                        <select id="cc-dns-provider">
+                        <select id="cc-dns-provider" aria-label="DNS sinkhole provider">
                           <option value="adguard">AdGuard Home (DoH/DoT/DoQ)</option>
                           <option value="pihole">Pi-hole v6</option>
                         </select>
@@ -1184,10 +1184,10 @@
                     <div class="form-grid">
                       <div class="form-row">
                         <label><span>Quick Preset</span>
-                          <select id="ai-llm-preset"><option value="">-- Apply Preset --</option></select>
+                          <select id="ai-llm-preset" aria-label="LLM provider preset"><option value="">-- Apply Preset --</option></select>
                         </label>
                         <label><span>API Protocol</span>
-                          <select id="ai-llm-api">
+                          <select id="ai-llm-api" aria-label="LLM API protocol">
                             <option value="openai-completions">OpenAI Compatible</option>
                             <option value="anthropic-messages">Anthropic Compatible</option>
                           </select>
@@ -1198,7 +1198,7 @@
                           <input id="ai-llm-name" type="text" placeholder="OpenAI Compatible" />
                         </label>
                         <label><span>Auth Method</span>
-                          <select id="ai-llm-auth-mode">
+                          <select id="ai-llm-auth-mode" aria-label="LLM authentication mode">
                             <option value="api_key">API Key ($ENV_VAR or explicit)</option>
                             <option value="google_credentials">Google credentials.json (Vertex AI)</option>
                           </select>
@@ -1261,7 +1261,7 @@
                           </label>
                         </div>
                         <label><span>Effort</span>
-                          <select id="ai-llm-thinking-effort">
+                          <select id="ai-llm-thinking-effort" aria-label="LLM thinking effort">
                             <option value="none">none</option>
                             <option value="minimal">minimal</option>
                             <option value="low">low</option>
@@ -1308,7 +1308,7 @@
                     <div class="form-grid">
                       <div class="form-row">
                         <label><span>Decision Provider</span>
-                          <select id="ai-dec-provider">
+                          <select id="ai-dec-provider" aria-label="AI Decision Engine provider">
                             <option value="onesystem">OneSystem (System One / Jev · Calibrated)</option>
                             <option value="google">Google Gemini (Native Decisions / Chat)</option>
                             <option value="openai">OpenAI / Compatible (Native Decisions / Chat)</option>
@@ -1429,7 +1429,7 @@
                 <div class="toolbar mt-12">
                   <span id="vault-picker-selected" class="subtle mono input-grow">Select a file or folder above...</span>
                   <div class="title-with-tip">
-                    <select id="vault-protect-mode" class="select-sm">
+                    <select id="vault-protect-mode" class="select-sm" aria-label="Vault protection mode">
                       <option value="rw">Read + Write (rw)</option>
                       <option value="ro">Read-Only (ro)</option>
                     </select>
@@ -1480,7 +1480,7 @@
                   </div>
                   <div class="toolbar-actions">
                     <input id="vault-audit-search" class="input-sm" type="search" placeholder="Filter caller, target, DLP..." />
-                    <select id="vault-audit-outcome" class="select-sm">
+                    <select id="vault-audit-outcome" class="select-sm" aria-label="Filter vault audit by outcome">
                       <option value="">All outcomes</option>
                       <option value="granted">Granted</option>
                       <option value="denied">Denied</option>

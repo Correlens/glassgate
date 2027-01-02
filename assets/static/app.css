@@ -1236,6 +1236,9 @@ input[type="checkbox"] {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+.kpi-clickable.kpi-active .kpi-label {
+  color: var(--ink-2);
+}
 
 .kpi-label {
   font-size: 0.72rem;
@@ -2147,11 +2150,9 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
 }
 .kv-grid dd.kv-path {
   font-size: 0.77rem;
-  white-space: nowrap;
-  overflow-x: auto;
-  overflow-wrap: normal;
-  word-break: normal;
-  scrollbar-width: thin;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .kv-list { display: flex; flex-direction: column; gap: 0.15rem; }

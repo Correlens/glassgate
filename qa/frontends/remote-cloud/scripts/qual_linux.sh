@@ -279,8 +279,22 @@ else
 fi
 
 # Live Ctrl-C (SIGINT) abort verifies FUSE_INTERRUPT -> EINTR & immediate pending cleanup
+# Use python3 with explicit SIG_DFL because non-interactive bash sets SIGINT=SIG_IGN on background (&) jobs.
 rm -f /tmp/v_intr_rc
-("${AS_USER[@]}" "exec cat '${VTEST}/secrets/api.key'" >/dev/null 2>&1; echo $? > /tmp/v_intr_rc) &
+python3 - "${VTEST}/secrets/api.key" "${TEST_USER}" <<'PY' >/dev/null 2>&1 &
+import os, pwd, signal, subprocess, sys
+path, user = sys.argv[1], sys.argv[2]
+pw = pwd.getpwnam(user)
+def drop():
+    os.setgid(pw.pw_gid)
+    os.setuid(pw.pw_uid)
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+p = subprocess.Popen(["cat", path], preexec_fn=drop)
+signal.signal(signal.SIGINT, lambda s, f: p.send_signal(signal.SIGINT))
+rc = p.wait()
+open("/tmp/v_intr_rc", "w").write(str(rc))
+sys.exit(rc)
+PY
 INTR_PID=$!
 INTR_REQ=""
 for _ in $(seq 1 30); do
@@ -289,23 +303,29 @@ for _ in $(seq 1 30); do
   sleep 0.2
 done
 if [ -n "$INTR_REQ" ]; then
-  pkill -INT -P "$INTR_PID" 2>/dev/null || kill -INT "$INTR_PID" 2>/dev/null || true
   kill -INT "$INTR_PID" 2>/dev/null || true
   ABORTED=0
-  for _ in $(seq 1 20); do
+  for _ in $(seq 1 25); do
     if ! kill -0 "$INTR_PID" 2>/dev/null; then
       ABORTED=1
       break
     fi
     sleep 0.2
   done
+  if [ "$ABORTED" -eq 0 ]; then
+    for cp in $(pgrep -f "cat ${VTEST}/secrets/api.key" 2>/dev/null || true); do
+      kill -TERM "$cp" 2>/dev/null || true
+    done
+    kill -TERM "$INTR_PID" 2>/dev/null || true
+  fi
   wait "$INTR_PID" 2>/dev/null || true
   sleep 0.3
+  INTR_RC=$(cat /tmp/v_intr_rc 2>/dev/null || echo none)
   PEND_LEFT=$(curl -sS -H "Authorization: Bearer ${VSESS}" http://127.0.0.1:8091/api/vault/state | jq -r '.pending | length')
   if [ "$ABORTED" -eq 1 ] && [ "$PEND_LEFT" = "0" ]; then
-    record PASS "vault_fuse_ctrl_c_eintr_clears_pending"
+    record PASS "vault_fuse_ctrl_c_eintr_clears_pending" "rc=${INTR_RC}"
   else
-    record FAIL "vault_fuse_ctrl_c_eintr_clears_pending" "aborted=$ABORTED pending_left=$PEND_LEFT"
+    record FAIL "vault_fuse_ctrl_c_eintr_clears_pending" "aborted=$ABORTED rc=${INTR_RC} pending_left=$PEND_LEFT"
   fi
 else
   kill "$INTR_PID" 2>/dev/null || true; wait "$INTR_PID" 2>/dev/null || true

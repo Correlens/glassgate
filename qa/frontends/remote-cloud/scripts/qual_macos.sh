@@ -232,7 +232,13 @@ if sudo -n true 2>/dev/null; then
   sleep 3
 
   # Live Ctrl-C (SIGINT) abort verifies macOS NFSv3 intr mount option
-  (cat "$VTEST/secrets/api.key" >/dev/null 2>&1) &
+  # Use python3 with explicit SIG_DFL because non-interactive bash sets SIGINT=SIG_IGN on background (&) jobs.
+  python3 - "$VTEST/secrets/api.key" <<'PY' >/dev/null 2>&1 &
+import signal, subprocess, sys
+p = subprocess.Popen(["cat", sys.argv[1]], preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+signal.signal(signal.SIGINT, lambda s, f: p.send_signal(signal.SIGINT))
+sys.exit(p.wait())
+PY
   INTR_PID=$!
   INTR_REQ=""
   for _ in $(seq 1 35); do
