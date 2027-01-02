@@ -12402,6 +12402,8 @@ fn test_vault_windows_cfapi_enum_abi_guard() {
         "const CF_OPERATION_TYPE_TRANSFER_DATA: u32 = 0;",
         "const CF_OPERATION_TYPE_ACK_DELETE: u32 = 6;",
         "const CF_OPERATION_TYPE_ACK_RENAME: u32 = 7;",
+        "const CF_POPULATION_POLICY_ALWAYS_FULL: u16 = 3;",
+        "population_primary: CF_POPULATION_POLICY_ALWAYS_FULL,",
         "#[repr(C, align(8))]\nstruct CfOpAckInner",
         "#[repr(C, align(8))]\nstruct CfDeleteParams",
     ] {

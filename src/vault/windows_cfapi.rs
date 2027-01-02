@@ -40,7 +40,10 @@ const CF_CALLBACK_DELETE_FLAG_IS_UNDELETE: u32 = 0x0000_0002;
 
 const CF_HYDRATION_POLICY_FULL: u16 = 2;
 const CF_HYDRATION_POLICY_MODIFIER_NONE: u16 = 0;
-const CF_POPULATION_POLICY_FULL: u16 = 2;
+// CF_POPULATION_POLICY_ALWAYS_FULL (3): we pre-create every dehydrated placeholder locally on
+// mount, so cldflt.sys serves directory listings (Get-ChildItem / Explorer) immediately without
+// waiting on an unregistered CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS callback.
+const CF_POPULATION_POLICY_ALWAYS_FULL: u16 = 3;
 const CF_POPULATION_POLICY_MODIFIER_NONE: u16 = 0;
 const CF_INSYNC_POLICY_NONE: u32 = 0;
 const CF_HARDLINK_POLICY_NONE: u32 = 0;
@@ -740,7 +743,7 @@ pub fn mount_windows_vault(vault: &VaultMeta, core: Arc<VaultFsCore>) -> Result<
         struct_size: std::mem::size_of::<CfSyncPolicies>() as u32,
         hydration_primary: CF_HYDRATION_POLICY_FULL,
         hydration_modifier: CF_HYDRATION_POLICY_MODIFIER_NONE,
-        population_primary: CF_POPULATION_POLICY_FULL,
+        population_primary: CF_POPULATION_POLICY_ALWAYS_FULL,
         population_modifier: CF_POPULATION_POLICY_MODIFIER_NONE,
         insync: CF_INSYNC_POLICY_NONE,
         hardlink: CF_HARDLINK_POLICY_NONE,
