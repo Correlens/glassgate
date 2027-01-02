@@ -8204,20 +8204,23 @@ async fn test_sock_diag_socket_lookup_rule_action_enum_and_governed_replay() {
     assert!(!RuleAction::Replace.stops_forwarding());
 
     // 2. Live O(1) socket attribution on an active loopback TCP connection owned by this process
-    let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let srv_addr = srv.local_addr().unwrap();
-    let cli = TcpStream::connect(srv_addr).await.unwrap();
-    let cli_local = cli.local_addr().unwrap();
-    let (_accepted, peer_addr) = srv.accept().await.unwrap();
-    assert_eq!(cli_local.port(), peer_addr.port());
+    #[cfg(target_os = "linux")]
+    {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let srv_addr = srv.local_addr().unwrap();
+        let cli = TcpStream::connect(srv_addr).await.unwrap();
+        let cli_local = cli.local_addr().unwrap();
+        let (_accepted, peer_addr) = srv.accept().await.unwrap();
+        assert_eq!(cli_local.port(), peer_addr.port());
 
-    let mapper = ProcessMapper::new(5);
-    let info = mapper.resolve_peer(peer_addr);
-    assert_eq!(
-        info.pid,
-        std::process::id(),
-        "ProcessMapper (NETLINK_SOCK_DIAG + /proc) must resolve active client socket PID"
-    );
+        let mapper = ProcessMapper::new(5);
+        let info = mapper.resolve_peer(peer_addr);
+        assert_eq!(
+            info.pid,
+            std::process::id(),
+            "ProcessMapper (NETLINK_SOCK_DIAG + /proc) must resolve active client socket PID"
+        );
+    }
 
     // 3. Governed replay helper enforces policy & records flow
     let paths = temp_paths();
@@ -10843,6 +10846,7 @@ async fn test_transparent_tls_passthrough_ignore_hosts_session_and_modes() {
     let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn test_container_ca_install_and_doctor_with_and_without_os_trust_store() {
     use crate::host::doctor::{CheckStatus, evaluate_os_ca_doctor_check};
@@ -11421,12 +11425,12 @@ services:
 // =============================================================================
 
 #[cfg(unix)]
+#[cfg(unix)]
 fn make_test_vault_paths(tag: &str) -> (PathBuf, crate::vault::VaultPaths) {
-    let base = std::env::temp_dir().join(format!(
-        "gg-vault-{tag}-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let paths = crate::vault::VaultPaths::from_dirs(base.join("state"), base.join("run"));
+    // Keep Unix domain socket paths short (< 104-byte SUN_LEN on macOS where $TMPDIR is long).
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let base = PathBuf::from(format!("/tmp/ggv-{tag}-{short_id}"));
+    let paths = crate::vault::VaultPaths::from_dirs(base.join("s"), base.join("r"));
     paths.ensure_dirs().unwrap();
     (base, paths)
 }

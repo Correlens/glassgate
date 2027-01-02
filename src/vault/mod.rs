@@ -15,7 +15,7 @@ pub mod web;
 pub mod linux_dbus_notify;
 #[cfg(target_os = "linux")]
 pub mod linux_fuse;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 pub mod macos_nfs;
 #[cfg(windows)]
 pub mod win_ipc;
