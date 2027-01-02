@@ -1224,7 +1224,7 @@
       state.token = qTok.trim();
       localStorage.setItem(TOKEN_KEY, state.token);
       urlParams.delete('token');
-      const clean = window.location.pathname + (urlParams.toString() ? `?${urlParams}` : '');
+      const clean = window.location.pathname + (urlParams.toString() ? `?${urlParams}` : '') + (window.location.hash || '');
       history.replaceState(null, '', clean);
     } else {
       state.token = localStorage.getItem(TOKEN_KEY) || '';

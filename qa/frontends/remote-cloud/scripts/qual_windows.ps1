@@ -197,8 +197,19 @@ if (Test-Path $edgePath) {
 }
 
 # Directory listing on live Cloud Filter placeholder folder
-$dirList = Get-ChildItem -Path "$VTest\secrets" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
-if ($dirList -contains "api.key") { Record "PASS" "vault_cfapi_dir_listing" } else { Record "FAIL" "vault_cfapi_dir_listing" ($dirList -join ",") }
+$dirErr = ""
+try {
+    $dirItems = @(Get-ChildItem -LiteralPath "$VTest\secrets" -Force -ErrorAction Stop)
+    $dirNames = $dirItems | ForEach-Object { $_.Name }
+} catch {
+    $dirNames = @()
+    $dirErr = $_.Exception.Message
+}
+if ($dirNames -contains "api.key") {
+    Record "PASS" "vault_cfapi_dir_listing" ($dirNames -join ",")
+} else {
+    Record "FAIL" "vault_cfapi_dir_listing" "names=[$($dirNames -join ',')] err=$dirErr"
+}
 
 $panelRes = Run-GT @("vault", "panel")
 $bootTok = ""
