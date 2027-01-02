@@ -46,7 +46,9 @@ impl MountedVaultGuard {
         #[cfg(target_os = "linux")]
         {
             if let Some(h) = self.fuse_handle.take() {
-                let _ = h.unmount().await;
+                // Bound graceful FUSE unmount so an open shell cwd inside the mount
+                // never stalls `systemctl restart` until systemd's 15s SIGKILL timeout.
+                let _ = tokio::time::timeout(Duration::from_secs(2), h.unmount()).await;
             }
         }
         #[cfg(target_os = "macos")]
@@ -302,10 +304,16 @@ fn spawn_pending_notifier(
                         .map(|entry| (entry.0.owner_uid, entry.0.owner_gid))
                         .unwrap_or((0, 0));
                     let ui_port = ctrl.ui_port;
-                    let _ = tokio::task::spawn_blocking(move || {
-                        send_vault_pending_notification(&request, owner_uid, owner_gid, ui_port);
-                    })
-                    .await;
+                    // Detach each notification waiter so waiting for a click never blocks
+                    // subsequent PendingAdded desktop notifications.
+                    tokio::spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            send_vault_pending_notification(
+                                &request, owner_uid, owner_gid, ui_port,
+                            );
+                        })
+                        .await;
+                    });
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -313,6 +321,195 @@ fn spawn_pending_notifier(
             }
         }
     })
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_desktop_env(cmd: &mut std::process::Command, owner_uid: u32, owner_gid: u32) {
+    if owner_uid > 0 {
+        let runtime_dir = format!("/run/user/{owner_uid}");
+        let bus_sock = format!("{runtime_dir}/bus");
+        if std::path::Path::new(&bus_sock).exists() {
+            cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
+            cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={bus_sock}"));
+        }
+        if std::path::Path::new("/tmp/.X11-unix/X0").exists() {
+            cmd.env("DISPLAY", ":0");
+        } else if let Ok(entries) = std::fs::read_dir("/tmp/.X11-unix") {
+            for ent in entries.flatten() {
+                if let Some(name) = ent.file_name().to_str()
+                    && let Some(num) = name.strip_prefix('X')
+                    && !num.is_empty()
+                {
+                    cmd.env("DISPLAY", format!(":{num}"));
+                    break;
+                }
+            }
+        }
+        if std::path::Path::new(&format!("{runtime_dir}/wayland-0")).exists() {
+            cmd.env("WAYLAND_DISPLAY", "wayland-0");
+        } else if let Ok(entries) = std::fs::read_dir(&runtime_dir) {
+            for ent in entries.flatten() {
+                if let Some(name) = ent.file_name().to_str()
+                    && name.starts_with("wayland-")
+                    && !name.ends_with(".lock")
+                {
+                    cmd.env("WAYLAND_DISPLAY", name);
+                    break;
+                }
+            }
+        }
+        if unsafe { libc::geteuid() } == 0 {
+            use std::os::unix::process::CommandExt;
+            cmd.uid(owner_uid);
+            if owner_gid > 0 {
+                cmd.gid(owner_gid);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn build_linux_user_session_cmd(
+    program: &str,
+    args: &[&str],
+    owner_uid: u32,
+    owner_gid: u32,
+    wait_pipe: bool,
+) -> std::process::Command {
+    let runtime_bus = format!("/run/user/{owner_uid}/bus");
+    let use_systemd_run = owner_uid > 0
+        && std::path::Path::new("/usr/bin/systemd-run").is_file()
+        && std::path::Path::new(&runtime_bus).exists();
+    let mut cmd = if use_systemd_run {
+        let mut c = std::process::Command::new("/usr/bin/systemd-run");
+        c.args(["--user", "--quiet", "--collect"]);
+        if wait_pipe {
+            c.args(["--wait", "--pipe"]);
+        }
+        c.arg("--").arg(program).args(args);
+        c
+    } else {
+        let mut c = std::process::Command::new(program);
+        c.args(args);
+        c
+    };
+    apply_linux_desktop_env(&mut cmd, owner_uid, owner_gid);
+    cmd
+}
+
+#[cfg(target_os = "linux")]
+fn wait_child_output_bounded(
+    mut child: std::process::Child,
+    max_wait: Duration,
+) -> Option<std::process::Output> {
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) => {
+                if start.elapsed() >= max_wait {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_approval_console_on_linux_click(owner_uid: u32, owner_gid: u32) {
+    // SECURITY INVARIANT (REQ-01 / REQ-07): Never mint a #vault_token directly from a
+    // D-Bus notification click without human OS authentication. Always invoke `pkexec`
+    // against the verified root-owned binary so the user authorizes via Polkit first.
+    let Ok(root_bin) =
+        crate::host::privilege::resolve_vault_privileged_binary(crate::brand::DEFAULT_SLUG)
+    else {
+        tracing::warn!(
+            "Notification click: verified root-owned binary unavailable; cannot elevate via pkexec"
+        );
+        return;
+    };
+    let Some(pkexec_bin) = ["/usr/bin/pkexec", "/bin/pkexec"]
+        .iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .copied()
+    else {
+        tracing::warn!("Notification click: pkexec not found on host");
+        return;
+    };
+    let root_bin_str = root_bin.to_string_lossy().to_string();
+    let mut mint_cmd = build_linux_user_session_cmd(
+        pkexec_bin,
+        &[
+            &root_bin_str,
+            "--no-banner",
+            "_privileged",
+            "vault-mint-session",
+        ],
+        owner_uid,
+        owner_gid,
+        true,
+    );
+    mint_cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let Ok(child) = mint_cmd.spawn() else {
+        tracing::warn!("Notification click: failed to spawn pkexec for vault-mint-session");
+        return;
+    };
+    let Some(out) = wait_child_output_bounded(child, Duration::from_secs(90)) else {
+        tracing::warn!("Notification click: timed out waiting for Polkit authorization");
+        return;
+    };
+    if !out.status.success() {
+        tracing::info!(
+            code = ?out.status.code(),
+            "Notification click: Polkit authorization cancelled or failed"
+        );
+        return;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let url = stdout
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+        .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(str::to_string));
+    let Some(url) = url else {
+        tracing::warn!("Notification click: vault-mint-session returned no approval console URL");
+        return;
+    };
+    // Defense-in-depth: only ever pass a loopback HTTP URL to xdg-open.
+    if !(url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://[::1]:")
+        || url.starts_with("http://localhost:"))
+    {
+        tracing::warn!("Notification click: refusing non-loopback approval console URL");
+        return;
+    }
+    let Some(xdg_open) = ["/usr/bin/xdg-open", "/bin/xdg-open"]
+        .iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .copied()
+    else {
+        tracing::warn!("Notification click: xdg-open not found on host");
+        return;
+    };
+    let mut open_cmd = build_linux_user_session_cmd(
+        xdg_open,
+        &[&url],
+        owner_uid,
+        owner_gid,
+        false,
+    );
+    open_cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _ = open_cmd.spawn();
 }
 
 fn send_vault_pending_notification(
@@ -331,7 +528,7 @@ fn send_vault_pending_notification(
         .unwrap_or(&req.caller_chain);
     let title = "Glasstap File Vault — Approval Required";
     let body = format!(
-        "{caller} (pid {}) wants to {} {}/{}\nOpen Approval Console (:{ui_port}) or run: gtap vault watch",
+        "{caller} (pid {}) wants to {} {}/{}\nClick to authenticate & open Approval Console (:{ui_port}), or run: sudo gtap vault watch",
         req.caller.pid,
         req.op.to_string().to_uppercase(),
         req.vault_name,
@@ -347,36 +544,57 @@ fn send_vault_pending_notification(
         let Some(bin) = notify_bin else {
             return;
         };
-        let mut cmd = std::process::Command::new(bin);
-        cmd.args([
-            "--urgency=critical",
-            "--expire-time=20000",
-            "--app-name=Glasstap File Vault",
-            title,
-            &body,
-        ]);
-        if owner_uid > 0 {
-            let runtime_dir = format!("/run/user/{owner_uid}");
-            let bus_sock = format!("{runtime_dir}/bus");
-            if std::path::Path::new(&bus_sock).exists() {
-                cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
-                cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={bus_sock}"));
-            }
-            if std::path::Path::new("/tmp/.X11-unix/X0").exists() {
-                cmd.env("DISPLAY", ":0");
-            }
-            if unsafe { libc::geteuid() } == 0 {
-                use std::os::unix::process::CommandExt;
-                cmd.uid(owner_uid);
-                if owner_gid > 0 {
-                    cmd.gid(owner_gid);
+        let mut cmd = build_linux_user_session_cmd(
+            bin,
+            &[
+                "--urgency=critical",
+                "--expire-time=60000",
+                "--app-name=Glasstap File Vault",
+                "--action=default=Open Approval Console",
+                "--action=open=Open Approval Console",
+                title,
+                &body,
+            ],
+            owner_uid,
+            owner_gid,
+            true,
+        );
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Ok(child) = cmd.spawn()
+            && let Some(out) = wait_child_output_bounded(child, Duration::from_secs(75))
+        {
+            if out.status.success() {
+                let action = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if action == "default" || action == "open" {
+                    open_approval_console_on_linux_click(owner_uid, owner_gid);
                 }
+                return;
+            }
+            // Older libnotify (< 0.8) does not support --action=; fall back to passive toast.
+            let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+            if stderr.contains("unknown option") || stderr.contains("action") {
+                let mut fallback = build_linux_user_session_cmd(
+                    bin,
+                    &[
+                        "--urgency=critical",
+                        "--expire-time=20000",
+                        "--app-name=Glasstap File Vault",
+                        title,
+                        &body,
+                    ],
+                    owner_uid,
+                    owner_gid,
+                    false,
+                );
+                fallback
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let _ = fallback.spawn();
             }
         }
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let _ = cmd.status();
     }
 
     #[cfg(target_os = "macos")]
@@ -400,8 +618,13 @@ fn send_vault_pending_notification(
     {
         let _ = (owner_uid, owner_gid);
         let esc = |s: &str| s.replace('\'', "''");
+        let exe_str = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "glasstap.exe".to_string());
         let ps = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Shield; $n.Visible = $true; $n.ShowBalloonTip(15000, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Milliseconds 500; $n.Dispose()",
+            "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Shield; $n.Visible = $true; $clicked = $false; $n.add_BalloonTipClicked({{ $script:clicked = $true; Start-Process -FilePath '{}' -Verb RunAs -ArgumentList '--no-banner','vault','panel','--open' }}); $n.ShowBalloonTip(20000, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Warning); for ($i=0; $i -lt 150 -and -not $clicked; $i++) {{ [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }}; $n.Dispose()",
+            esc(&exe_str),
             esc(title),
             esc(&body.replace('\n', " - "))
         );

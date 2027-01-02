@@ -8068,11 +8068,42 @@
   async function openVaultApprovalConsole() {
     const btn = $('btn-vault-open-console');
     const banner = $('vault-console-result');
+    // Open the tab SYNCHRONOUSLY inside the click handler before awaiting Polkit/UAC
+    // elevation so browsers do not block the popup once user-gesture activation expires.
+    const preWin = window.open('about:blank', '_blank');
+    if (preWin && preWin.document) {
+      try {
+        preWin.document.title = 'Glasstap File Vault — Authorizing...';
+        const d = preWin.document;
+        d.body.style.cssText = 'margin:0;padding:40px 24px;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;';
+        const card = d.createElement('div');
+        card.style.cssText = 'max-width:460px;padding:24px 28px;border-radius:12px;background:#1e293b;border:1px solid #334155;';
+        const h = d.createElement('h2');
+        h.style.cssText = 'margin:0 0 10px 0;font-size:18px;color:#f8fafc;';
+        h.textContent = 'Authorizing File Vault Approval Console...';
+        const p = d.createElement('p');
+        p.style.cssText = 'margin:0;font-size:14px;line-height:1.5;color:#cbd5e1;';
+        p.textContent = 'Complete your OS administrator password prompt (Polkit / macOS Admin / Windows UAC). This tab will open the isolated Approval Console automatically once verified.';
+        card.append(h, p);
+        d.body.appendChild(card);
+      } catch (_) {}
+    }
     const run = async () => {
       try {
         const res = await api('/api/vault/open-console', { method: 'POST', body: {} });
         if (res && res.url) {
-          const win = window.open(res.url, '_blank', 'noopener');
+          let opened = false;
+          if (preWin && !preWin.closed) {
+            try {
+              preWin.opener = null;
+              preWin.location.replace(res.url);
+              opened = true;
+            } catch (_) {}
+          }
+          if (!opened) {
+            const win = window.open(res.url, '_blank', 'noopener');
+            opened = Boolean(win);
+          }
           if (banner) {
             banner.className = 'status-banner ok mb-12';
             banner.textContent = '';
@@ -8083,11 +8114,27 @@
             link.rel = 'noopener';
             banner.appendChild(link);
           }
-          if (!win) {
+          const pendingBanner = $('vault-pending-banner');
+          if (pendingBanner && !pendingBanner.classList.contains('hidden')) {
+            const actions = pendingBanner.querySelector('.toolbar-actions');
+            if (actions && !actions.querySelector('.vault-minted-link')) {
+              const link = el('a', 'btn btn-xs btn-primary vault-minted-link', 'Open Minted Console Tab');
+              link.href = res.url;
+              link.target = '_blank';
+              link.rel = 'noopener';
+              actions.prepend(link);
+            }
+          }
+          if (!opened) {
             toast('Popup blocked — click "Open Approval Console Tab" in the File Vault banner.');
           }
+        } else if (preWin && !preWin.closed) {
+          preWin.close();
         }
       } catch (e) {
+        if (preWin && !preWin.closed) {
+          try { preWin.close(); } catch (_) {}
+        }
         if (banner) {
           banner.className = 'status-banner warn mb-12';
           banner.textContent = '';
@@ -8202,9 +8249,9 @@
         openBtn.type = 'button';
         openBtn.onclick = () => openVaultApprovalConsole();
         actions.appendChild(openBtn);
-        const watchBtn = el('button', 'btn btn-xs', 'Copy `gtap vault watch`');
+        const watchBtn = el('button', 'btn btn-xs', 'Copy `sudo gtap vault watch`');
         watchBtn.type = 'button';
-        watchBtn.onclick = () => copyText('gtap vault watch', 'Copied `gtap vault watch`');
+        watchBtn.onclick = () => copyText('sudo gtap vault watch', 'Copied `sudo gtap vault watch`');
         actions.appendChild(watchBtn);
         row.appendChild(actions);
         pendingBanner.appendChild(row);

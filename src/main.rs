@@ -4039,6 +4039,44 @@ async fn handle_vault_cli(action: VaultCmd, cfg: &AppConfig, paths: &AppPaths) -
             }
         }
         VaultCmd::Watch { state_dir, run_dir } => {
+            #[cfg(unix)]
+            if unsafe { libc::geteuid() } != 0 {
+                let root_bin =
+                    crate::host::privilege::resolve_vault_privileged_binary(&cfg.brand.slug)?;
+                let has_tty = std::io::IsTerminal::is_terminal(&std::io::stdin())
+                    || std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open("/dev/tty")
+                        .is_ok();
+                if !has_tty {
+                    anyhow::bail!(
+                        "File Vault watch requires root access to admin.sock; run in a terminal: sudo {} vault watch",
+                        root_bin.display()
+                    );
+                }
+                eprintln!(
+                    "File Vault watch requires root/admin access — elevating via sudo ({})...",
+                    root_bin.display()
+                );
+                let mut cmd = std::process::Command::new("sudo");
+                cmd.arg("--")
+                    .arg(&root_bin)
+                    .args(["--no-banner", "vault", "watch"]);
+                if let Some(ref sd) = state_dir {
+                    cmd.arg("--state-dir").arg(sd);
+                }
+                if let Some(ref rd) = run_dir {
+                    cmd.arg("--run-dir").arg(rd);
+                }
+                let status = cmd
+                    .status()
+                    .with_context(|| format!("elevate `{} vault watch` via sudo", root_bin.display()))?;
+                if !status.success() {
+                    std::process::exit(status.code().unwrap_or(1));
+                }
+                return Ok(());
+            }
             let mut vpaths = crate::vault::VaultPaths::system_default();
             if let Some(sd) = state_dir {
                 vpaths.state_dir = sd;

@@ -13868,8 +13868,26 @@ fn guard_vault_hitl_journey_and_fuse_readdirplus() {
     );
     let daemon_rs = std::fs::read_to_string("src/vault/daemon.rs").unwrap();
     assert!(
-        daemon_rs.contains("spawn_pending_notifier"),
-        "vault daemon must send OS desktop notifications when pending file access approvals arrive"
+        daemon_rs.contains("spawn_pending_notifier")
+            && daemon_rs.contains("--action=default=Open Approval Console")
+            && daemon_rs.contains("open_approval_console_on_linux_click")
+            && daemon_rs.contains("vault-mint-session")
+            && daemon_rs.contains("xdg-open")
+            && daemon_rs.contains("tokio::time::timeout(Duration::from_secs(2), h.unmount())"),
+        "vault daemon must send clickable OS notifications that elevate via pkexec -> vault-mint-session -> xdg-open and bound FUSE unmount teardown"
+    );
+    let app_js = std::fs::read_to_string("assets/static/app.js").unwrap();
+    assert!(
+        app_js.contains("window.open('about:blank', '_blank')")
+            && app_js.contains("preWin.opener = null")
+            && app_js.contains("preWin.location.replace(res.url)"),
+        "openVaultApprovalConsole must pre-open the tab synchronously inside the click handler to avoid browser popup blocking after Polkit/UAC elevation"
+    );
+    let main_rs = std::fs::read_to_string("src/main.rs").unwrap();
+    assert!(
+        main_rs.contains("resolve_vault_privileged_binary(&cfg.brand.slug)")
+            && main_rs.contains("elevating via sudo"),
+        "gtap vault watch must auto-elevate via sudo against the verified root-owned binary when run unprivileged on Unix"
     );
     let idx = std::fs::read_to_string("assets/static/index.html").unwrap();
     assert!(
