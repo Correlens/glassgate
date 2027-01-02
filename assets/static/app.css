@@ -1109,7 +1109,9 @@ input[type="checkbox"] {
 }
 .card-head > .toolbar-actions,
 .card-head > .row-actions {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 .card-title,
 .card-head h2 {
@@ -1190,6 +1192,13 @@ input[type="checkbox"] {
   align-items: center;
   gap: 0.42rem;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.row-actions select,
+.toolbar-actions select {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* KPI Grid */
@@ -1288,7 +1297,7 @@ body.ai-drawer-open .about-layout {
 
 .about-layout {
   display: grid;
-  grid-template-columns: minmax(360px, 460px) minmax(0, 1fr);
+  grid-template-columns: minmax(380px, 490px) minmax(0, 1fr);
   gap: 1rem;
   align-items: start;
 }
@@ -2115,7 +2124,7 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
 
 .kv-grid {
   display: grid;
-  grid-template-columns: 148px minmax(0, 1fr);
+  grid-template-columns: 132px minmax(0, 1fr);
   gap: 0.35rem 0.75rem;
   margin: 0;
   font-size: 0.81rem;
@@ -2135,6 +2144,14 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
   padding: 0.25rem 0;
   border-bottom: 1px solid var(--line);
   color: var(--ink);
+}
+.kv-grid dd.kv-path {
+  font-size: 0.77rem;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  word-break: normal;
+  scrollbar-width: thin;
 }
 
 .kv-list { display: flex; flex-direction: column; gap: 0.15rem; }
@@ -2157,8 +2174,12 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-subtle);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.dissector-item-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.2rem; }
+.dissector-item-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.2rem; min-width: 0; }
+.dissector-item-head .btn-row { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.dissector-item .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 .tree-node { margin-left: 14px; border-left: 1px dashed var(--line-strong); padding-left: 8px; margin-top: 3px; font-size: 0.8rem; }
 .tree-key { color: var(--accent-ink); font-family: var(--mono); font-weight: 600; }
@@ -2872,6 +2893,22 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
     width: 100% !important;
     min-width: 0 !important;
     max-width: 100% !important;
+  }
+
+  .card-head > .row-actions,
+  .card-head > .toolbar-actions {
+    width: 100%;
+  }
+
+  .ai-query-bar .ai-query-textarea {
+    flex: 1 0 100%;
+    width: 100%;
+    min-height: 48px;
+  }
+
+  .seg {
+    flex-wrap: wrap;
+    width: 100%;
   }
 
   .form-row,

@@ -13723,6 +13723,14 @@ fn guard_status_banner_wraps_long_tokens_and_multiline_upgrade() {
         app_css.contains(".status-banner.multiline") && app_css.contains("overflow-wrap: anywhere;"),
         "app.css .status-banner must wrap long SHA-256/path tokens without horizontal overflow"
     );
+    assert!(
+        app_css.contains(".card-head > .toolbar-actions,\n.card-head > .row-actions {\n  flex: 0 1 auto;"),
+        "app.css .card-head > .row-actions must allow shrinking/wrapping so Policy/Decisions buttons never overflow cards"
+    );
+    assert!(
+        app_css.contains(".dissector-item-head .btn-row { flex-wrap: wrap;"),
+        "app.css .dissector-item-head .btn-row must wrap on narrow mobile screens"
+    );
     let app_js = std::fs::read_to_string("assets/static/app.js").unwrap();
     assert!(
         app_js.contains("status-banner ok multiline") && app_js.contains("status-banner-line"),

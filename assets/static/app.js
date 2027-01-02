@@ -5762,7 +5762,7 @@
       state.dissectors.forEach((d) => {
         const item = el('div', 'dissector-item');
         const head = el('div', 'dissector-item-head');
-        const badges = el('div', 'btn-row');
+        const badges = el('div', 'btn-row wrap');
         if (d.category) badges.appendChild(el('span', 'badge badge-primary', d.category));
         if (!d.builtin) badges.appendChild(el('span', 'badge badge-warn', 'plugin'));
         badges.appendChild(el('span', 'badge', `priority ${d.priority ?? '-'}`));
@@ -5805,7 +5805,7 @@
         uninstalled.forEach((p) => {
           const item = el('div', 'dissector-item');
           const head = el('div', 'dissector-item-head');
-          const badges = el('div', 'btn-row');
+          const badges = el('div', 'btn-row wrap');
           if (p.category) badges.appendChild(el('span', 'badge', p.category));
           badges.appendChild(el('span', 'badge', `priority ${p.priority ?? '-'}`));
           const loadBtn = el('button', 'btn btn-xs btn-primary', 'Load Plugin');
@@ -6046,28 +6046,32 @@
 
     const dl = $('about-meta-grid');
     dl.textContent = '';
+    const rawHash = String(b.git_hash || '');
+    const shortHash = rawHash.length > 12 ? rawHash.slice(0, 12) : rawHash;
     const rows = [
-      ['Version', `${b.version} (${b.git_hash})`],
-      ['Build Date', b.build_date],
-      ['Runtime Context', meta.runtime ? `${meta.runtime.mode_label} (uid ${meta.runtime.uid})` : 'Host'],
-      ['Slug / CLI Alias', `${b.brand.slug} / ${b.brand.cli_alias}`],
-      ['nftables Table', b.brand.nft_table],
-      ['CA Organization', b.brand.ca_org],
-      ['Config Dir', meta.paths.config_dir],
-      ['Creds Dir (0700)', meta.paths.creds_dir],
-      ['Install Manifest', meta.paths.manifest_file],
-      ['Cache Dir', meta.paths.cache_dir],
-      ['Recordings Dir', meta.paths.recordings_dir || meta.paths.captures_dir],
-      ['Config File', meta.paths.config_file],
-      ['Policy File', meta.paths.policy_file],
-      ['Rewrites File', meta.paths.rewrites_file],
-      ['Root CA Cert', meta.paths.ca_cert],
-      ['Token File (0600)', meta.paths.token_file],
-      ['Wireshark sharkd', meta.sharkd_available ? 'Available' : 'Not installed'],
+      ['Version', `${b.version} (${shortHash})`, rawHash, false],
+      ['Build Date', b.build_date, '', false],
+      ['Runtime Context', meta.runtime ? `${meta.runtime.mode_label} (uid ${meta.runtime.uid})` : 'Host', '', false],
+      ['Slug / CLI Alias', `${b.brand.slug} / ${b.brand.cli_alias}`, '', false],
+      ['nftables Table', b.brand.nft_table, '', false],
+      ['CA Organization', b.brand.ca_org, '', false],
+      ['Config Dir', meta.paths.config_dir, meta.paths.config_dir, true],
+      ['Creds Dir (0700)', meta.paths.creds_dir, meta.paths.creds_dir, true],
+      ['Install Manifest', meta.paths.manifest_file, meta.paths.manifest_file, true],
+      ['Cache Dir', meta.paths.cache_dir, meta.paths.cache_dir, true],
+      ['Recordings Dir', meta.paths.recordings_dir || meta.paths.captures_dir, meta.paths.recordings_dir || meta.paths.captures_dir, true],
+      ['Config File', meta.paths.config_file, meta.paths.config_file, true],
+      ['Policy File', meta.paths.policy_file, meta.paths.policy_file, true],
+      ['Rewrites File', meta.paths.rewrites_file, meta.paths.rewrites_file, true],
+      ['Root CA Cert', meta.paths.ca_cert, meta.paths.ca_cert, true],
+      ['Token File (0600)', meta.paths.token_file, meta.paths.token_file, true],
+      ['Wireshark sharkd', meta.sharkd_available ? 'Available' : 'Not installed', '', false],
     ];
-    rows.forEach(([k, v]) => {
+    rows.forEach(([k, v, title, isPath]) => {
       dl.appendChild(el('dt', '', k));
-      dl.appendChild(el('dd', '', v));
+      const dd = el('dd', isPath ? 'kv-path' : '', v);
+      if (title) dd.title = title;
+      dl.appendChild(dd);
     });
 
     const cl = $('about-changelog');
