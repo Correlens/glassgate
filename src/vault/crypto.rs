@@ -406,6 +406,7 @@ pub fn write_encrypted_range(
 }
 
 /// Truncates or extends an encrypted blob to `new_size` and re-seals atomically.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn truncate_encrypted_blob(
     blob_path: &Path,
     key: &VaultMasterKey,
@@ -424,6 +425,7 @@ pub fn truncate_encrypted_blob(
 
 /// Re-seals an encrypted blob under a new relative path (required on `rename` because `rel_path`
 /// is bound into the AEAD Associated Data).
+#[cfg_attr(windows, allow(dead_code))]
 pub fn rekey_encrypted_blob_for_rename(
     from_blob: &Path,
     to_blob: &Path,

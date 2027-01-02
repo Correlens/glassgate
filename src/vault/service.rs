@@ -1,6 +1,9 @@
 use crate::config::{AppConfig, AppPaths};
-use crate::host::manifest::{AlterationKind, SystemManifest};
+#[cfg(unix)]
+use crate::host::manifest::AlterationKind;
+use crate::host::manifest::SystemManifest;
 use anyhow::{Context, Result};
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
@@ -71,6 +74,7 @@ pub fn ensure_alias_symlink_safe(target: &Path, alias_path: &Path) -> Result<boo
 
 /// Removes `alias_path` on Unix only if it is a symlink pointing directly to `target`.
 /// Never deletes regular files or symlinks pointing elsewhere.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn remove_alias_symlink_if_pointing_to(target: &Path, alias_path: &Path) -> Result<bool> {
     if target == alias_path {
         return Ok(false);
@@ -95,6 +99,7 @@ pub fn remove_alias_symlink_if_pointing_to(target: &Path, alias_path: &Path) -> 
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn vault_systemd_unit_path(slug: &str) -> PathBuf {
     PathBuf::from(format!("/etc/systemd/system/{slug}-vault.service"))
 }
@@ -175,6 +180,7 @@ pub fn ensure_root_system_binary_with_alias(slug: &str, cli_alias: &str) -> Resu
     Ok((dst, alias_linked))
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn render_vault_systemd_unit(cfg: &AppConfig, bin_path: &Path, observe_gid: Option<u32>) -> String {
     let gid_flag = observe_gid
         .map(|g| format!(" --observe-gid {g}"))
@@ -212,6 +218,7 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn run_service_cmd(cmd: &mut Command, desc: &str) -> Result<()> {
     let out = cmd.output().with_context(|| format!("spawn {desc}"))?;
     if !out.status.success() {
@@ -278,12 +285,14 @@ pub fn install_vault_service(
     paths: &AppPaths,
     observe_gid: Option<u32>,
 ) -> Result<String> {
+    #[cfg_attr(windows, allow(unused_variables))]
     let (bin, alias_bin) =
         ensure_root_system_binary_with_alias(&cfg.brand.slug, &cfg.brand.cli_alias)?;
     let alias_note = alias_bin
         .as_ref()
         .map(|p| format!(" (alias {})", p.display()))
         .unwrap_or_default();
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
 
     #[cfg(target_os = "linux")]
@@ -453,6 +462,7 @@ fn cleanup_vault_service_alias(manifest: &mut SystemManifest, cfg: &AppConfig) {
 }
 
 pub fn uninstall_vault_service(cfg: &AppConfig, paths: &AppPaths) -> Result<String> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut manifest = SystemManifest::load(&paths.manifest_file, &cfg.brand.slug);
 
     #[cfg(target_os = "linux")]

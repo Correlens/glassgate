@@ -639,6 +639,7 @@ impl PrivilegedOp {
         matches!(self, Self::DnsRoute { .. } | Self::DnsRevert { .. })
     }
 
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     fn manual_cli_hint(&self, alias: &str) -> String {
         match self {
             Self::FirewallEnable {
@@ -1007,6 +1008,7 @@ pub fn vault_service_install_cli_hint(slug: &str, cli_alias: &str) -> String {
 
 /// Shell command that installs a root-owned copy of `cur`. macOS has no `root` group (`wheel`)
 /// and Apple Silicon ships without `/usr/local/bin`.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn root_owned_install_hint(cur: &Path, slug: &str, macos: bool) -> String {
     if macos {
         format!(
@@ -1571,7 +1573,7 @@ pub fn execute_privileged(
         );
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     anyhow::bail!(
         "Privileged access required (no desktop Polkit agent, TTY sudo, or CAP_NET_ADMIN). Run from terminal: `{}`",
         op.manual_cli_hint(&cfg.brand.cli_alias)

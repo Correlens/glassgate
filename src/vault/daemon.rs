@@ -7,9 +7,9 @@ use crate::vault::fs_core::VaultFsCore;
 use crate::vault::proc_tree::ExeHashCache;
 use crate::vault::store::VaultStore;
 use crate::vault::web::build_vault_router;
-use crate::vault::{
-    VaultMeta, VaultPaths, detach_mount_best_effort, load_all_vaults,
-};
+#[cfg(not(windows))]
+use crate::vault::detach_mount_best_effort;
+use crate::vault::{VaultMeta, VaultPaths, load_all_vaults};
 use anyhow::{Context, Result};
 use dashmap::DashMap;
 use std::collections::HashMap;
@@ -26,12 +26,14 @@ pub struct VaultDaemonConfig {
     pub ui_bind: String,
     pub ui_port: u16,
     pub request_timeout_secs: u64,
+    #[cfg_attr(windows, allow(dead_code))]
     pub observe_gid: Option<u32>,
     pub confirm_pin: Option<String>,
     pub expected_admin_uid: u32,
 }
 
 struct MountedVaultGuard {
+    #[cfg_attr(windows, allow(dead_code))]
     mount_path: PathBuf,
     #[cfg(target_os = "linux")]
     fuse_handle: Option<fuse3::raw::MountHandle>,
@@ -62,7 +64,6 @@ impl MountedVaultGuard {
             if let Some(m) = self.cfapi_mount.take() {
                 m.disconnect();
             }
-            return;
         }
         #[cfg(not(windows))]
         detach_mount_best_effort(&self.mount_path);

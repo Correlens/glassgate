@@ -40,9 +40,9 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::net::SocketAddrV4;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -1986,6 +1986,7 @@ async fn connect_upstream_marked(
 
 pub(crate) async fn connect_upstream_addr_marked(
     addr: SocketAddr,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     mark: u32,
 ) -> std::io::Result<TcpStream> {
     let socket = if addr.is_ipv4() {

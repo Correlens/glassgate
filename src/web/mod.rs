@@ -152,6 +152,7 @@ pub struct AppState {
 
 pub use auth::{load_or_create_token, rotate_token};
 #[cfg(test)]
+#[allow(unused_imports)]
 pub use mcp::MCP_BOUNDARY_FORBIDDEN_TOOLS;
 pub(crate) use auth::check_same_origin;
 use auth::{check_auth, enforce_loopback_origin_middleware, forbidden_origin, unauthorized};

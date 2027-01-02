@@ -1,9 +1,13 @@
 use crate::collector::{FlowCollector, VaultFlowTaint};
+#[cfg(unix)]
+use crate::vault::auth::AdminResponse;
 use crate::vault::auth::{
-    AdminResponse, ObserveRequest, ObserveRulesPayload, ObserveStreamEvent, VaultStatusPayload,
+    ObserveRequest, ObserveRulesPayload, ObserveStreamEvent, VaultStatusPayload,
 };
 use crate::vault::store::{VaultAuditEntry, VaultTaintEvent};
-use anyhow::{Context, Result};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

@@ -27,6 +27,7 @@ pub struct VolumeInspection {
     pub reason: String,
 }
 
+#[cfg(not(windows))]
 const FORBIDDEN_SYSTEM_PATHS_UNIX: &[&str] = &[
     "/",
     "/bin",

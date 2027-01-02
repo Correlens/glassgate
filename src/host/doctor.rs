@@ -1318,7 +1318,9 @@ fn check_mode(
     category: &str,
     name: &str,
     path: &Path,
+    #[cfg_attr(not(unix), allow(unused_variables))]
     expected_mode: u32,
+    #[cfg_attr(not(unix), allow(unused_variables))]
     remediation: String,
 ) -> DoctorCheck {
     #[cfg(unix)]

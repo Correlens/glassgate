@@ -27,6 +27,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
+#[cfg(unix)]
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -4662,12 +4663,17 @@ fn test_phase2_tier1_dissectors_fixtures_sub_ms_and_fuzz_safety() {
     assert_eq!(d_mp["fields"]["part_count"], 2);
 
     // --- Sub-millisecond Performance Verification ---
-    // Measure this thread's CPU work, not scheduling delay from parallel tests/builds.
+    // Measure this thread's CPU work on Unix (or monotonic elapsed wall time on Windows).
+    #[cfg(unix)]
     let cpu_time_us = || {
         let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
         assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0);
         ts.tv_sec as u128 * 1_000_000 + ts.tv_nsec as u128 / 1_000
     };
+    #[cfg(not(unix))]
+    let start_wall = std::time::Instant::now();
+    #[cfg(not(unix))]
+    let cpu_time_us = || start_wall.elapsed().as_micros();
     let t0 = cpu_time_us();
     let iters = 100usize;
     for _ in 0..iters {
@@ -13239,6 +13245,7 @@ fn test_rewrite_edge_malformed_hex_base64_and_forbidden_local_response_headers()
     assert!(normalize_rule(bad_upgrade).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn test_vault_service_alias_symlink_and_unit() {
     use crate::vault::service::ensure_alias_symlink_safe;
@@ -13249,19 +13256,16 @@ fn test_vault_service_alias_symlink_and_unit() {
     let alias = tmp.join("gtap");
     std::fs::write(&target, b"#!/bin/sh\n").unwrap();
 
-    #[cfg(unix)]
-    {
-        assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
-        assert_eq!(std::fs::read_link(&alias).unwrap(), target);
-        // Idempotent on second call.
-        assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
+    assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
+    assert_eq!(std::fs::read_link(&alias).unwrap(), target);
+    // Idempotent on second call.
+    assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
 
-        // Must never clobber an independent regular file at alias path.
-        let reg_alias = tmp.join("gtap-regular");
-        std::fs::write(&reg_alias, b"custom").unwrap();
-        assert!(!ensure_alias_symlink_safe(&target, &reg_alias).unwrap());
-        assert_eq!(std::fs::read(&reg_alias).unwrap(), b"custom");
-    }
+    // Must never clobber an independent regular file at alias path.
+    let reg_alias = tmp.join("gtap-regular");
+    std::fs::write(&reg_alias, b"custom").unwrap();
+    assert!(!ensure_alias_symlink_safe(&target, &reg_alias).unwrap());
+    assert_eq!(std::fs::read(&reg_alias).unwrap(), b"custom");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -13384,12 +13388,16 @@ fn test_vault_start_preflight_guided_hints() {
         err.contains("sudo /opt/user-home/.local/bin/glasstap vault service install"),
         "expected full-path service install hint, got: {err}"
     );
+    #[cfg(windows)]
+    assert!(
+        err.contains("gtap vault start -d"),
+        "expected Windows Admin PowerShell hint, got: {err}"
+    );
 
     // Root binary exists -> guides to sudo start command
     let err2 = vault_start_preflight_with_hint(false, user_exe, false, true, "glasstap", "gtap")
         .unwrap_err()
         .to_string();
-    #[cfg(not(windows))]
     assert!(
         err2.contains("vault start -d"),
         "expected vault start -d hint, got: {err2}"
@@ -13611,6 +13619,7 @@ fn test_uninstall_privileged_entries_leaves_user_space_intact() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_vault_alias_cleanup_only_removes_matching_symlink() {
     use crate::vault::service::{ensure_alias_symlink_safe, remove_alias_symlink_if_pointing_to};
@@ -13624,16 +13633,13 @@ fn test_vault_alias_cleanup_only_removes_matching_symlink() {
     std::fs::write(&target, b"#!/bin/sh\n").unwrap();
     std::fs::write(&other, b"#!/bin/sh\n").unwrap();
 
-    #[cfg(unix)]
-    {
-        assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
-        assert!(remove_alias_symlink_if_pointing_to(&target, &alias).unwrap());
-        assert!(alias.symlink_metadata().is_err());
+    assert!(ensure_alias_symlink_safe(&target, &alias).unwrap());
+    assert!(remove_alias_symlink_if_pointing_to(&target, &alias).unwrap());
+    assert!(alias.symlink_metadata().is_err());
 
-        std::os::unix::fs::symlink(&other, &foreign).unwrap();
-        assert!(!remove_alias_symlink_if_pointing_to(&target, &foreign).unwrap());
-        assert!(foreign.symlink_metadata().is_ok());
-    }
+    std::os::unix::fs::symlink(&other, &foreign).unwrap();
+    assert!(!remove_alias_symlink_if_pointing_to(&target, &foreign).unwrap());
+    assert!(foreign.symlink_metadata().is_ok());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

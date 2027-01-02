@@ -460,7 +460,10 @@ fn chown_fd_to_effective_user(file: &fs::File, path: &Path) {
 /// files/dirs under the user's XDG config/cache tree back to that user so non-root `start` never
 /// hits `Permission denied` on `ca.key`, `ui.token`, or `config.yaml`.
 /// Refuses symlinks unconditionally and uses `O_NOFOLLOW` + `fchown` / `lchown`.
-pub fn chown_to_effective_user(path: &Path) {
+pub fn chown_to_effective_user(
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    path: &Path,
+) {
     #[cfg(unix)]
     {
         if unsafe { libc::geteuid() } != 0 {
@@ -480,6 +483,7 @@ pub fn chown_to_effective_user(path: &Path) {
 /// home, under `/tmp` (`/private/tmp` on macOS), or inside a real (non-symlink) directory the invoker
 /// already owns (e.g. a custom `--config-dir`). Paths with `..` components and root-owned parents
 /// are never handed back.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn should_chown_back_to_invoker(
     path: &Path,
     home: &Path,

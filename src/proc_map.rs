@@ -174,6 +174,7 @@ pub fn parse_proc_net_inodes(content: &str, local_port: u16) -> (HashSet<String>
 fn check_pid_inodes(pid: u32, inodes: &HashSet<String>, uids: &HashSet<u32>) -> Option<ProcessInfo> {
     let proc_dir_buf = std::path::PathBuf::from(format!("/proc/{pid}"));
     let proc_dir = proc_dir_buf.as_path();
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let (p_uid, p_gid) = proc_uid_gid(proc_dir);
     if let Some(u) = p_uid
         && !uids.is_empty() && !uids.contains(&u) {

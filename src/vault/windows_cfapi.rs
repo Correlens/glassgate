@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -259,7 +259,8 @@ fn load_cldapi() -> Result<&'static CldApi> {
                     if p.is_none() {
                         return Err(format!("missing symbol {} in cldapi.dll", $name));
                     }
-                    std::mem::transmute::<_, $ty>(p.unwrap())
+                    let raw_ptr = p.unwrap() as *const () as usize;
+                    std::mem::transmute::<usize, $ty>(raw_ptr)
                 }};
             }
             Ok(CldApi {
@@ -691,6 +692,7 @@ fn populate_dehydrated_placeholders(
 }
 
 pub struct WindowsCfapiMount {
+    #[allow(dead_code)]
     sync_root: PathBuf,
     conn_key: CfConnectionKey,
     _ctx_box: Box<CfCallbackContext>,

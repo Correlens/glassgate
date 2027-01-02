@@ -3,7 +3,9 @@ use crate::vault::store::{
     VaultStore, VaultTaintEvent, now_unix_secs,
 };
 use crate::vault::{VaultMeta, atomic_write_root_file};
-use anyhow::{Context, Result};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::Result;
 use rand::Rng;
 use ring::pbkdf2;
 use serde::{Deserialize, Serialize};
@@ -13,7 +15,9 @@ use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+#[cfg(unix)]
+use tokio::io::{AsyncBufReadExt, BufReader};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 

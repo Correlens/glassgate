@@ -1,5 +1,7 @@
 use crate::vault::fs_core::{VaultFsCore, VaultStat};
-use crate::vault::proc_tree::{AttributionConfidence, CallerIdentity};
+#[cfg(not(target_os = "macos"))]
+use crate::vault::proc_tree::AttributionConfidence;
+use crate::vault::proc_tree::CallerIdentity;
 use crate::vault::VaultMeta;
 use anyhow::{Context, Result};
 use bytes::Bytes;

@@ -9,7 +9,9 @@ use crate::vault::volume::{is_forbidden_system_path, is_non_posix_fs_type, probe
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use uuid::Uuid;

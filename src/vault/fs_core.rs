@@ -43,6 +43,7 @@ pub struct VaultDirEntry {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(windows, allow(dead_code))]
 pub struct VaultStat {
     pub is_dir: bool,
     pub size: u64,
@@ -225,6 +226,7 @@ pub struct VaultFsCore {
     next_fh: AtomicU64,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 impl VaultFsCore {
     pub fn new(
         vaults: Arc<DashMap<String, VaultMeta>>,
@@ -1064,6 +1066,7 @@ impl VaultFsCore {
         Err(ERR_EPERM)
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn reject_hardlink(&self) -> Result<(), i32> {
         Err(ERR_EPERM)
     }

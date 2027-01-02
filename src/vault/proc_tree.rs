@@ -367,6 +367,7 @@ pub fn inspect_caller_macos_inferred(
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
 pub fn inspect_caller_pid(
     pid: u32,
     fallback_uid: u32,

@@ -1554,9 +1554,11 @@ exec {} --no-banner --config-dir '{}' --cache-dir '{}' start\n",
         fs::set_permissions(&run_path, fs::Permissions::from_mode(0o755))?;
     }
     if enable_service && Path::new("/var/service").is_dir() {
-        let link = PathBuf::from("/var/service").join(&cfg.brand.slug);
         #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink(&sv_dir, &link);
+        {
+            let link = PathBuf::from("/var/service").join(&cfg.brand.slug);
+            let _ = std::os::unix::fs::symlink(&sv_dir, &link);
+        }
     }
     manifest.upsert(
         format!("runit_service:{}", sv_dir.display()),
