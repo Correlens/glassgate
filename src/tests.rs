@@ -8190,7 +8190,6 @@ async fn test_instance_isolated_dissector_catalog_pools_and_async_collector_flus
 #[tokio::test]
 async fn test_sock_diag_socket_lookup_rule_action_enum_and_governed_replay() {
     use crate::rewrite::RuleAction;
-    use tokio::net::{TcpListener, TcpStream};
 
     // 1. Typed RuleAction parsing & classification
     assert_eq!(RuleAction::parse("replace"), Some(RuleAction::Replace));
@@ -8206,6 +8205,7 @@ async fn test_sock_diag_socket_lookup_rule_action_enum_and_governed_replay() {
     // 2. Live O(1) socket attribution on an active loopback TCP connection owned by this process
     #[cfg(target_os = "linux")]
     {
+        use tokio::net::{TcpListener, TcpStream};
         let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let srv_addr = srv.local_addr().unwrap();
         let cli = TcpStream::connect(srv_addr).await.unwrap();
