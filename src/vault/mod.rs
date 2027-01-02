@@ -12,6 +12,8 @@ pub mod watch_tui;
 pub mod web;
 
 #[cfg(target_os = "linux")]
+pub mod linux_dbus_notify;
+#[cfg(target_os = "linux")]
 pub mod linux_fuse;
 #[cfg(any(target_os = "macos", test))]
 pub mod macos_nfs;

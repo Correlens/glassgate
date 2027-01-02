@@ -375,6 +375,7 @@ fn build_linux_user_session_cmd(
     owner_uid: u32,
     owner_gid: u32,
     wait_pipe: bool,
+    activation_token: Option<&str>,
 ) -> std::process::Command {
     let runtime_bus = format!("/run/user/{owner_uid}/bus");
     let use_systemd_run = owner_uid > 0
@@ -386,11 +387,17 @@ fn build_linux_user_session_cmd(
         if wait_pipe {
             c.args(["--wait", "--pipe"]);
         }
+        if let Some(tok) = activation_token.filter(|t| !t.is_empty()) {
+            c.arg(format!("--setenv=XDG_ACTIVATION_TOKEN={tok}"));
+        }
         c.arg("--").arg(program).args(args);
         c
     } else {
         let mut c = std::process::Command::new(program);
         c.args(args);
+        if let Some(tok) = activation_token.filter(|t| !t.is_empty()) {
+            c.env("XDG_ACTIVATION_TOKEN", tok);
+        }
         c
     };
     apply_linux_desktop_env(&mut cmd, owner_uid, owner_gid);
@@ -420,7 +427,11 @@ fn wait_child_output_bounded(
 }
 
 #[cfg(target_os = "linux")]
-fn open_approval_console_on_linux_click(owner_uid: u32, owner_gid: u32) {
+fn open_approval_console_on_linux_click(
+    owner_uid: u32,
+    owner_gid: u32,
+    activation_token: Option<&str>,
+) {
     // SECURITY INVARIANT (REQ-01 / REQ-07): Never mint a #vault_token directly from a
     // D-Bus notification click without human OS authentication. Always invoke `pkexec`
     // against the verified root-owned binary so the user authorizes via Polkit first.
@@ -452,6 +463,7 @@ fn open_approval_console_on_linux_click(owner_uid: u32, owner_gid: u32) {
         owner_uid,
         owner_gid,
         true,
+        activation_token,
     );
     mint_cmd
         .stdin(std::process::Stdio::null())
@@ -504,12 +516,16 @@ fn open_approval_console_on_linux_click(owner_uid: u32, owner_gid: u32) {
         owner_uid,
         owner_gid,
         false,
+        activation_token,
     );
     open_cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    let _ = open_cmd.spawn();
+    // Wait briefly so systemd-run / xdg-open never leaves a <defunct> zombie child behind.
+    if let Ok(child) = open_cmd.spawn() {
+        let _ = wait_child_output_bounded(child, Duration::from_secs(5));
+    }
 }
 
 fn send_vault_pending_notification(
@@ -537,62 +553,89 @@ fn send_vault_pending_notification(
 
     #[cfg(target_os = "linux")]
     {
-        let notify_bin = ["/usr/bin/notify-send", "/bin/notify-send"]
+        // Primary path: invoke our own pure-Rust D-Bus notification helper (`_vault-notify`)
+        // inside the user's desktop session. This bypasses Ubuntu's `/etc/apparmor.d/notify-send`
+        // profile (which denies `GetCapabilities` & `ActionInvoked`) and keeps a single D-Bus
+        // connection open so GNOME Shell's unicast `ActionInvoked` + `ActivationToken` signals arrive.
+        let self_bin =
+            crate::host::privilege::resolve_vault_privileged_binary(crate::brand::DEFAULT_SLUG)
+                .ok()
+                .or_else(|| std::env::current_exe().ok());
+        if let Some(bin_path) = self_bin {
+            let bin_str = bin_path.to_string_lossy().to_string();
+            let mut cmd = build_linux_user_session_cmd(
+                &bin_str,
+                &[
+                    "--no-banner",
+                    "_vault-notify",
+                    "--title",
+                    title,
+                    "--body",
+                    &body,
+                    "--timeout-secs",
+                    "65",
+                ],
+                owner_uid,
+                owner_gid,
+                true,
+                None,
+            );
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Ok(child) = cmd.spawn()
+                && let Some(out) = wait_child_output_bounded(child, Duration::from_secs(75))
+            {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Some(res) = stdout.lines().rev().find_map(|l| {
+                        serde_json::from_str::<
+                            crate::vault::linux_dbus_notify::LinuxNotifyResult,
+                        >(l.trim())
+                        .ok()
+                    }) && matches!(res.action.as_deref(), Some("default") | Some("open"))
+                    {
+                        open_approval_console_on_linux_click(
+                            owner_uid,
+                            owner_gid,
+                            res.activation_token.as_deref(),
+                        );
+                    }
+                    return;
+                }
+                tracing::debug!(
+                    stderr = %String::from_utf8_lossy(&out.stderr).trim(),
+                    "_vault-notify D-Bus helper failed; falling back to passive notify-send"
+                );
+            }
+        }
+
+        // Best-effort passive fallback if session D-Bus helper could not run.
+        if let Some(bin) = ["/usr/bin/notify-send", "/bin/notify-send"]
             .iter()
             .find(|p| std::path::Path::new(p).is_file())
-            .copied();
-        let Some(bin) = notify_bin else {
-            return;
-        };
-        let mut cmd = build_linux_user_session_cmd(
-            bin,
-            &[
-                "--urgency=critical",
-                "--expire-time=60000",
-                "--app-name=Glasstap File Vault",
-                "--action=default=Open Approval Console",
-                "--action=open=Open Approval Console",
-                title,
-                &body,
-            ],
-            owner_uid,
-            owner_gid,
-            true,
-        );
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        if let Ok(child) = cmd.spawn()
-            && let Some(out) = wait_child_output_bounded(child, Duration::from_secs(75))
+            .copied()
         {
-            if out.status.success() {
-                let action = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if action == "default" || action == "open" {
-                    open_approval_console_on_linux_click(owner_uid, owner_gid);
-                }
-                return;
-            }
-            // Older libnotify (< 0.8) does not support --action=; fall back to passive toast.
-            let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
-            if stderr.contains("unknown option") || stderr.contains("action") {
-                let mut fallback = build_linux_user_session_cmd(
-                    bin,
-                    &[
-                        "--urgency=critical",
-                        "--expire-time=20000",
-                        "--app-name=Glasstap File Vault",
-                        title,
-                        &body,
-                    ],
-                    owner_uid,
-                    owner_gid,
-                    false,
-                );
-                fallback
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                let _ = fallback.spawn();
+            let mut fallback = build_linux_user_session_cmd(
+                bin,
+                &[
+                    "--urgency=critical",
+                    "--expire-time=20000",
+                    "--app-name=Glasstap File Vault",
+                    title,
+                    &body,
+                ],
+                owner_uid,
+                owner_gid,
+                false,
+                None,
+            );
+            fallback
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Ok(child) = fallback.spawn() {
+                let _ = wait_child_output_bounded(child, Duration::from_secs(5));
             }
         }
     }

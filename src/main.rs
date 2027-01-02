@@ -443,6 +443,16 @@ enum Commands {
         #[arg(long)]
         expected_admin_uid: Option<u32>,
     },
+    /// Internal unprivileged Linux D-Bus notification helper (runs in desktop user session)
+    #[command(hide = true, name = "_vault-notify")]
+    InternalVaultNotify {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        body: String,
+        #[arg(long, default_value_t = 65)]
+        timeout_secs: u64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1246,6 +1256,37 @@ async fn async_main() -> Result<()> {
             .init();
         return crate::router::run_router(router_args).await;
     }
+    // Fast-path unprivileged Linux desktop D-Bus notification helper: skips config/logging init
+    // so stdout emits pure JSON and completes with minimal latency inside the user session.
+    if let Commands::InternalVaultNotify {
+        title,
+        body,
+        timeout_secs,
+    } = cli.command
+    {
+        #[cfg(target_os = "linux")]
+        {
+            let res = crate::vault::linux_dbus_notify::send_interactive_dbus_notification(
+                "Glasstap File Vault",
+                "dialog-password",
+                &title,
+                &body,
+                &[
+                    ("default", "Open Approval Console"),
+                    ("open", "Open Approval Console"),
+                ],
+                timeout_secs,
+            )?;
+            println!("{}", serde_json::to_string(&res)?);
+            return Ok(());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (title, body, timeout_secs);
+            anyhow::bail!("_vault-notify is only used on Linux desktop sessions");
+        }
+    }
+
     // Emergency recovery commands (`rollback`, `stop`, `mode off/portal`, `_privileged`) MUST work
     // even if config.yaml is corrupted or missing so the user can never be locked out.
     let is_recovery_cmd = matches!(
@@ -3608,6 +3649,8 @@ File Vault service (Plane 2, root/admin): {}{hint}", vsvc.summary);
         Commands::Vault { action } => {
             handle_vault_cli(action, &cfg, &paths).await?;
         }
+
+        Commands::InternalVaultNotify { .. } => unreachable!("handled above"),
 
         Commands::InternalVaultDaemon {
             ui_bind,

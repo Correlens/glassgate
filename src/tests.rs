@@ -13869,12 +13869,21 @@ fn guard_vault_hitl_journey_and_fuse_readdirplus() {
     let daemon_rs = std::fs::read_to_string("src/vault/daemon.rs").unwrap();
     assert!(
         daemon_rs.contains("spawn_pending_notifier")
-            && daemon_rs.contains("--action=default=Open Approval Console")
+            && daemon_rs.contains("\"_vault-notify\"")
             && daemon_rs.contains("open_approval_console_on_linux_click")
             && daemon_rs.contains("vault-mint-session")
             && daemon_rs.contains("xdg-open")
+            && daemon_rs.contains("XDG_ACTIVATION_TOKEN")
             && daemon_rs.contains("tokio::time::timeout(Duration::from_secs(2), h.unmount())"),
-        "vault daemon must send clickable OS notifications that elevate via pkexec -> vault-mint-session -> xdg-open and bound FUSE unmount teardown"
+        "vault daemon must send clickable OS notifications via pure-Rust _vault-notify D-Bus helper (bypassing Ubuntu notify-send AppArmor) -> pkexec -> vault-mint-session -> xdg-open and bound FUSE unmount teardown"
+    );
+    let dbus_rs = std::fs::read_to_string("src/vault/linux_dbus_notify.rs").unwrap();
+    assert!(
+        dbus_rs.contains("org.freedesktop.Notifications")
+            && dbus_rs.contains("ActionInvoked")
+            && dbus_rs.contains("ActivationToken")
+            && dbus_rs.contains("CloseNotification"),
+        "linux_dbus_notify.rs must use direct D-Bus Notify + ActionInvoked + ActivationToken + CloseNotification on one connection"
     );
     let app_js = std::fs::read_to_string("assets/static/app.js").unwrap();
     assert!(
@@ -13896,4 +13905,43 @@ fn guard_vault_hitl_journey_and_fuse_readdirplus() {
             && idx.contains("id=\"btn-vault-open-console\""),
         "index.html File Vault tab must explain Hide Names & AEAD On-Volume and expose Open Approval Console"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_linux_dbus_notify_address_parsing_and_wire_encoding() {
+    use crate::vault::linux_dbus_notify::{encode_notify_body, parse_dbus_unix_path};
+    use std::path::PathBuf;
+
+    assert_eq!(
+        parse_dbus_unix_path("unix:path=/run/user/1000/bus,guid=abcdef01"),
+        Some(PathBuf::from("/run/user/1000/bus"))
+    );
+    assert_eq!(
+        parse_dbus_unix_path("unix:path=/tmp/my%20bus/sock"),
+        Some(PathBuf::from("/tmp/my bus/sock"))
+    );
+    assert_eq!(parse_dbus_unix_path("tcp:host=127.0.0.1,port=1234"), None);
+
+    let body = encode_notify_body(
+        "Glasstap File Vault",
+        0,
+        "dialog-password",
+        "Approval Required",
+        "cat wants to READ secret.txt",
+        &[
+            ("default", "Open Approval Console"),
+            ("open", "Open Approval Console"),
+        ],
+        2,
+        60_000,
+    );
+    // Must end with 4-byte aligned i32 expire_timeout = 60_000 (0x0000EA60 LE).
+    assert_eq!(body.len() % 4, 0, "Notify body must end 4-byte aligned");
+    let tail = i32::from_le_bytes(body[body.len() - 4..].try_into().unwrap());
+    assert_eq!(tail, 60_000);
+    // Must contain action key/label strings and urgency hint key.
+    let hay = String::from_utf8_lossy(&body);
+    assert!(hay.contains("Open Approval Console"));
+    assert!(hay.contains("urgency"));
 }
