@@ -193,6 +193,8 @@ pub async fn run_vault_daemon(cfg: VaultDaemonConfig) -> Result<()> {
             .await;
     });
 
+    let notify_task = spawn_pending_notifier(Arc::clone(&store), Arc::clone(&ctrl));
+
     let mut mounted: HashMap<String, MountedVaultGuard> = HashMap::new();
     reconcile_mounts(
         &cfg.paths,
@@ -276,12 +278,140 @@ pub async fn run_vault_daemon(cfg: VaultDaemonConfig) -> Result<()> {
     }
     admin_task.abort();
     observe_task.abort();
+    notify_task.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), web_task).await;
 
     let _ = fs::remove_file(cfg.paths.admin_sock());
     let _ = fs::remove_file(cfg.paths.observe_sock());
     let _ = fs::remove_file(cfg.paths.pid_file());
     Ok(())
+}
+
+fn spawn_pending_notifier(
+    store: Arc<VaultStore>,
+    ctrl: Arc<VaultControlContext>,
+) -> tokio::task::JoinHandle<()> {
+    let mut rx = store.subscribe();
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(crate::vault::store::VaultEvent::PendingAdded { request }) => {
+                    let (owner_uid, owner_gid) = ctrl
+                        .vaults
+                        .get(&request.vault_id)
+                        .map(|entry| (entry.0.owner_uid, entry.0.owner_gid))
+                        .unwrap_or((0, 0));
+                    let ui_port = ctrl.ui_port;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        send_vault_pending_notification(&request, owner_uid, owner_gid, ui_port);
+                    })
+                    .await;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+fn send_vault_pending_notification(
+    req: &crate::vault::store::PendingVaultRequest,
+    owner_uid: u32,
+    owner_gid: u32,
+    ui_port: u16,
+) {
+    let caller = req
+        .caller
+        .exe_path
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&req.caller_chain);
+    let title = "Glasstap File Vault — Approval Required";
+    let body = format!(
+        "{caller} (pid {}) wants to {} {}/{}\nOpen Approval Console (:{ui_port}) or run: gtap vault watch",
+        req.caller.pid,
+        req.op.to_string().to_uppercase(),
+        req.vault_name,
+        req.rel_path,
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let notify_bin = ["/usr/bin/notify-send", "/bin/notify-send"]
+            .iter()
+            .find(|p| std::path::Path::new(p).is_file())
+            .copied();
+        let Some(bin) = notify_bin else {
+            return;
+        };
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args([
+            "--urgency=critical",
+            "--expire-time=20000",
+            "--app-name=Glasstap File Vault",
+            title,
+            &body,
+        ]);
+        if owner_uid > 0 {
+            let runtime_dir = format!("/run/user/{owner_uid}");
+            let bus_sock = format!("{runtime_dir}/bus");
+            if std::path::Path::new(&bus_sock).exists() {
+                cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
+                cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={bus_sock}"));
+            }
+            if std::path::Path::new("/tmp/.X11-unix/X0").exists() {
+                cmd.env("DISPLAY", ":0");
+            }
+            if unsafe { libc::geteuid() } == 0 {
+                use std::os::unix::process::CommandExt;
+                cmd.uid(owner_uid);
+                if owner_gid > 0 {
+                    cmd.gid(owner_gid);
+                }
+            }
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = cmd.status();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (owner_uid, owner_gid);
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "display notification \"{}\" with title \"{}\" sound name \"Basso\"",
+            esc(&body.replace('\n', " — ")),
+            esc(title)
+        );
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = (owner_uid, owner_gid);
+        let esc = |s: &str| s.replace('\'', "''");
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Shield; $n.Visible = $true; $n.ShowBalloonTip(15000, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Milliseconds 500; $n.Dispose()",
+            esc(title),
+            esc(&body.replace('\n', " - "))
+        );
+        let _ = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 }
 
 async fn bind_loopback_vault_listener(bind_ip: &str, preferred_port: u16) -> Result<TcpListener> {

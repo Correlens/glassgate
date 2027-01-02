@@ -13737,3 +13737,145 @@ fn guard_status_banner_wraps_long_tokens_and_multiline_upgrade() {
         "app.js upgrade result banner must render multi-line output cleanly inside .status-banner-line elements"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_linux_fuse_readdirplus_lists_aead_files_without_enosys() {
+    use crate::vault::fs_core::VaultFsCore;
+    use crate::vault::linux_fuse::LinuxVaultFuse;
+    use crate::vault::proc_tree::ExeHashCache;
+    use crate::vault::store::VaultStore;
+    use crate::vault::{VaultMode, protect_target};
+    use fuse3::path::prelude::{PathFilesystem, Request as FuseReq};
+    use futures_util::TryStreamExt;
+    use std::ffi::OsStr;
+
+    let (base, vpaths) = make_test_vault_paths("fuse-readdirplus");
+    let target = base.join("top_secret");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("my_password.txt"), b"hunter2-secret\n").unwrap();
+
+    let meta = protect_target(
+        &target,
+        &vpaths,
+        None,
+        "glasstap",
+        VaultMode::ReadWrite,
+        false,
+        true, // AEAD on-volume!
+    )
+    .unwrap();
+
+    let vaults = Arc::new(dashmap::DashMap::new());
+    vaults.insert(meta.id.clone(), meta.clone());
+    let store = Arc::new(VaultStore::open(&vpaths, Duration::from_secs(2)).unwrap());
+    let core = Arc::new(
+        VaultFsCore::new(vaults, store, Arc::new(ExeHashCache::new())).with_paths(vpaths.clone()),
+    );
+    let fuse_fs = LinuxVaultFuse::new(meta.id.clone(), core);
+    let req = FuseReq {
+        unique: 1,
+        uid: 1000,
+        gid: 1000,
+        pid: std::process::id(),
+    };
+
+    let reply = fuse_fs
+        .readdirplus(req, OsStr::new(""), 0, 0, 0)
+        .await
+        .expect("readdirplus must not return ENOSYS");
+    let entries: Vec<_> = reply.entries.try_collect().await.unwrap();
+    let names: Vec<String> = entries
+        .iter()
+        .map(|e| e.name.to_string_lossy().into_owned())
+        .collect();
+    assert!(names.contains(&".".to_string()), "got: {names:?}");
+    assert!(names.contains(&"..".to_string()), "got: {names:?}");
+    let pw = entries
+        .iter()
+        .find(|e| e.name == OsStr::new("my_password.txt"))
+        .expect("my_password.txt must be listed in readdirplus for AEAD vault");
+    assert_eq!(pw.attr.size, 15, "AEAD logical plaintext size must be reported");
+
+    // listxattr & getxattr must never return ENOSYS (which breaks uutils ls -al)
+    let lx = fuse_fs.listxattr(req, OsStr::new(""), 0).await.unwrap();
+    assert!(matches!(lx, fuse3::raw::reply::ReplyXAttr::Size(0)));
+    let gx_err = fuse_fs
+        .getxattr(req, OsStr::new("my_password.txt"), OsStr::new("security.selinux"), 0)
+        .await
+        .unwrap_err();
+    assert_eq!(i32::from(gx_err).abs(), libc::ENODATA);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_vault_web_unprotect_and_open_console_enforce_guards() {
+    use axum::body::Body;
+    use axum::http::{Request as HttpReq, StatusCode as AxumStatus};
+    use tower::ServiceExt;
+
+    let (router, tok, _tmp) = build_test_web_app();
+
+    // 1. Raw filesystem path on POST /api/vault/unprotect MUST be rejected (400).
+    let raw_unp = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .method("POST")
+                .uri("/api/vault/unprotect")
+                .header("host", "127.0.0.1:8090")
+                .header("origin", "http://127.0.0.1:8090")
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({ "vault_id": "/etc/passwd" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_unp.status(), AxumStatus::BAD_REQUEST);
+
+    // 2. Cross-origin POST /api/vault/open-console MUST be rejected (403).
+    let cross_open = router
+        .clone()
+        .oneshot(
+            HttpReq::builder()
+                .method("POST")
+                .uri("/api/vault/open-console")
+                .header("host", "127.0.0.1:8090")
+                .header("origin", "https://evil.example")
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_open.status(), AxumStatus::FORBIDDEN);
+}
+
+#[test]
+fn guard_vault_hitl_journey_and_fuse_readdirplus() {
+    let fuse_rs = std::fs::read_to_string("src/vault/linux_fuse.rs").unwrap();
+    assert!(
+        fuse_rs.contains("async fn readdirplus") && fuse_rs.contains("async fn listxattr"),
+        "linux_fuse.rs must implement readdirplus and listxattr so uutils/GNU ls -al never fails with ENOSYS"
+    );
+    let svc_rs = std::fs::read_to_string("src/vault/service.rs").unwrap();
+    assert!(
+        svc_rs.contains("\"restart\", &unit_name"),
+        "install_vault_service must restart glasstap-vault.service so upgrades reload the new root binary"
+    );
+    let daemon_rs = std::fs::read_to_string("src/vault/daemon.rs").unwrap();
+    assert!(
+        daemon_rs.contains("spawn_pending_notifier"),
+        "vault daemon must send OS desktop notifications when pending file access approvals arrive"
+    );
+    let idx = std::fs::read_to_string("assets/static/index.html").unwrap();
+    assert!(
+        idx.contains("data-tip-title=\"Hide Names\"")
+            && idx.contains("data-tip-title=\"AEAD On-Volume Encryption\"")
+            && idx.contains("id=\"btn-vault-open-console\""),
+        "index.html File Vault tab must explain Hide Names & AEAD On-Volume and expose Open Approval Console"
+    );
+}

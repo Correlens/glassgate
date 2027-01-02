@@ -302,8 +302,16 @@ pub fn install_vault_service(
             return Err(e);
         }
         if let Err(e) = run_service_cmd(
-            Command::new("systemctl").args(["enable", "--now", &unit_name]),
-            &format!("systemctl enable --now {unit_name}"),
+            Command::new("systemctl").args(["enable", &unit_name]),
+            &format!("systemctl enable {unit_name}"),
+        ) {
+            let _ = fs::remove_file(&unit_path);
+            let _ = Command::new("systemctl").arg("daemon-reload").output();
+            return Err(e);
+        }
+        if let Err(e) = run_service_cmd(
+            Command::new("systemctl").args(["restart", &unit_name]),
+            &format!("systemctl restart {unit_name}"),
         ) {
             let _ = fs::remove_file(&unit_path);
             let _ = Command::new("systemctl").arg("daemon-reload").output();

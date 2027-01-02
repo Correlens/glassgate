@@ -2976,6 +2976,21 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
   gap: 0.45rem;
   flex-wrap: wrap;
 }
+.vault-pending-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem 0.85rem;
+  width: 100%;
+}
+.kpi-card.kpi-alert {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+.check-pill .tip-btn {
+  margin-left: 0.15rem;
+}
 .vault-picker-nav {
   display: flex;
   align-items: center;

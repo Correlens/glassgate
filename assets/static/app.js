@@ -6553,6 +6553,10 @@
     if ($('btn-vault-protect-apply')) {
       $('btn-vault-protect-apply').onclick = () => submitVaultProtectByUid();
     }
+    if ($('btn-vault-open-console')) {
+      $('btn-vault-open-console').onclick = () => openVaultApprovalConsole();
+    }
+    startVaultLivePoller();
     if ($('vault-audit-search')) {
       $('vault-audit-search').oninput = () => renderVaultAuditTable();
     }
@@ -8024,7 +8028,110 @@
     pickerFilter: '',
     pickerExpanded: false,
     selectedItem: null,
+    lastPendingCount: 0,
+    lastVaultCount: 0,
+    lastUiPort: 8091,
+    pollTimer: null,
   };
+
+  function startVaultLivePoller() {
+    if (vaultUiState.pollTimer) return;
+    let tick = 0;
+    vaultUiState.pollTimer = setInterval(async () => {
+      tick += 1;
+      const onVaultTab = state.activeTab === 'vault';
+      if (!onVaultTab && vaultUiState.lastVaultCount === 0 && tick % 4 !== 0) return;
+      if (!onVaultTab && tick % 2 !== 0) return;
+      try {
+        const prevPending = vaultUiState.lastPendingCount;
+        const statusRes = await api('/api/vault/status');
+        renderVaultStatus(statusRes);
+        const curPending = Number((statusRes && statusRes.status && statusRes.status.pending_count) || 0);
+        if (curPending > prevPending && prevPending === 0) {
+          toast(`File Vault: ${curPending} process waiting for your approval — open the Approval Console to approve or deny.`);
+        }
+        if (onVaultTab && curPending !== prevPending) {
+          const [auditRes, rulesRes] = await Promise.all([
+            api('/api/vault/audit?limit=200'),
+            api('/api/vault/rules'),
+          ]);
+          vaultUiState.auditEntries = (auditRes && auditRes.entries) || [];
+          renderVaultAuditTable();
+          renderVaultRulesTable(rulesRes || { rules: [], leases: [] });
+        }
+      } catch (e) {
+        if (onVaultTab) console.debug('vault poll skipped:', e && e.message);
+      }
+    }, 1500);
+  }
+
+  async function openVaultApprovalConsole() {
+    const btn = $('btn-vault-open-console');
+    const banner = $('vault-console-result');
+    const run = async () => {
+      try {
+        const res = await api('/api/vault/open-console', { method: 'POST', body: {} });
+        if (res && res.url) {
+          const win = window.open(res.url, '_blank', 'noopener');
+          if (banner) {
+            banner.className = 'status-banner ok mb-12';
+            banner.textContent = '';
+            banner.appendChild(el('span', 'status-banner-line', `Minted 60s Approval Console session (via ${res.elevated_via || 'os_elevation'}).`));
+            const link = el('a', 'btn btn-xs btn-primary', 'Open Approval Console Tab');
+            link.href = res.url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            banner.appendChild(link);
+          }
+          if (!win) {
+            toast('Popup blocked — click "Open Approval Console Tab" in the File Vault banner.');
+          }
+        }
+      } catch (e) {
+        if (banner) {
+          banner.className = 'status-banner warn mb-12';
+          banner.textContent = '';
+          banner.appendChild(el('span', 'status-banner-line', `Could not open Approval Console automatically: ${e.message}`));
+          const cli = `sudo gtap vault panel --open`;
+          const cbtn = el('button', 'btn btn-xs', 'Copy CLI');
+          cbtn.type = 'button';
+          cbtn.onclick = () => copyText(cli, 'Copied CLI command');
+          banner.appendChild(cbtn);
+        }
+      }
+    };
+    if (btn) return withButtonLoading(btn, 'Authorizing...', run);
+    return run();
+  }
+
+  async function unprotectVaultById(vaultId, vaultName) {
+    const ok = window.confirm(`Unprotect "${vaultName}" (${vaultId}) and restore all files back to plain disk?\n\nYour OS administrator prompt (Polkit / macOS Admin / UAC) will appear to authorize.`);
+    if (!ok) return;
+    const banner = $('vault-console-result');
+    try {
+      const res = await api('/api/vault/unprotect', {
+        method: 'POST',
+        body: { vault_id: vaultId },
+      });
+      if (banner) {
+        banner.className = 'status-banner ok mb-12';
+        banner.textContent = `${res.message || `Unprotected ${vaultName}.`} (via ${res.elevated_via || 'os_elevation'})`;
+      }
+      toast(`Unprotected ${vaultName}`);
+      await refreshVaultView();
+    } catch (e) {
+      if (banner) {
+        banner.className = 'status-banner err mb-12';
+        banner.textContent = '';
+        banner.appendChild(el('span', 'status-banner-line', `Unprotect failed: ${e.message}`));
+        const cli = `sudo gtap vault unprotect ${vaultId}`;
+        const cbtn = el('button', 'btn btn-xs', 'Copy CLI');
+        cbtn.type = 'button';
+        cbtn.onclick = () => copyText(cli, 'Copied unprotect command');
+        banner.appendChild(cbtn);
+      }
+    }
+  }
 
   async function refreshVaultView() {
     try {
@@ -8054,13 +8161,27 @@
     const available = Boolean(payload && payload.available);
     const vaults = Array.isArray(st.vaults) ? st.vaults : [];
     const pending = Number(st.pending_count || 0);
+    const uiPort = st.ui_port || 8091;
+    vaultUiState.lastPendingCount = pending;
+    vaultUiState.lastVaultCount = vaults.length;
+    vaultUiState.lastUiPort = uiPort;
 
     if ($('vault-kpi-count')) $('vault-kpi-count').textContent = String(vaults.length);
-    if ($('vault-kpi-pending')) $('vault-kpi-pending').textContent = String(pending);
+    if ($('vault-kpi-pending')) {
+      $('vault-kpi-pending').textContent = String(pending);
+      const pendingCard = $('vault-kpi-pending').closest('.kpi-card');
+      if (pendingCard) pendingCard.classList.toggle('kpi-alert', pending > 0);
+    }
     if ($('vault-kpi-leases')) $('vault-kpi-leases').textContent = String(st.active_leases || 0);
     if ($('vault-kpi-rules')) $('vault-kpi-rules').textContent = String(st.rule_count || 0);
     if ($('vault-backend-badge')) {
-      $('vault-backend-badge').textContent = available ? `${st.backend || 'active'} · :${st.ui_port || 8091}` : 'daemon stopped';
+      $('vault-backend-badge').textContent = available ? `${st.backend || 'active'} · :${uiPort}` : 'daemon stopped';
+    }
+    if ($('btn-vault-open-console')) {
+      $('btn-vault-open-console').disabled = !available;
+      $('btn-vault-open-console').textContent = pending > 0
+        ? `Approve Now (${pending}) · :${uiPort}`
+        : `Open Approval Console (:${uiPort})`;
     }
 
     const sbBadge = $('sb-vault-pending-badge');
@@ -8073,9 +8194,23 @@
     if (pendingBanner) {
       if (pending > 0) {
         pendingBanner.className = 'status-banner warn mb-12';
-        pendingBanner.textContent = `${pending} pending file access request(s) waiting for human approval. Run \`gtap vault panel\` (isolated :${st.ui_port || 8091} console) or \`gtap vault watch\` (headless terminal) to approve or deny.`;
+        pendingBanner.textContent = '';
+        const row = el('div', 'vault-pending-row');
+        row.appendChild(el('span', 'status-banner-line', `${pending} file access request(s) waiting for your approval — caller is paused fail-closed until you approve or deny.`));
+        const actions = el('div', 'toolbar-actions');
+        const openBtn = el('button', 'btn btn-xs btn-primary', `Open Approval Console (:${uiPort})`);
+        openBtn.type = 'button';
+        openBtn.onclick = () => openVaultApprovalConsole();
+        actions.appendChild(openBtn);
+        const watchBtn = el('button', 'btn btn-xs', 'Copy `gtap vault watch`');
+        watchBtn.type = 'button';
+        watchBtn.onclick = () => copyText('gtap vault watch', 'Copied `gtap vault watch`');
+        actions.appendChild(watchBtn);
+        row.appendChild(actions);
+        pendingBanner.appendChild(row);
       } else {
         pendingBanner.className = 'status-banner hidden mb-12';
+        pendingBanner.textContent = '';
       }
     }
 
@@ -8123,7 +8258,7 @@
     if (!vaults.length) {
       const tr = document.createElement('tr');
       const td = el('td', 'subtle', 'No protected files or folders registered yet. Pick a file or folder above or run `gtap vault protect <path>`.');
-      td.colSpan = 8;
+      td.colSpan = 9;
       tr.appendChild(td);
       tbody.appendChild(tr);
       return;
@@ -8140,6 +8275,14 @@
       stTd.appendChild(el('span', v.mounted ? 'badge badge-good' : 'badge badge-warn', v.mounted ? 'Mounted' : 'Locked'));
       tr.appendChild(stTd);
       tr.appendChild(el('td', 'mono', v.logical_path || v.mount_path));
+      const actTd = el('td');
+      const actRow = el('div', 'btn-row wrap');
+      const unpBtn = el('button', 'btn btn-xs btn-danger-ghost', 'Unprotect');
+      unpBtn.type = 'button';
+      unpBtn.onclick = () => unprotectVaultById(v.id, v.name || v.id);
+      actRow.appendChild(unpBtn);
+      actTd.appendChild(actRow);
+      tr.appendChild(actTd);
       tbody.appendChild(tr);
     }
   }

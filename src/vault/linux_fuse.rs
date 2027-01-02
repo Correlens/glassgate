@@ -223,6 +223,44 @@ impl PathFilesystem for LinuxVaultFuse {
             .map_err(fuse3::Errno::from)
     }
 
+    async fn rename2(
+        &self,
+        req: Request,
+        origin_parent: &OsStr,
+        origin_name: &OsStr,
+        parent: &OsStr,
+        name: &OsStr,
+        flags: u32,
+    ) -> fuse3::Result<()> {
+        if flags != 0 {
+            return Err(libc::EINVAL.into());
+        }
+        self.rename(req, origin_parent, origin_name, parent, name).await
+    }
+
+    async fn getxattr(
+        &self,
+        _req: Request,
+        _path: &OsStr,
+        _name: &OsStr,
+        _size: u32,
+    ) -> fuse3::Result<ReplyXAttr> {
+        Err(libc::ENODATA.into())
+    }
+
+    async fn listxattr(
+        &self,
+        _req: Request,
+        _path: &OsStr,
+        size: u32,
+    ) -> fuse3::Result<ReplyXAttr> {
+        if size == 0 {
+            Ok(ReplyXAttr::Size(0))
+        } else {
+            Ok(ReplyXAttr::Data(Bytes::new()))
+        }
+    }
+
     async fn open(&self, req: Request, path: &OsStr, flags: u32) -> fuse3::Result<ReplyOpen> {
         let rel = path.to_string_lossy().into_owned();
         let caller = self.caller(req);
@@ -389,6 +427,101 @@ impl PathFilesystem for LinuxVaultFuse {
         Ok(ReplyDirectory {
             entries: stream::iter(slice),
         })
+    }
+
+    async fn readdirplus<'a>(
+        &'a self,
+        _req: Request,
+        parent: &'a OsStr,
+        _fh: u64,
+        offset: u64,
+        _lock_owner: u64,
+    ) -> fuse3::Result<
+        ReplyDirectoryPlus<impl Stream<Item = fuse3::Result<DirectoryEntryPlus>> + Send + 'a>,
+    > {
+        let rel = parent.to_string_lossy();
+        let dir_stat = self
+            .core
+            .stat_path(&self.vault_id, &rel)
+            .map_err(fuse3::Errno::from)?;
+        let dir_attr = stat_to_file_attr(&dir_stat);
+        let listed = self
+            .core
+            .list_dir(&self.vault_id, &rel)
+            .map_err(fuse3::Errno::from)?;
+
+        let mut all: Vec<fuse3::Result<DirectoryEntryPlus>> = Vec::with_capacity(listed.len() + 2);
+        all.push(Ok(DirectoryEntryPlus {
+            kind: FileType::Directory,
+            name: OsString::from("."),
+            offset: 1,
+            attr: dir_attr,
+            entry_ttl: ATTR_TTL,
+            attr_ttl: ATTR_TTL,
+        }));
+        all.push(Ok(DirectoryEntryPlus {
+            kind: FileType::Directory,
+            name: OsString::from(".."),
+            offset: 2,
+            attr: dir_attr,
+            entry_ttl: ATTR_TTL,
+            attr_ttl: ATTR_TTL,
+        }));
+        for (idx, item) in listed.into_iter().enumerate() {
+            let child_rel = if rel.trim_matches('/').is_empty() {
+                item.name.clone()
+            } else {
+                format!("{}/{}", rel.trim_matches('/'), item.name)
+            };
+            let child_attr = match self.core.stat_path(&self.vault_id, &child_rel) {
+                Ok(st) => stat_to_file_attr(&st),
+                Err(_) => FileAttr {
+                    size: item.size,
+                    blocks: item.size.div_ceil(512),
+                    atime: unix_ts_to_system_time(item.mtime, item.mtime_nsec),
+                    mtime: unix_ts_to_system_time(item.mtime, item.mtime_nsec),
+                    ctime: unix_ts_to_system_time(item.mtime, item.mtime_nsec),
+                    kind: if item.is_dir {
+                        FileType::Directory
+                    } else {
+                        FileType::RegularFile
+                    },
+                    perm: (item.mode & 0o7777) as u16,
+                    nlink: if item.is_dir { 2 } else { 1 },
+                    uid: dir_stat.uid,
+                    gid: dir_stat.gid,
+                    rdev: 0,
+                    blksize: 4096,
+                },
+            };
+            all.push(Ok(DirectoryEntryPlus {
+                kind: child_attr.kind,
+                name: OsString::from(item.name),
+                offset: (idx + 3) as i64,
+                attr: child_attr,
+                entry_ttl: ATTR_TTL,
+                attr_ttl: ATTR_TTL,
+            }));
+        }
+        let start = offset as usize;
+        let slice = if start >= all.len() {
+            Vec::new()
+        } else {
+            all.into_iter().skip(start).collect()
+        };
+        Ok(ReplyDirectoryPlus {
+            entries: stream::iter(slice),
+        })
+    }
+
+    async fn fsyncdir(
+        &self,
+        _req: Request,
+        _path: &OsStr,
+        _fh: u64,
+        _datasync: bool,
+    ) -> fuse3::Result<()> {
+        Ok(())
     }
 
     async fn statfs(&self, _req: Request, _path: &OsStr) -> fuse3::Result<ReplyStatFs> {

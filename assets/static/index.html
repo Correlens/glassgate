@@ -1417,7 +1417,7 @@
                   <div class="toolbar-actions">
                     <button type="button" id="btn-vault-picker-roots" class="btn btn-sm">Roots</button>
                     <button type="button" id="btn-vault-picker-up" class="btn btn-sm" disabled>Up</button>
-                    <button type="button" id="btn-vault-picker-expand" class="btn btn-sm">Expand</button>
+                    <button type="button" id="btn-vault-picker-expand" class="btn btn-sm" title="Expand or collapse picker height (you can also drag the bottom edge)">Expand</button>
                     <button type="button" id="btn-vault-refresh" class="btn btn-sm">Refresh Vault</button>
                   </div>
                 </div>
@@ -1425,20 +1425,25 @@
                   <div id="vault-picker-crumbs" class="vault-picker-crumbs"></div>
                   <input id="vault-picker-filter" class="input-sm vault-picker-filter" type="search" placeholder="Filter current folder..." />
                 </div>
-                <div id="vault-picker-list" class="vault-picker-list" title="Drag bottom edge to resize, or click Expand"></div>
+                <div id="vault-picker-list" class="vault-picker-list"></div>
                 <div class="toolbar mt-12">
                   <span id="vault-picker-selected" class="subtle mono input-grow">Select a file or folder above...</span>
-                  <select id="vault-protect-mode" class="select-sm">
-                    <option value="rw">Read + Write (rw)</option>
-                    <option value="ro">Read-Only (ro)</option>
-                  </select>
+                  <div class="title-with-tip">
+                    <select id="vault-protect-mode" class="select-sm">
+                      <option value="rw">Read + Write (rw)</option>
+                      <option value="ro">Read-Only (ro)</option>
+                    </select>
+                    <button type="button" class="tip-btn" data-tip-title="Vault Access Mode" data-tip="Read + Write (rw): prompts you for reads, writes, deletes, and renames. Read-Only (ro): blocks all writes/deletes immediately (EROFS) and prompts you on reads.">?</button>
+                  </div>
                   <label class="check-inline check-pill">
                     <input id="vault-protect-hide-names" type="checkbox" />
                     <span>Hide Names</span>
+                    <button type="button" class="tip-btn" data-tip-title="Hide Names" data-tip="Masks filenames as hashes ([hidden:...]) in the unprivileged audit trail and hides directory listings from callers (`ls` returns empty). Real filenames stay visible in the elevated Approval Console. Leave OFF if you want `ls` to list files normally.">?</button>
                   </label>
-                  <label class="check-inline check-pill" title="Encrypt backing on the target volume with ChaCha20-Poly1305 (auto-enabled for USB / FAT32 / exFAT)">
+                  <label class="check-inline check-pill">
                     <input id="vault-protect-encrypted" type="checkbox" />
                     <span>AEAD On-Volume</span>
+                    <button type="button" class="tip-btn" data-tip-title="AEAD On-Volume Encryption" data-tip="Encrypts backing files in-place with ChaCha20-Poly1305 (key stored in root-only /var/lib/glasstap-vault/keys). Automatically enabled for USB / FAT32 / exFAT drives; optional on local ext4/APFS/NTFS where root-only 0700 already isolates backing files.">?</button>
                   </label>
                   <button type="button" id="btn-vault-protect-apply" class="btn btn-sm btn-primary" disabled>Protect &amp; Authorize</button>
                 </div>
@@ -1449,14 +1454,18 @@
                 <div class="card-head">
                   <div>
                     <h2 class="card-title">Protected Files &amp; Folders</h2>
-                    <p class="subtle">Live status reported over read-only <code>observe.sock</code>. Use <code>gtap vault unprotect &lt;id&gt;</code> (elevated CLI) to unlock and restore plaintext.</p>
+                    <p class="subtle">Live status reported over read-only <code>observe.sock</code>. When a process reads a protected file, it pauses until you approve or deny in the isolated Approval Console (or <code>gtap vault watch</code>).</p>
                   </div>
-                  <span id="vault-backend-badge" class="badge badge-accent mono">stopped</span>
+                  <div class="toolbar-actions">
+                    <button type="button" id="btn-vault-open-console" class="btn btn-sm btn-primary">Open Approval Console</button>
+                    <span id="vault-backend-badge" class="badge badge-accent mono">stopped</span>
+                  </div>
                 </div>
+                <div id="vault-console-result" class="status-banner hidden mb-12"></div>
                 <div class="table-wrap-auto">
                   <table class="data-table">
                     <thead>
-                      <tr><th>Vault ID</th><th>Name</th><th>Kind</th><th>Protection</th><th>Storage</th><th>FS</th><th>Status</th><th>Target</th></tr>
+                      <tr><th>Vault ID</th><th>Name</th><th>Kind</th><th>Protection</th><th>Storage</th><th>FS</th><th>Status</th><th>Target</th><th>Actions</th></tr>
                     </thead>
                     <tbody id="vault-list-tbody"></tbody>
                   </table>

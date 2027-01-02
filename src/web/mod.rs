@@ -314,6 +314,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/vault/picker/roots", get(api_vault_picker_roots))
         .route("/api/vault/picker/list", get(api_vault_picker_list))
         .route("/api/vault/protect", post(api_vault_protect_by_uid))
+        .route("/api/vault/unprotect", post(api_vault_unprotect_by_id))
+        .route("/api/vault/open-console", post(api_vault_open_console))
         // WebSocket live feed
         .route("/ws/flows", get(ws_flows))
         // Embedded offline SPA assets
@@ -5088,6 +5090,9 @@ async fn api_vault_protect_by_uid(
     if !check_auth(&state, &headers, None) {
         return unauthorized();
     }
+    if !check_same_origin(&headers) {
+        return forbidden_origin();
+    }
     if !body.target_uid.starts_with("node_") {
         return (
             StatusCode::BAD_REQUEST,
@@ -5177,6 +5182,176 @@ async fn api_vault_protect_by_uid(
                     "message": msg,
                     "requires_cli": requires_cli,
                     "cli_hint": format!("{} vault protect \"{}\" --mode {}", cli_alias, canonical_path.display(), mode),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "internal", "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WebVaultUnprotectBody {
+    /// Vault ID (`vlt_<hex>`) reported by `/api/vault/status`. Raw filesystem paths are rejected.
+    vault_id: String,
+}
+
+async fn api_vault_unprotect_by_id(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<WebVaultUnprotectBody>,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    if !check_same_origin(&headers) {
+        return forbidden_origin();
+    }
+    let vid = body.vault_id.trim();
+    if !vid.starts_with("vlt_")
+        || vid.len() > 64
+        || !vid.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_vault_id",
+                "message": "Invalid vault_id; expected a registered `vlt_...` identifier."
+            })),
+        )
+            .into_response();
+    }
+
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if crate::host::privilege::detect_nopasswd_sudo() {
+        let pin_present = crate::vault::VaultPaths::system_default().pin_file().is_file();
+        if !pin_present {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "nopasswd_container_guard",
+                    "message": "Passwordless sudo detected: silent web-triggered vault elevation is disabled unless `--confirm-pin` is enabled.",
+                    "cli_hint": format!("sudo {} vault unprotect {vid}", cfg.brand.cli_alias)
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let op = PrivilegedOp::VaultUnprotect {
+        target_or_id: vid.to_string(),
+    };
+    let paths = state.paths.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::host::privilege::execute_privileged(&op, &cfg, &paths)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(outcome)) => Json(json!({
+            "ok": true,
+            "elevated_via": outcome.elevated_via,
+            "message": outcome.message,
+        }))
+        .into_response(),
+        Ok(Err(e)) => {
+            let cli_alias = state
+                .config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .brand
+                .cli_alias
+                .clone();
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "vault_unprotect_failed",
+                    "message": e.to_string(),
+                    "cli_hint": format!("sudo {cli_alias} vault unprotect {vid}"),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "internal", "message": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_vault_open_console(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&state, &headers, None) {
+        return unauthorized();
+    }
+    if !check_same_origin(&headers) {
+        return forbidden_origin();
+    }
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if crate::host::privilege::detect_nopasswd_sudo() {
+        let pin_present = crate::vault::VaultPaths::system_default().pin_file().is_file();
+        if !pin_present {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "nopasswd_container_guard",
+                    "message": "Passwordless sudo detected: run `sudo gtap vault panel --open` or `gtap vault watch` from your terminal.",
+                    "cli_hint": format!("sudo {} vault panel --open", cfg.brand.cli_alias)
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let paths = state.paths.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::host::privilege::execute_privileged(&PrivilegedOp::VaultMintSession, &cfg, &paths)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(outcome)) => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&outcome.message).unwrap_or_default();
+            let Some(url) = parsed["url"].as_str().filter(|u| !u.is_empty()) else {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "mint_parse_failed",
+                        "message": format!("Unexpected mint response: {}", outcome.message)
+                    })),
+                )
+                    .into_response();
+            };
+            Json(json!({
+                "ok": true,
+                "url": url,
+                "expires_in_secs": parsed["expires_in_secs"].as_u64().unwrap_or(60),
+                "elevated_via": outcome.elevated_via,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => {
+            let cli_alias = state
+                .config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .brand
+                .cli_alias
+                .clone();
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "vault_mint_failed",
+                    "message": e.to_string(),
+                    "cli_hint": format!("sudo {cli_alias} vault panel --open"),
                 })),
             )
                 .into_response()
