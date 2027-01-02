@@ -13715,3 +13715,17 @@ fn guard_uninstall_elevates_and_preserves_binary_on_pending_privileged() {
         "uninstall_from_manifest_with_options must preserve binary & symlink while privileged entries remain pending"
     );
 }
+
+#[test]
+fn guard_status_banner_wraps_long_tokens_and_multiline_upgrade() {
+    let app_css = std::fs::read_to_string("assets/static/app.css").unwrap();
+    assert!(
+        app_css.contains(".status-banner.multiline") && app_css.contains("overflow-wrap: anywhere;"),
+        "app.css .status-banner must wrap long SHA-256/path tokens without horizontal overflow"
+    );
+    let app_js = std::fs::read_to_string("assets/static/app.js").unwrap();
+    assert!(
+        app_js.contains("status-banner ok multiline") && app_js.contains("status-banner-line"),
+        "app.js upgrade result banner must render multi-line output cleanly inside .status-banner-line elements"
+    );
+}

@@ -5994,7 +5994,7 @@
     const label = hasUpdate
       ? `New version available: v${res.latest_version} (running v${res.current_version}). ${res.detail || ''}`
       : `${res.detail || res.status} (v${res.current_version})`;
-    box.appendChild(document.createTextNode(label));
+    box.appendChild(el('span', 'status-banner-line', label));
     if (hasUpdate && !state.isContainerRuntime) {
       const upBtn = el('button', 'btn btn-xs btn-primary', `Upgrade to v${res.latest_version}`);
       upBtn.type = 'button';
@@ -6004,13 +6004,18 @@
         withButtonLoading(upBtn, 'Upgrading...', async () => {
         try {
           const out = await api('/api/update/apply', { method: 'POST', body: {} });
-          box.className = 'status-banner ok';
-          box.textContent = `${out.message || `Upgraded to v${out.version}.`} Restart the daemon (gtap restart) to load v${out.version}.`;
+          box.className = 'status-banner ok multiline';
+          box.textContent = '';
+          const rawMsg = out.message || `Upgraded to v${out.version}.`;
+          const lines = rawMsg.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          lines.push(`Restart the daemon (gtap restart) to load v${out.version}.`);
+          lines.forEach((line) => box.appendChild(el('p', 'status-banner-line', line)));
           $('tab-about-update-dot').classList.add('hidden');
           toast(`Upgraded to v${out.version} (SHA-256 verified)`);
         } catch (e) {
           box.className = 'status-banner err';
-          box.textContent = `Upgrade failed: ${e.message}`;
+          box.textContent = '';
+          box.appendChild(el('span', 'status-banner-line', `Upgrade failed: ${e.message}`));
         }
       });
       };

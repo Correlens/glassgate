@@ -1889,7 +1889,7 @@ body.ai-drawer-open .about-layout {
 .status-banner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 0.65rem;
   flex-wrap: wrap;
   padding: 0.55rem 0.8rem;
@@ -1897,9 +1897,25 @@ body.ai-drawer-open .about-layout {
   border: 1px solid var(--line);
   background: var(--bg-subtle);
   font-size: 0.82rem;
+  line-height: 1.45;
   color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
-.status-banner { justify-content: flex-start; }
+.status-banner.multiline {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
+}
+.status-banner-line {
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .status-banner.ok, .notice-good { background: var(--good-soft); border-color: var(--good); color: var(--good); }
 .status-banner.warn, .notice-warn { background: var(--warn-soft); border-color: var(--warn); color: var(--ink); }
 .status-banner.err, .notice-crit, .error-banner { background: var(--crit-soft); border-color: var(--crit); color: var(--crit); }
@@ -2112,7 +2128,9 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
 }
 .kv-grid dd {
   margin: 0;
+  min-width: 0;
   font-family: var(--mono);
+  overflow-wrap: anywhere;
   word-break: break-word;
   padding: 0.25rem 0;
   border-bottom: 1px solid var(--line);
